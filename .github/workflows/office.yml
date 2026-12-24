@@ -1,0 +1,63 @@
+name: ONLYOFFICE
+
+on:
+  push:
+    paths:
+      - core/src/office.rs
+      - core/src/office/**
+      - core/src/onlyoffice.rs
+      - src/office.*
+      - src/onlyoffice.*
+      - tests/office.mjs
+      - .github/workflows/office.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Desktop app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: curl -fL --retry 3 -o /tmp/onlyoffice.deb https://github.com/ONLYOFFICE/DesktopEditors/releases/latest/download/onlyoffice-desktopeditors_amd64.deb
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends /tmp/onlyoffice.deb xvfb xdotool imagemagick
+      # Ubuntu blocks the sandbox that Chromium-based programs use; Arch doesn't.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run -a -s "-screen 0 1300x850x24" node tests/office.mjs desktop
+        env:
+          SHOTS: shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop
+          path: shots
+
+  editor:
+    name: Editor inside Dewim (experimental)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: node tests/office.mjs editor
+        env:
+          SHOTS: shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: editor
+          path: shots
