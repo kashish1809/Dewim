@@ -6,6 +6,7 @@ import * as monaco from "monaco-editor";
 import { call, on } from "./api";
 import { renderMarkdown, safeHtml } from "./markdown";
 import { h, type App, type View } from "./types";
+import { ask } from "./dialog";
 
 type Text = string | string[];
 interface Output {
@@ -355,9 +356,9 @@ class NotebookView implements View {
     this.changed();
   }
 
-  private remove(cell: Cell) {
+  private async remove(cell: Cell) {
     if (cell === this.running?.cell) return this.app.toast("This cell is running. Interrupt it first.");
-    if (cell.source.trim() && !confirm("Delete this cell?")) return;
+    if (cell.source.trim() && !(await ask("Delete this cell?", "Delete"))) return;
     const at = this.cells.indexOf(cell);
     this.queue = this.queue.filter((c) => c !== cell);
     this.cells.splice(at, 1);
