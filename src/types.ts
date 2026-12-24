@@ -49,6 +49,8 @@ export interface App {
   /** Add a panel under the editor (terminal, problems…) or in the left sidebar (git, search…). */
   addPanel(where: "bottom" | "side", id: string, title: string, el: HTMLElement, onShow?: () => void): void;
   showPanel(id: string): void;
+  /** Change the text on a bottom panel's tab, e.g. to show a count. */
+  setPanelTitle(id: string, title: string): void;
   /** Show an element beside the editor (PDF, Markdown preview), or null to close it. */
   setPreview(title: string, el: HTMLElement | null, onClose?: () => void): void;
 

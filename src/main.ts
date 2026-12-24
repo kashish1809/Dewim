@@ -478,6 +478,14 @@ const app: App = {
     panel.onShow?.();
   },
 
+  setPanelTitle(id, title) {
+    const tab = panels.get(id)?.tab;
+    if (!tab) return;
+    tab.textContent = title;
+    tab.title = title;
+    tab.setAttribute("aria-label", title);
+  },
+
   setPreview(title, el, onClose) {
     const previous = closePreview;
     closePreview = undefined;
