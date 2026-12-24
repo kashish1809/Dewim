@@ -27,7 +27,7 @@ fn fake_document_server() {
             let target = req.first.split(' ').nth(1).unwrap().to_string();
             if target == "/healthcheck" {
                 http::reply(&s, 200, "text/plain", b"true");
-            } else if target == "/coauthoring/CommandService.ashx" {
+            } else if target == "/command" {
                 let body = Json::parse(std::str::from_utf8(&req.body).unwrap()).unwrap();
                 let p = crypto::verify(body.get("token").as_str().unwrap(), &secret().unwrap().0).unwrap();
                 assert_eq!(p.get("c").as_str(), Some("forcesave"));

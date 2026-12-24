@@ -610,7 +610,8 @@ fn save(path: &str) -> Res {
     let command = obj! { "c" => "forcesave", "key" => key };
     let body = obj! { "token" => crypto::sign(&command, &secret), "c" => "forcesave", "key" => command.get("key").as_str() };
     let port = DS_PORT.load(Ordering::SeqCst);
-    let out = http::request(port, "/coauthoring/CommandService.ashx", Some(&body.to_string()), Duration::from_secs(30))?;
+    // The address since ONLYOFFICE 8.2; older images are not supported.
+    let out = http::request(port, "/command", Some(&body.to_string()), Duration::from_secs(30))?;
     match Json::parse(&String::from_utf8_lossy(&out))?.get("error").as_i64() {
         Some(0) => {}
         // 4: nothing changed since the last save. 1: no one is editing this document.
