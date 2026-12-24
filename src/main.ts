@@ -22,6 +22,7 @@ import * as pdf from "./pdf";
 import * as latex from "./latex";
 import * as office from "./office";
 import * as onlyoffice from "./onlyoffice";
+import * as t3code from "./t3code";
 import * as notebook from "./notebook";
 import * as markdown from "./markdown";
 import * as media from "./viewers";
@@ -771,7 +772,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, pdf, latex, office, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, watch]) {
+  for (const feature of [files, search, git, terminal, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
@@ -813,6 +814,7 @@ if (inTauri) {
   getCurrentWindow().onCloseRequested(async (e) => {
     const names = unsaved();
     if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return e.preventDefault();
+    if (performance.now() - quitAt > 60_000 && (await t3code.isRunning()) && !(await ask("T3 Code is running. Quitting stops it, and any agents still working in it.", "Quit"))) return e.preventDefault();
     if (nvimTab?.nvim.running) {
       e.preventDefault();
       quitAt = performance.now();

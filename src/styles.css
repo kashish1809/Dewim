@@ -74,7 +74,6 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 1px 5px; fon
   border-right: 1px solid var(--border);
 }
 #rail button { display: flex; padding: 8px; }
-#rail .oo-rail { writing-mode: vertical-rl; padding: 10px 6px; }
 #rail button[aria-pressed="true"] { background: var(--hover); color: var(--accent); }
 #sidebar { width: 250px; min-width: 150px; background: var(--panel); display: flex; }
 #side-body, #side-body > * { flex: 1; min-width: 0; min-height: 0; }

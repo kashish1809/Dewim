@@ -41,7 +41,7 @@ export interface App {
   status(text: string): void;
 
   addCommand(command: Command): void;
-  runCommand(id: string): void;
+  runCommand(id: string): Promise<void>;
   commands(): Command[];
 
   /** Open files that match with a custom view instead of Monaco. First match wins. */

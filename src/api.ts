@@ -54,3 +54,9 @@ export async function pickFolder(): Promise<string | null> {
   const dir = await open({ directory: true, multiple: false });
   return typeof dir === "string" ? dir : null;
 }
+
+/** Show T3 Code's page in its own window. It may not be framed, and has no access to Dewim. */
+export async function openT3Window(url: string): Promise<void> {
+  if (inTauri) await invoke("open_t3code", { url });
+  else window.open(url);
+}
