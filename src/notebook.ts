@@ -8,6 +8,7 @@ import { renderMarkdown, safeHtml } from "./markdown";
 import { h, type App, type View } from "./types";
 import { ask } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
+import { duration } from "./run";
 import { arrange } from "./files";
 import { whenChanged } from "./watch";
 
@@ -177,8 +178,9 @@ class Cell {
     else this.el.focus();
   }
 
-  setCount(n: number | null | undefined | "*") {
-    this.count.textContent = this.isCode ? `[${n ?? " "}]` : "";
+  /** `ms`: how long the run took. */
+  setCount(n: number | null | undefined | "*", ms?: number | null) {
+    this.count.replaceChildren(this.isCode ? `[${n ?? " "}]` : "", ms ? h("small", { title: "How long this cell took" }, duration(ms)) : "");
   }
 
   renderOutputs() {
@@ -258,11 +260,11 @@ class NotebookView implements View {
       on("jupyter-output", (e: { id: number; cell: string; output: Output }) => {
         if (e.id === this.kernel && e.cell === this.running?.token) this.running.cell.addOutput(e.output);
       }),
-      on("jupyter-done", (e: { id: number; cell: string; count: number; ok: boolean }) => {
+      on("jupyter-done", (e: { id: number; cell: string; count: number; ok: boolean; ms: number | null }) => {
         if (e.id !== this.kernel || e.cell !== this.running?.token) return;
         const { cell } = this.running;
         cell.data.execution_count = e.count;
-        cell.setCount(e.count);
+        cell.setCount(e.count, e.ms);
         this.running = null;
         this.changed();
         if (!e.ok) this.clearQueue(); // later cells probably need this one

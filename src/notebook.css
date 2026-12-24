@@ -6,7 +6,8 @@
 .notebook-state { margin-left: auto; padding-left: 8px; font-size: 12px; }
 .notebook-cells { flex: 1; overflow: auto; padding: 12px 16px 120px 8px; }
 .notebook-cell { display: flex; gap: 10px; padding: 6px 0; outline: none; }
-.notebook-count { flex: none; width: 40px; padding-top: 9px; text-align: right; font: 12px var(--mono); color: var(--muted); }
+.notebook-count small { display: block; margin-top: 2px; font: 11px "Inter Variable", "Inter", sans-serif; white-space: nowrap; }
+.notebook-count { flex: none; width: 54px; padding-top: 9px; text-align: right; font: 12px var(--mono); color: var(--muted); }
 .notebook-active > .notebook-count { color: var(--text); }
 .notebook-main { flex: 1; min-width: 0; position: relative; }
 .notebook-tools { position: absolute; right: 8px; top: -13px; z-index: 5; display: flex; gap: 1px; padding: 2px; border: 1px solid var(--line); border-radius: var(--round-s); background: var(--raise); opacity: 0; pointer-events: none; }
