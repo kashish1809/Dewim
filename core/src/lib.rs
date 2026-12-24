@@ -55,6 +55,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
 /// Stop child processes. Called when the window closes.
 pub fn shutdown() {
     jupyter::shutdown();
+    latex::shutdown();
     lsp::shutdown();
     nvim::shutdown();
     office::shutdown();
