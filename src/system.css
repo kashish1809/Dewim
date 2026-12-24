@@ -1,0 +1,21 @@
+#status-system { gap: 7px; min-height: 22px; padding: 0 6px; background: none; border: 0; border-radius: 6px; color: var(--muted); font-size: 12px; font-weight: 400; }
+#status-system:hover, #status-system[aria-expanded="true"] { background: var(--hover); color: var(--soft); }
+#status-system b { min-width: 30px; color: var(--soft); font-weight: 500; font-variant-numeric: tabular-nums; text-align: left; }
+#status-system b:last-child { min-width: 46px; }
+.meter { flex: none; display: block; width: 34px; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.meter i { display: block; height: 100%; border-radius: 4px; background: var(--soft); transition: width 0.4s; }
+.meter.high i { background: var(--warn); }
+.meter.full i { background: var(--error); }
+
+.system-card { position: fixed; right: 8px; bottom: 34px; z-index: 60; width: min(460px, calc(100vw - 16px)); padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+.system-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.system-stat { padding: 10px 12px 12px; background: var(--raise); border-radius: 10px; color: var(--muted); }
+.system-stat p { margin: 4px 0 10px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.system-stat b { display: block; color: var(--text); font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.system-stat .meter { width: 100%; }
+.system-card table { width: 100%; margin-top: 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.system-card :is(th, td) { padding: 5px 12px; text-align: right; white-space: nowrap; }
+.system-card :is(th, td):first-child { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.system-card th { color: var(--muted); font-weight: 400; }
+.system-card td { color: var(--soft); }
+.system-card tfoot td { border-top: 1px solid var(--border); color: var(--text); font-weight: 500; }

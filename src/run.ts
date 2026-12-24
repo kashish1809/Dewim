@@ -1,0 +1,38 @@
+// Runs the active file in the terminal panel, and shows how long it took and
+// how much memory it used.
+
+/** Files that can be run; core/src/run.rs knows how. */
+export const RUNNABLE = /\.(py|m?js|cjs|m?ts|c|cc|cpp|cxx|rs|go|java|sh|bash|zsh|fish|rb|php|lua|pl|r|jl|hs|zig)$/i;
+
+export interface Plan {
+  /** Null when the file doesn't compile; `log` says why. */
+  cmd: string[] | null;
+  cwd: string;
+  compiled_ms: number | null;
+  log: string;
+}
+
+export interface Usage {
+  ms: number;
+  cpu_ms: number;
+  /** Null when it ended before it could be seen. */
+  peak_kb: number | null;
+}
+
+/** 0.84 ms, 12.3 ms, 1.24 s, 2 min 5 s */
+export function duration(ms: number): string {
+  if (ms < 1) return `${ms.toFixed(2)} ms`;
+  if (ms < 100) return `${ms.toFixed(1)} ms`;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
+}
+
+/** 640 KB, 8.4 MB, 1.25 GB */
+export function size(bytes: number): string {
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 100 * 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes < 1024 ** 3) return `${Math.round(bytes / 1024 ** 2)} MB`;
+  if (bytes < 100 * 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.round(bytes / 1024 ** 3)} GB`;
+}

@@ -85,6 +85,7 @@ function form(): HTMLElement {
     row("Word wrap", check("wordWrap", false)),
     row("Minimap", check("minimap", true)),
     row("Theme", theme),
+    row("Processor and memory use in the status bar", check("meters", true)),
     row("Start in Neovim mode", check("neovim", false)),
     file,
   );
