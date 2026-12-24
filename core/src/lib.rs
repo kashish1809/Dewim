@@ -14,6 +14,7 @@ pub mod onlyoffice;
 pub mod pty;
 pub mod search;
 pub mod settings;
+pub mod trust;
 
 pub use json::Json;
 use std::sync::OnceLock;
@@ -43,13 +44,19 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "git" => git::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
         "latex" => latex::handle(name, args),
-        "lsp" => lsp::handle(name, args),
+        "lsp" => {
+            if name == "start" {
+                trust::require(args.str_arg("root")?)?;
+            }
+            lsp::handle(name, args)
+        }
         "nvim" => nvim::handle(name, args),
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
         "pty" => pty::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
+        "trust" => trust::handle(name, args),
         _ => Err(format!("unknown command {cmd}")),
     }
 }

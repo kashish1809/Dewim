@@ -26,7 +26,8 @@ const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(10000);
 const problems = [];
-page.on("pageerror", (e) => problems.push(e.message));
+// Monaco rejects work it drops when a file closes with "Canceled"; that is normal.
+page.on("pageerror", (e) => e.message !== "Canceled" && problems.push(e.message));
 
 let failed = 0;
 async function check(name, run) {
@@ -85,6 +86,25 @@ await check("Notebook runs Python", async () => {
   await page.locator("#content .view-line:visible").first().click();
   await page.keyboard.press("Shift+Enter");
   await until("the result", async () => /\b42\b/.test(await page.locator("#content").innerText()));
+});
+
+await check("Split editor shows one file on both sides", async () => {
+  await node("b.txt").click();
+  await page.locator(".tab.active", { hasText: "b.txt" }).waitFor();
+  await page.keyboard.press("Control+Backslash");
+  const right = page.locator(".group").nth(1);
+  await right.locator(".view-line", { hasText: "second" }).waitFor();
+  await page.keyboard.press("Control+w");
+  await right.waitFor({ state: "hidden" });
+  if (await page.locator("dialog.ask").count()) throw new Error("closing one of two views asked about changes");
+});
+
+await check("Folder trust is remembered", async () => {
+  await page.locator("#notice button", { hasText: "Trust folder" }).click();
+  await page.locator("#notice").waitFor({ state: "hidden" });
+  const trusted = await page.evaluate((root) =>
+    fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "trust.get", args: { root } }) }).then((r) => r.json()), dir);
+  if (trusted.ok !== true) throw new Error(JSON.stringify(trusted));
 });
 
 await check("Terminal runs commands", async () => {
