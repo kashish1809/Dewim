@@ -1,0 +1,24 @@
+/* Right-click menu of the file tree */
+.files-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 170px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
+}
+.files-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  width: 100%;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+.files-menu button:hover, .files-menu button:focus { background: var(--hover); filter: none; }
+.files-menu .keys { color: var(--muted); }
