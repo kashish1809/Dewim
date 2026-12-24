@@ -1,7 +1,436 @@
+//! Terminals: runs a shell on a pseudo-terminal (pty). Linux only for now.
+
 use crate::{Json, Res};
 
-pub fn handle(cmd: &str, _args: &Json) -> Res {
-    Err(format!("not implemented: {cmd}"))
+#[cfg(target_os = "linux")]
+pub use linux::{handle, shutdown};
+
+#[cfg(not(target_os = "linux"))]
+pub fn handle(_cmd: &str, _args: &Json) -> Res {
+    Err("The terminal only works on Linux for now.".into())
+}
+#[cfg(not(target_os = "linux"))]
+pub fn shutdown() {}
+
+/// Take the text out of `buf`, leaving a character that is still incomplete.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn take_utf8(buf: &mut Vec<u8>) -> String {
+    // A character has at most 4 bytes, so only the last 3 can be unfinished.
+    let mut keep = 0;
+    for back in 1..=buf.len().min(3) {
+        let b = buf[buf.len() - back];
+        if b >= 0xc0 {
+            let len = if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 };
+            if len > back {
+                keep = back;
+            }
+            break;
+        }
+        if b < 0x80 {
+            break;
+        }
+    }
+    let rest = buf.split_off(buf.len() - keep);
+    let text = String::from_utf8_lossy(buf).into_owned();
+    *buf = rest;
+    text
 }
 
-pub fn shutdown() {}
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    #[cfg(not(test))]
+    use crate::emit;
+    #[cfg(test)]
+    use tests::emit;
+    use std::{
+        collections::HashMap,
+        ffi::{c_char, c_int, c_ulong, CStr, OsStr},
+        fs::{File, OpenOptions},
+        io::{Error, ErrorKind, Read, Write},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream, process::{CommandExt, ExitStatusExt}},
+        },
+        process::Command,
+        sync::{
+            atomic::{AtomicI64, Ordering},
+            Arc, Condvar, Mutex, MutexGuard,
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const O_RDWR: c_int = 2;
+    const O_NOCTTY: c_int = 0o400;
+    const O_CLOEXEC: c_int = 0o2000000;
+    const TIOCSCTTY: c_ulong = 0x540e;
+    const TIOCSWINSZ: c_ulong = 0x5414;
+    const POLLIN: i16 = 1;
+    const SIGHUP: c_int = 1;
+    const SIGKILL: c_int = 9;
+
+    #[repr(C)]
+    struct WinSize { rows: u16, cols: u16, x: u16, y: u16 }
+    #[repr(C)]
+    struct PollFd { fd: c_int, events: i16, revents: i16 }
+
+    extern "C" {
+        fn posix_openpt(flags: c_int) -> c_int;
+        fn grantpt(fd: c_int) -> c_int;
+        fn unlockpt(fd: c_int) -> c_int;
+        fn ptsname_r(fd: c_int, buf: *mut c_char, len: usize) -> c_int;
+        fn setsid() -> c_int;
+        fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+        fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+        fn tcgetpgrp(fd: c_int) -> c_int;
+    }
+
+    struct Pty {
+        master: File,
+        /// Keeps the parts of a long write together.
+        write: Mutex<()>,
+        /// Also the process group, because the shell leads its own session.
+        pid: c_int,
+        ended: Mutex<bool>,
+        on_end: Condvar,
+    }
+
+    static PTYS: Mutex<Option<HashMap<i64, Arc<Pty>>>> = Mutex::new(None);
+    static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn find(id: i64) -> Option<Arc<Pty>> {
+        lock(&PTYS).as_ref()?.get(&id).cloned()
+    }
+
+    pub fn handle(cmd: &str, a: &Json) -> Res {
+        match cmd {
+            "open" => open(a),
+            "write" => {
+                let data = a.str_arg("data")?;
+                let pty = find(a.int_arg("id")?).ok_or("This terminal has ended.")?;
+                let _turn = lock(&pty.write);
+                (&pty.master).write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+                Ok(Json::Null)
+            }
+            "resize" => {
+                let pty = find(a.int_arg("id")?).ok_or("This terminal has ended.")?;
+                resize(&pty.master, a)?;
+                Ok(Json::Null)
+            }
+            "close" => {
+                if let Some(pty) = find(a.int_arg("id")?) {
+                    pty.hang_up();
+                    pty.finish(Instant::now() + Duration::from_secs(1));
+                }
+                Ok(Json::Null)
+            }
+            _ => Err(format!("unknown command pty.{cmd}")),
+        }
+    }
+
+    pub fn shutdown() {
+        let all: Vec<_> = lock(&PTYS).iter().flat_map(|m| m.values().cloned()).collect();
+        all.iter().for_each(|p| p.hang_up());
+        let end = Instant::now() + Duration::from_millis(500);
+        all.iter().for_each(|p| p.finish(end));
+    }
+
+    fn check(result: c_int) -> std::io::Result<c_int> {
+        if result < 0 { Err(Error::last_os_error()) } else { Ok(result) }
+    }
+
+    /// A new pty: our end and the program's end. Both close on exec, so other
+    /// programs we start don't inherit them.
+    fn new_pty() -> std::io::Result<(File, File)> {
+        let master = unsafe { File::from_raw_fd(check(posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC))?) };
+        let fd = master.as_raw_fd();
+        let mut name = [0 as c_char; 128];
+        unsafe {
+            check(grantpt(fd))?;
+            check(unlockpt(fd))?;
+            if ptsname_r(fd, name.as_mut_ptr(), name.len()) != 0 {
+                return Err(Error::last_os_error());
+            }
+        }
+        let name = OsStr::from_bytes(unsafe { CStr::from_ptr(name.as_ptr()) }.to_bytes());
+        let slave = OpenOptions::new().read(true).write(true).custom_flags(O_NOCTTY).open(name)?;
+        Ok((master, slave))
+    }
+
+    fn resize(master: &File, a: &Json) -> Result<(), String> {
+        let size = |key| a.int_arg(key).map(|n| n.clamp(1, 10_000) as u16);
+        let ws = WinSize { rows: size("rows")?, cols: size("cols")?, x: 0, y: 0 };
+        check(unsafe { ioctl(master.as_raw_fd(), TIOCSWINSZ, &ws) }).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn open(a: &Json) -> Res {
+        let args: Vec<&str> = a.get("cmd").as_arr().unwrap_or(&[]).iter().filter_map(Json::as_str).collect();
+        let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        let (program, args) = args.split_first().map_or((shell.as_str(), &[][..]), |(p, rest)| (*p, rest));
+
+        let (master, slave) = new_pty().map_err(|e| format!("Couldn't open a terminal: {e}"))?;
+        resize(&master, a)?;
+        let slave2 = slave.try_clone().map_err(|e| e.to_string())?;
+        let slave3 = slave.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(slave).stdout(slave2).stderr(slave3);
+        cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+        if let Some(dir) = a.get("cwd").as_str() {
+            if !std::path::Path::new(dir).is_dir() {
+                return Err(format!("Folder not found: {dir}"));
+            }
+            cmd.current_dir(dir);
+        }
+        // Give the program its own session with this pty as its terminal, so
+        // job control and Ctrl+C work. Only async-signal-safe calls in here.
+        unsafe {
+            cmd.pre_exec(|| {
+                check(setsid())?;
+                check(ioctl(0, TIOCSCTTY, 0))?;
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().map_err(|e| match e.kind() {
+            ErrorKind::NotFound => format!("{program} isn't installed."),
+            _ => format!("Couldn't start {program}: {e}"),
+        })?;
+        drop(cmd); // Closes our copies of the program's end.
+
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let pty = Arc::new(Pty {
+            master,
+            write: Mutex::new(()),
+            pid: child.id() as c_int,
+            ended: Mutex::new(false),
+            on_end: Condvar::new(),
+        });
+        lock(&PTYS).get_or_insert_with(HashMap::new).insert(id, pty.clone());
+
+        // One thread waits for the exit, the other reads. A background job can
+        // keep the pty open after the shell ends, so the reader needs a signal:
+        // `alive` closes when the shell has ended.
+        let pair = UnixStream::pair();
+        let (alive, ended) = match pair {
+            Ok(p) => p,
+            Err(e) => {
+                pty.signal(SIGKILL);
+                let _ = child.wait();
+                lock(&PTYS).as_mut().map(|m| m.remove(&id));
+                return Err(e.to_string());
+            }
+        };
+        let waiter = {
+            let pty = pty.clone();
+            thread::spawn(move || {
+                let status = child.wait();
+                *lock(&pty.ended) = true;
+                pty.on_end.notify_all();
+                drop(alive);
+                // Like a shell: 128 + signal number when it was killed.
+                status.ok().and_then(|s| s.code().or(s.signal().map(|n| 128 + n)))
+            })
+        };
+        thread::spawn(move || {
+            read_loop(id, &pty.master, &ended);
+            let code = waiter.join().ok().flatten();
+            lock(&PTYS).as_mut().map(|m| m.remove(&id));
+            emit("pty-exit", &obj! { "id" => id, "code" => code });
+        });
+        Ok(id.into())
+    }
+
+    fn read_loop(id: i64, mut master: &File, ended: &UnixStream) {
+        let mut chunk = [0; 16 * 1024];
+        let mut buf = vec![];
+        let mut stop_at = None;
+        let send = |text: String| {
+            if !text.is_empty() {
+                emit("pty-data", &obj! { "id" => id, "data" => text });
+            }
+        };
+        loop {
+            let mut fds = [
+                PollFd { fd: master.as_raw_fd(), events: POLLIN, revents: 0 },
+                PollFd { fd: ended.as_raw_fd(), events: POLLIN, revents: 0 },
+            ];
+            if unsafe { poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+                if Error::last_os_error().kind() == ErrorKind::Interrupted { continue }
+                break;
+            }
+            if fds[1].revents != 0 {
+                // Show what is left, but don't follow a background job forever.
+                let end = *stop_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(500));
+                if fds[0].revents == 0 || Instant::now() > end { break }
+            }
+            if fds[0].revents == 0 { continue }
+            // Reads give at most 4 KB; join what is ready into one event.
+            let mut open = true;
+            while buf.len() < 64 * 1024 {
+                match master.read(&mut chunk) {
+                    Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    // EIO: every program has closed its end.
+                    _ => { open = false; break }
+                }
+                fds[0].revents = 0;
+                if unsafe { poll(fds.as_mut_ptr(), 1, 0) } < 1 { break }
+            }
+            let full = buf.len() >= 64 * 1024;
+            send(take_utf8(&mut buf));
+            if !open { break }
+            // Endless output (`yes`) must not bury the window under events.
+            if full { thread::sleep(Duration::from_millis(5)) }
+        }
+        send(String::from_utf8_lossy(&buf).into_owned());
+    }
+
+    impl Pty {
+        /// Signal the shell and whatever runs in the foreground, which has a
+        /// process group of its own.
+        fn signal(&self, sig: c_int) {
+            let ended = lock(&self.ended);
+            if *ended { return }
+            unsafe {
+                let front = tcgetpgrp(self.master.as_raw_fd());
+                if front > 1 && front != self.pid {
+                    kill(-front, sig);
+                }
+                kill(-self.pid, sig);
+            }
+        }
+
+        fn hang_up(&self) {
+            self.signal(SIGHUP);
+        }
+
+        /// Wait for the shell to end; kill it if it hasn't by `end`.
+        fn finish(&self, end: Instant) {
+            let wait = |limit: Instant| {
+                let left = limit.saturating_duration_since(Instant::now());
+                let ended = lock(&self.ended);
+                *self.on_end.wait_timeout_while(ended, left, |e| !*e).unwrap_or_else(|e| e.into_inner()).0
+            };
+            if !wait(end) {
+                self.signal(SIGKILL);
+                wait(Instant::now() + Duration::from_secs(1));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        static EVENTS: Mutex<Vec<(String, Json)>> = Mutex::new(vec![]);
+        pub fn emit(name: &str, v: &Json) {
+            lock(&EVENTS).push((name.into(), v.clone()));
+        }
+        /// Everything a terminal printed, and its exit code once it has ended.
+        fn seen(id: i64) -> (String, Option<i64>) {
+            let events = lock(&EVENTS);
+            let mine = || events.iter().filter(|(_, v)| v.get("id").as_i64() == Some(id));
+            let text = mine().filter_map(|(_, v)| v.get("data").as_str()).collect();
+            (text, mine().find(|(n, _)| n == "pty-exit").and_then(|(_, v)| v.get("code").as_i64()))
+        }
+        fn wait_exit(id: i64) -> (String, i64) {
+            for _ in 0..500 {
+                if let (text, Some(code)) = seen(id) { return (text, code) }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("terminal didn't end: {:?}", seen(id));
+        }
+        fn wait_text(id: i64, want: &str) {
+            for _ in 0..500 {
+                if seen(id).0.contains(want) { return }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no {want:?} in {:?}", seen(id).0);
+        }
+
+        /// Run a shell script on a pty and return its id.
+        fn run(script: &str) -> i64 {
+            let cmd = Json::from(vec!["sh", "-c", script]);
+            handle("open", &obj! { "cols" => 80, "rows" => 24, "cwd" => "/", "cmd" => cmd }).unwrap().as_i64().unwrap()
+        }
+        fn write(id: i64, data: &str) {
+            handle("write", &obj! { "id" => id, "data" => data }).unwrap();
+        }
+
+        #[test]
+        fn runs_a_shell() {
+            let id = handle("open", &obj! { "cols" => 80, "rows" => 24, "cwd" => "/" }).unwrap().as_i64().unwrap();
+            // $((…)) so the echoed command line doesn't match by itself.
+            write(id, "stty size; tty; echo $TERM $PWD é$((40+2))\n");
+            wait_text(id, "xterm-256color / é42");
+            wait_text(id, "24 80\r\n/dev/pts/");
+            handle("resize", &obj! { "id" => id, "cols" => 100, "rows" => 40 }).unwrap();
+            write(id, "stty size\n");
+            wait_text(id, "40 100\r\n");
+            write(id, "exit 7\n");
+            assert_eq!(wait_exit(id).1, 7);
+            assert!(handle("write", &obj! { "id" => id, "data" => "x" }).is_err());
+        }
+
+        #[test]
+        fn ctrl_c_and_long_output() {
+            let id = run("sleep 30");
+            thread::sleep(Duration::from_millis(200));
+            write(id, "\x03");
+            assert_eq!(wait_exit(id).1, 130);
+            let (text, code) = wait_exit(run("seq 1 60000; echo done"));
+            assert!(code == 0 && text.ends_with("60000\r\ndone\r\n"));
+            assert_eq!(text.lines().count(), 60001);
+        }
+
+        #[test]
+        fn close_kills_stubborn_programs() {
+            let id = run("trap '' HUP TERM INT; while :; do sleep 1; done");
+            let pid = find(id).unwrap().pid;
+            thread::sleep(Duration::from_millis(200));
+            handle("close", &obj! { "id" => id }).unwrap();
+            assert_eq!(wait_exit(id).1, 128 + SIGKILL as i64);
+            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        }
+
+        #[test]
+        fn background_job_does_not_keep_it_open() {
+            let id = run("(trap '' HUP; sleep 8) & exit 0");
+            assert_eq!(wait_exit(id).1, 0);
+        }
+
+        #[test]
+        fn missing_program() {
+            let cmd = Json::from(vec!["no-such-program"]);
+            assert!(handle("open", &obj! { "cols" => 80, "rows" => 24, "cmd" => cmd }).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_utf8;
+
+    #[test]
+    fn holds_back_incomplete_characters() {
+        let all = "aé€😀z".as_bytes();
+        for cut in 0..=all.len() {
+            let mut buf = all[..cut].to_vec();
+            let mut text = take_utf8(&mut buf);
+            assert!(!text.contains('\u{fffd}'));
+            buf.extend(&all[cut..]);
+            text += &take_utf8(&mut buf);
+            assert_eq!(text, "aé€😀z");
+            assert!(buf.is_empty());
+        }
+        let mut bad = vec![0xff, b'a', 0x80, 0x80, 0x80];
+        assert!(take_utf8(&mut bad).contains('a'));
+        assert!(bad.is_empty());
+    }
+}
