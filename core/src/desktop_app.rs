@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
+    time::Duration,
 };
 
 /// Where icons live below a data directory, best size for a button first.
@@ -76,13 +77,29 @@ pub fn launch(program: &Path, name: &str, path: Option<&str>) -> Result<(), Stri
         // An absolute path can't be mistaken for an option.
         cmd.arg(fs::canonicalize(path).map_err(|e| e.to_string())?);
     }
+    // Its messages go to a file: a pipe would break, and could end it, when Dewim closes.
+    let log = home(".cache/dewim").filter(|d| fs::create_dir_all(d).is_ok()).map(|d| d.join(format!("{name}.log")));
+    let messages = log.as_ref().and_then(|l| fs::File::create(l).ok()).map_or(Stdio::null(), Stdio::from);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(messages)
         .process_group(0)
         .spawn()
         .map_err(|e| format!("Couldn't start {name}: {e}"))?;
+    // A missing library, for one, ends it straight away.
+    for _ in 0..15 {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()), // handed over to a running one
+            Ok(Some(status)) => {
+                let text = log.and_then(|l| fs::read(l).ok()).unwrap_or_default();
+                let text = String::from_utf8_lossy(&text);
+                let last = text.lines().rev().find(|l| !l.trim().is_empty()).map_or(status.to_string(), str::to_owned);
+                return Err(format!("{name} closed right after it started: {last}"));
+            }
+            _ => thread::sleep(Duration::from_millis(100)),
+        }
+    }
     thread::spawn(move || child.wait());
     Ok(())
 }
@@ -91,7 +108,7 @@ pub fn launch(program: &Path, name: &str, path: Option<&str>) -> Result<(), Stri
 mod tests {
     use super::*;
     const NAMES: &[&str] = &["onlyoffice-desktopeditors", "desktopeditors"];
-    use std::{os::unix::fs::PermissionsExt, time::Duration};
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn finds_and_starts_the_app() {
@@ -119,6 +136,9 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(fs::read_to_string(dir.join("got")).unwrap(), fs::canonicalize(&doc).unwrap().to_str().unwrap());
+
+        fs::write(&app, "#!/bin/sh\necho 'libfoo.so: not found' >&2; exit 127\n").unwrap();
+        assert_eq!(launch(&app, "App", None).unwrap_err(), "App closed right after it started: libfoo.so: not found");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
