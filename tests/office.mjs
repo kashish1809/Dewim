@@ -88,6 +88,9 @@ const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(15000);
 const problems = [];
 page.on("pageerror", (e) => problems.push(e.message));
+/** Errors on the console of the page and of ONLYOFFICE's frames. */
+const logged = [];
+page.on("console", (m) => m.type() === "error" && logged.push(m.text().slice(0, 300)));
 page.on("dialog", (d) => d.accept());
 // What the editor's page tells Dewim.
 await page.addInitScript(() => {
@@ -106,7 +109,7 @@ async function check(name, test) {
     return true;
   } catch (err) {
     failed++;
-    const text = String(err.message ?? err).split("\n").slice(0, 12).join(" ").replace(/\x1b\[\d+m/g, "");
+    const text = String(err.message ?? err).split("\n").slice(0, 24).join(" ").replace(/\x1b\[\d+m/g, "");
     const said = await page.locator(".office:visible .office-text, #toasts").allInnerTexts().catch(() => []);
     const told = await page.evaluate(() => JSON.stringify(window.told.slice(-6))).catch(() => "");
     console.log(`::error title=${name}::${escape(`${text} | on screen: ${said.join(" / ")} | editor: ${told}`)}`);
@@ -265,7 +268,10 @@ async function editor() {
           await until("the unsaved mark", 8, () => dirty("letter.docx"));
           break;
         } catch (err) {
-          if (i === 5) throw new Error(`${err.message}; ${await describe()}`);
+          if (i === 5) {
+            const log = run("sh", "-c", "docker logs dewim-onlyoffice 2>&1 | tail -5; docker exec dewim-onlyoffice sh -c 'grep -hiE \"error|warn\" /var/log/onlyoffice/documentserver/*/*.log | tail -8'");
+            throw new Error(`${err.message}; ${await describe()}; console: ${logged.slice(-6).join(" ~ ")}; server: ${log.slice(-1800)}`);
+          }
           const box = await inside.locator("#editor_sdk").boundingBox();
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
         }
