@@ -3,7 +3,7 @@
 
 use crate::{Json, Res};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
@@ -31,6 +31,8 @@ struct Kernel {
 }
 
 static KERNELS: Mutex<BTreeMap<i64, Arc<Kernel>>> = Mutex::new(BTreeMap::new());
+/// Notebooks whose Python is starting again. "stop" takes them out, so that Python is ended.
+static RESTARTING: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 
 extern "C" {
@@ -65,13 +67,26 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             Ok(Json::Null)
         }
         "restart" => {
-            let k = kernel(a)?;
+            let id = a.int_arg("id")?;
+            // Taken out first, so a second restart can't start another Python.
+            let k = lock(&KERNELS).remove(&id).ok_or("Python isn't running for this notebook.")?;
+            lock(&RESTARTING).insert(id);
             k.quiet.store(true, Ordering::SeqCst);
             end(&k);
-            start(a.int_arg("id")?, &k.path, k.python.clone())
+            let res = start(id, &k.path, k.python.clone());
+            if !lock(&RESTARTING).remove(&id) {
+                let new = lock(&KERNELS).remove(&id);
+                if let Some(k) = new {
+                    end(&k);
+                }
+                return Err("The notebook was closed.".into());
+            }
+            res
         }
         "stop" => {
-            let k = lock(&KERNELS).remove(&a.int_arg("id")?);
+            let id = a.int_arg("id")?;
+            lock(&RESTARTING).remove(&id);
+            let k = lock(&KERNELS).remove(&id);
             if let Some(k) = k {
                 end(&k);
             }
@@ -280,6 +295,19 @@ mod tests {
         send(id, "d", "import os; os._exit(3)");
         wait("jupyter-exit", id, "");
         assert!(handle("run", &obj! { "id" => id, "cell" => "e", "code" => "1" }).is_err());
+    }
+
+    #[test]
+    fn a_racing_restart_or_stop_leaves_no_python_behind() {
+        let id = begin();
+        let restart = move || thread::spawn(move || handle("restart", &obj! { "id" => id }).is_ok());
+        let (a, b) = (restart(), restart());
+        assert_eq!([a.join().unwrap(), b.join().unwrap()].iter().filter(|ok| **ok).count(), 1);
+        let again = restart();
+        thread::sleep(Duration::from_millis(15));
+        handle("stop", &obj! { "id" => id }).unwrap();
+        again.join().unwrap();
+        assert!(kernel(&obj! { "id" => id }).is_err());
     }
 
     #[test]
