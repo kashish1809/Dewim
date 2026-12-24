@@ -1,0 +1,14 @@
+.nvim-view { position: relative; overflow: hidden; outline: none; }
+.nvim-view canvas { position: absolute; top: 0; left: 0; display: block; cursor: text; }
+/* Holds the focus, so dead keys, input methods and paste work. */
+.nvim-keys {
+  position: absolute;
+  width: 1px;
+  height: 1em;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+}
