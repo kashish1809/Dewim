@@ -49,13 +49,13 @@ export function init(app: App): void {
     if (!root) return note("Open a folder to use Git.");
     try {
       const s = await call<Status>("git.status", { root });
-      const [log, branches, stashes] = s.repo
+      const [log, branches, stashes, remotes] = s.repo
         ? await Promise.all([call<Commit[]>("git.log", { root, limit: 30 }), call<Branch[]>("git.branches", { root }),
-          call<Stash[]>("git.stashes", { root })])
-        : [[], [], []];
+          call<Stash[]>("git.stashes", { root }), call<string[]>("git.remotes", { root })])
+        : [[], [], [], []];
       if (mine !== turn) return;
       state = s;
-      if (s.repo) render(s, log, branches, stashes);
+      if (s.repo) render(s, log, branches, stashes, remotes);
       else note("This folder is not a Git repository.", button("Initialize repository", () => act("init")));
     } catch (err) {
       if (mine === turn) note((err as Error).message, button("Try again", refresh));
@@ -138,6 +138,11 @@ export function init(app: App): void {
   const pull = () => act("pull", {}, "Pulled");
   const push = () => act("push", {}, "Pushed");
 
+  async function addRemote() {
+    const url = await askText("Address of the remote repository, such as https://github.com/you/name.git or git@github.com:you/name.git:", "", "Add");
+    if (url) act("add_remote", { url }, "Remote added as origin");
+  }
+
   function button(text: string, run: () => unknown, title = text, cls = "") {
     const b = h("button", { class: cls, title, onclick: () => run() }, text);
     b.setAttribute("aria-label", title);
@@ -145,7 +150,7 @@ export function init(app: App): void {
   }
   const icon = (text: string, title: string, run: () => unknown) => button(text, run, title, "git-icon");
 
-  function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[]) {
+  function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[], remotes: string[]) {
     // Another commit or branch: the message in the box belongs to a commit that is not the last one.
     if (amending && amending.hash !== log[0]?.hash && !busy) stopAmending();
     const typing = document.activeElement === message;
@@ -156,7 +161,9 @@ export function init(app: App): void {
       branchRow(s, branches),
       h("div", { class: "git-row" },
         button(s.behind ? `Pull ${s.behind}` : "Pull", pull, "Pull (fast-forward only)"),
-        button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push"),
+        !remotes.length ? button("Add remote", addRemote, "Add the remote repository to push to")
+          : s.upstream ? button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push")
+          : log.length ? button("Publish", push, "Push this branch for the first time and track it") : null,
         icon("↻", "Refresh", refresh)),
       message,
       h("div", { class: "git-row" }, button(amending ? "Amend" : "Commit", commit, amending ? "Amend the last commit (Ctrl+Enter)" : "Commit staged changes (Ctrl+Enter)"),
@@ -241,6 +248,17 @@ export function init(app: App): void {
         row.replaceChildren(name, icon("×", "Cancel", refresh));
         name.focus();
       }));
+    const others = branches.filter((b) => !b.current).map((b) => b.name);
+    if (others.length) row.append(icon("−", "Delete a merged branch", () => {
+      const which = h("select", { class: "git-branch" }, ...others.map((n) => h("option", { value: n }, n)));
+      which.setAttribute("aria-label", "Branch to delete");
+      row.replaceChildren(which, button("Delete", async () => {
+        if (await ask(`Delete the branch "${which.value}" from this computer? Git refuses if it has commits that are not merged.`, "Delete")) {
+          act("delete_branch", { branch: which.value }, "Branch deleted");
+        }
+      }, "Delete this branch", "git-danger"), icon("×", "Cancel", refresh));
+      which.focus();
+    }));
     return row;
   }
 
