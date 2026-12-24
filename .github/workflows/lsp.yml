@@ -1,0 +1,43 @@
+name: Language servers
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - core/src/lsp.rs
+      - src/lsp.ts
+      - src/lsp.css
+      - tests/lsp.mjs
+      - .github/workflows/lsp.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lsp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  servers:
+    name: Language servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # A server that can't be installed fails its own checks, not those of the others.
+      - run: rustup component add rust-analyzer rust-src rustfmt
+        continue-on-error: true
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clangd
+        continue-on-error: true
+      # typescript-language-server needs tsserver.js, which TypeScript 7 no longer has.
+      - run: npm install -g basedpyright typescript-language-server typescript@5
+        continue-on-error: true
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: node tests/lsp.mjs
