@@ -554,7 +554,7 @@ export function init(app: App): void {
     refresh();
   });
   app.on("save", refresh);
-  window.addEventListener("focus", () => { if (!busy) refresh(); });
+  for (const event of ["focus", "files-changed"]) window.addEventListener(event, () => { if (!busy) refresh(); });
   app.addCommand({ id: "git.show", title: "Show Git", keys: "Ctrl+Shift+G", run: () => app.showPanel("git") });
   app.addCommand({ id: "git.pull", title: "Git: pull", run: pull });
   app.addCommand({ id: "git.push", title: "Git: push", run: push });
