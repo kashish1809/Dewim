@@ -1,20 +1,12 @@
 // The ONLYOFFICE button: opens documents in the ONLYOFFICE desktop app.
 
-import "./onlyoffice.css";
 import { call } from "./api";
-import { h, type App } from "./types";
+import { appButton, railApp } from "./app-button";
+import type { App } from "./types";
 
 export const DOCUMENTS = /\.(docx?|xlsx?|pptx?|od[tsp]|rtf|csv)$/i;
 
 let app: App;
-let found: Promise<string | null> | undefined;
-
-/** The installed app's icon as an image, or null when there is none. */
-async function icon(size: number): Promise<HTMLImageElement | null> {
-  found ??= call<{ icon: string | null }>("onlyoffice.status").then((s) => s.icon, () => null);
-  const src = await found;
-  return src ? h("img", { src, alt: "", width: size, height: size }) : null;
-}
 
 async function openIn(path: string | null) {
   try {
@@ -25,34 +17,23 @@ async function openIn(path: string | null) {
   }
 }
 
-/** A button with the installed app's icon; without one, just the name. */
-export function onlyofficeButton(path: () => string | null, label: string): HTMLButtonElement {
-  const button = h("button", { class: "oo-button", title: "Open in ONLYOFFICE", onclick: () => openIn(path()) }, label);
-  icon(18).then((image) => image && button.prepend(image));
-  return button;
-}
+export const onlyofficeButton = (path: () => string | null, label: string) =>
+  appButton("onlyoffice", "Open in ONLYOFFICE", label, () => openIn(path()));
 
 export function init(a: App) {
   app = a;
-  const document_ = () => {
+  const activeDocument = () => {
     const path = app.activePath();
     return path && DOCUMENTS.test(path) ? path : null;
   };
-  const name = "ONLYOFFICE";
-  const button = h("button", { class: "flat oo-rail", title: name, "aria-label": name, onclick: () => openIn(document_()) });
-  document.getElementById("rail")!.append(button);
-  // The other rail buttons are icons too; the name is only for when there is none.
-  icon(20).then((image) => {
-    button.classList.toggle("oo-icon", !!image);
-    button.append(image ?? name);
-  });
+  railApp("onlyoffice", "ONLYOFFICE", "ONLYOFFICE", () => openIn(activeDocument()));
   app.addCommand({
     id: "onlyoffice.open",
     title: "Open in ONLYOFFICE",
     keys: "Ctrl+Alt+O",
     async run() {
       await app.save();
-      await openIn(document_());
+      await openIn(activeDocument());
     },
   });
 }
