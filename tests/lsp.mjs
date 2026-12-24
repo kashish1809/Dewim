@@ -8,7 +8,7 @@ import { chromium } from "playwright-core";
 
 const PORT = 1473;
 const LIMIT = 130_000; // for all steps of one server
-const FUNCTION_COLOR = "rgb(236, 236, 236)"; // "function" in src/theme.ts
+const PARAMETER_COLOR = "rgb(232, 180, 154)"; // "parameter" in src/theme.ts
 
 /**
  * One small project per server: `main` calls the function `name` with 4 as its
@@ -194,12 +194,6 @@ async function testServer(server, p) {
     await page.keyboard.press("Escape");
   });
 
-  await step("semantic colours", () =>
-    until("the function's colour", () =>
-      page.evaluate(([name, color]) =>
-        [...document.querySelectorAll("#editor .view-line span")].some((s) => !s.children.length && s.textContent === name && getComputedStyle(s).color === color),
-      [name, FUNCTION_COLOR])));
-
   await step("inlay hints", () =>
     until("the parameter name", async () => /side[:=]\s*4/.test(await texts("#editor .view-lines"))));
 
@@ -268,6 +262,13 @@ async function testServer(server, p) {
     await goTo(name, true);
     await retry("the jump", () => page.keyboard.press("F12"), jumped);
   });
+
+  // Only the server can tell that `side` is a parameter.
+  await step("semantic colours", () =>
+    until("the parameter's colour", () =>
+      page.evaluate((color) =>
+        [...document.querySelectorAll("#editor .view-line span")].some((s) => !s.children.length && s.textContent.trim() === "side" && getComputedStyle(s).color === color),
+      PARAMETER_COLOR)));
 
   await step("project symbols", async () => {
     await page.locator(".tab", { hasText: basename(p.main) }).locator("button").first().click();

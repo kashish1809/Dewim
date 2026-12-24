@@ -108,6 +108,44 @@ await check("Folder trust is remembered", async () => {
   if (trusted.ok !== true) throw new Error(JSON.stringify(trusted));
 });
 
+await check("Code has colours, which can be turned off", async () => {
+  const BLUE = "rgb(108, 182, 255)"; // "function" in src/theme.ts
+  const samples = {
+    "colour.c": '#include <stdio.h>\n#define LIMIT 10\n// note\nint main(void) {\n  for (int i = 0; i < LIMIT; i++) printf("hi", i);\n  return 0;\n}\n',
+    "colour.py": "import math\n# note\ndef area(r):\n    if (r > 1): return math.pow(r, 2)\n    return 'none'\n",
+    "colour.js": "// note\nfunction area(r) { return Math.pow(r, 2) + 'x'; }\n",
+    "colour.ts": "const area = (r: number): number => Math.pow(r, 2); // note\n",
+    "colour.rs": 'fn area(r: f64) -> f64 { if (r > 1.0) { return pow(r, 2); } r } // note\nconst S: &str = "x";\n',
+    "colour.go": 'package main\nfunc area(r int) string { return pow(r, 2) + "x" } // note\n',
+    "colour.java": 'class Main { static int area(int r) { return pow(r, 2); } } // note "x"\n',
+    "colour.sh": '#!/bin/bash\n# note\nif [ 1 ]; then echo "$HOME"; fi\n',
+  };
+  for (const [name, text] of Object.entries(samples)) writeFileSync(file(name), text);
+  /** The colour of each word on screen. */
+  const words = () => page.evaluate(() => Object.fromEntries(
+    [...document.querySelectorAll("#editor .view-line span")].filter((s) => !s.children.length && s.textContent.trim())
+      .map((s) => [s.textContent.replace(/\u00a0/g, " ").trim(), getComputedStyle(s).color])));
+  const count = async () => new Set(Object.values(await words())).size;
+  for (const name of Object.keys(samples)) {
+    await node(name).click();
+    await page.locator(".tab.active", { hasText: name }).waitFor();
+    await until(`colours in ${name}`, async () => (await count()) >= 4).catch(async (err) => {
+      throw new Error(`${err.message}: ${JSON.stringify(await words())}`);
+    });
+    const seen = await words();
+    console.log(`      ${name}: ${await count()} colours`);
+    for (const f of ["main", "area", "pow", "printf"]) {
+      if (new RegExp(`\\b${f}\\(`).test(samples[name]) && seen[f] !== BLUE) throw new Error(`${f} in ${name} isn't blue: ${JSON.stringify(seen)}`);
+    }
+    if (seen.if === BLUE || seen.for === BLUE) throw new Error(`a keyword in ${name} looks like a function`);
+  }
+  await page.locator(".tab-tools button[title='Turn code colours off']").click();
+  await until("plain code", async () => (await count()) <= 2); // the text, and grey comments
+  await page.locator(".tab-tools button[title='Turn code colours on']").click();
+  await until("the colours again", async () => (await count()) >= 4);
+  for (const name of Object.keys(samples)) await page.locator(".tab", { hasText: name }).locator(".close").click();
+});
+
 await check("F5 runs a file and measures it", async () => {
   await node("a.py").click();
   await page.locator(".tab.active", { hasText: "a.py" }).waitFor();
