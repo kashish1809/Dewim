@@ -56,7 +56,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
       const page = await next.getPage(i);
       sizes.push(page.getViewport({ scale: 1 }));
     }
-    if (mine !== loads) return void next.destroy(); // a newer load, or closed
+    if (mine !== loads) return void next.loadingTask.destroy(); // a newer load, or closed
     const old = doc;
     const [top, left] = [box.scrollTop, box.scrollLeft];
     pages.forEach((p) => p.task?.cancel());
@@ -70,7 +70,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
     pages.forEach((p) => seen.observe(p.el));
     count.textContent = `/ ${pages.length}`;
     updateNumber();
-    old?.destroy();
+    old?.loadingTask.destroy();
   }
 
   // ---------- Drawing ----------
@@ -227,7 +227,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
       seen.disconnect();
       sizes.disconnect();
       pages.forEach((p) => p.task?.cancel());
-      doc?.destroy();
+      doc?.loadingTask.destroy();
       doc = null;
     },
   };
