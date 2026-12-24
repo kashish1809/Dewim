@@ -3,10 +3,11 @@
 
 mod graphics;
 mod placement;
+mod t3code;
 mod window;
 
 use dewim_core::Json;
-use tauri::Emitter;
+use tauri::{Emitter, RunEvent, WindowEvent};
 
 /// Runs a core command on a worker thread. Arguments and results are JSON text.
 #[tauri::command]
@@ -36,12 +37,13 @@ pub fn run() {
             window::open(app)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![core_call])
+        .invoke_handler(tauri::generate_handler![core_call, t3code::open_t3code])
         .build(tauri::generate_context!())
         .expect("error while starting Dewim")
-        .run(|_app, event| {
-            if let tauri::RunEvent::Exit = event {
-                dewim_core::shutdown();
-            }
+        .run(|app, event| match event {
+            // The T3 Code window doesn't keep Dewim open on its own.
+            RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => app.exit(0),
+            RunEvent::Exit => dewim_core::shutdown(),
+            _ => {}
         });
 }

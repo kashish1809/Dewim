@@ -9,6 +9,7 @@
     "core:default",
     "dialog:default",
     "core:window:allow-destroy",
-    "allow-core-call"
+    "allow-core-call",
+    "allow-open-t3code"
   ]
 }
