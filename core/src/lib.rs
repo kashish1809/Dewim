@@ -1,0 +1,62 @@
+//! Dewim's backend. The window (src-tauri) and the browser dev server
+//! (examples/devserver.rs) both call `dispatch` and forward events from `emit`.
+
+#[macro_use]
+pub mod json;
+pub mod files;
+pub mod git;
+pub mod jupyter;
+pub mod latex;
+pub mod lsp;
+pub mod nvim;
+pub mod office;
+pub mod pty;
+pub mod search;
+pub mod settings;
+
+pub use json::Json;
+use std::sync::OnceLock;
+
+pub type Res = Result<Json, String>;
+type Emitter = Box<dyn Fn(&str, &Json) + Send + Sync>;
+
+static EMITTER: OnceLock<Emitter> = OnceLock::new();
+
+/// Set once at start-up: how events reach the frontend.
+pub fn set_emitter(f: impl Fn(&str, &Json) + Send + Sync + 'static) {
+    let _ = EMITTER.set(Box::new(f));
+}
+
+/// Send an event to the frontend. Safe to call from any thread.
+pub fn emit(event: &str, payload: &Json) {
+    if let Some(f) = EMITTER.get() {
+        f(event, payload);
+    }
+}
+
+/// Run a command such as "git.status". May block, so call it off the UI thread.
+pub fn dispatch(cmd: &str, args: &Json) -> Res {
+    let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
+    match module {
+        "files" => files::handle(name, args),
+        "git" => git::handle(name, args),
+        "jupyter" => jupyter::handle(name, args),
+        "latex" => latex::handle(name, args),
+        "lsp" => lsp::handle(name, args),
+        "nvim" => nvim::handle(name, args),
+        "office" => office::handle(name, args),
+        "pty" => pty::handle(name, args),
+        "search" => search::handle(name, args),
+        "settings" => settings::handle(name, args),
+        _ => Err(format!("unknown command {cmd}")),
+    }
+}
+
+/// Stop child processes. Called when the window closes.
+pub fn shutdown() {
+    jupyter::shutdown();
+    lsp::shutdown();
+    nvim::shutdown();
+    office::shutdown();
+    pty::shutdown();
+}
