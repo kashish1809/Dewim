@@ -5,6 +5,7 @@ import "./git.css";
 import * as monaco from "monaco-editor";
 import { call } from "./api";
 import { ask, askText } from "./dialog";
+import { iconButton, type IconName } from "./icons";
 import { h, type App } from "./types";
 
 interface FileState { path: string; index: string; work: string; from?: string }
@@ -82,6 +83,7 @@ export function init(app: App): void {
         : [[], [], [], []];
       if (mine !== turn) return;
       state = s;
+      tellBranch(s.repo ? s.branch : null);
       if (s.repo) render(s, log, branches, stashes, remotes);
       else note("This folder is not a Git repository.", button("Initialize repository", () => act("init")));
     } catch (err) {
@@ -90,8 +92,12 @@ export function init(app: App): void {
     updateView?.();
   }
 
+  /** For the status bar. */
+  const tellBranch = (branch: string | null) => window.dispatchEvent(new CustomEvent("git-branch", { detail: branch }));
+
   function note(text: string, action?: HTMLElement) {
     state = null;
+    tellBranch(null);
     el.replaceChildren(h("p", { class: "git-note" }, text), action ? h("div", { class: "git-row" }, action) : "");
   }
 
@@ -177,7 +183,9 @@ export function init(app: App): void {
     b.setAttribute("aria-label", title);
     return b;
   }
-  const icon = (text: string, title: string, run: () => unknown) => button(text, run, title, "git-icon");
+  const icon = (name: IconName, title: string, run: () => unknown) => iconButton(name, title, run);
+
+  const heading = (text: string, n: number) => h("span", {}, text, n ? h("span", { class: "pill" }, String(n)) : null);
 
   function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[], remotes: string[]) {
     // Another commit or branch: the message in the box belongs to a commit that is not the last one.
@@ -194,16 +202,16 @@ export function init(app: App): void {
         !remotes.length ? button("Add remote", addRemote, "Add the remote repository to push to")
           : s.upstream ? button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push")
           : log.length ? button("Publish", push, "Push this branch for the first time and track it") : null,
-        icon("↻", "Refresh", refresh)),
+        icon("refresh", "Refresh", refresh)),
       s.operation ? operationRow(s.operation, conflicts.length) : null,
-      ...(conflicts.length ? [h("div", { class: "git-head" }, h("span", {}, `Conflicts (${conflicts.length})`)), ...conflicts.map((f) => conflictRow(f, s))] : []),
+      ...(conflicts.length ? [h("div", { class: "git-head" }, heading("Conflicts", conflicts.length)), ...conflicts.map((f) => conflictRow(f, s))] : []),
       message,
-      h("div", { class: "git-row" }, button(amending ? "Amend" : "Commit", commit, amending ? "Amend the last commit (Ctrl+Enter)" : "Commit staged changes (Ctrl+Enter)"),
+      h("div", { class: "git-row" }, button(amending ? "Amend" : "Commit", commit, amending ? "Amend the last commit (Ctrl+Enter)" : "Commit staged changes (Ctrl+Enter)", "primary"),
         log.length ? amendBox(log[0]) : null),
-      section("Staged", staged, true),
+      staged.length ? section("Staged", staged, true) : null,
       section("Changes", changed, false),
-      h("div", { class: "git-head" }, h("span", {}, `Stashes (${stashes.length})`),
-        s.files.length && log.length ? icon("+", "Stash all changes", stash) : null),
+      h("div", { class: "git-head" }, heading("Stashes", stashes.length),
+        s.files.length && log.length ? icon("plus", "Stash all changes", stash) : null),
       ...stashes.map(stashRow),
       h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
       ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
@@ -221,9 +229,9 @@ export function init(app: App): void {
     const args = { hash: s.hash };
     return h("div", { class: "git-file", title: `${s.subject} · ${new Date(s.time * 1000).toLocaleString()}` },
       h("span", { class: "git-name" }, s.subject),
-      button("Apply", () => act("stash_apply", args), `Apply and keep ${s.subject}`, "git-icon"),
-      button("Pop", () => act("stash_pop", args), `Apply and remove ${s.subject}`, "git-icon"),
-      icon("×", `Delete ${s.subject}`, async () => {
+      button("Apply", () => act("stash_apply", args), `Apply and keep ${s.subject}`, "git-text"),
+      button("Pop", () => act("stash_pop", args), `Apply and remove ${s.subject}`, "git-text"),
+      icon("x", `Delete ${s.subject}`, async () => {
         if (await ask(`Delete the stash "${s.subject}"? This can't be undone.`, "Delete")) act("stash_drop", args);
       }));
   }
@@ -274,27 +282,27 @@ export function init(app: App): void {
     pick.value = s.branch ?? "";
     pick.onchange = () => act("checkout", { branch: pick.value });
     const row = h("div", { class: "git-row" }, pick,
-      h("span", { class: "git-sync", title: `${s.ahead} to push, ${s.behind} to pull` }, `↑${s.ahead} ↓${s.behind}`),
-      icon("+", "New branch", () => {
+      s.upstream ? h("span", { class: "git-sync", title: `${s.ahead} to push, ${s.behind} to pull` }, `↑${s.ahead} ↓${s.behind}`) : null,
+      icon("plus", "New branch", () => {
         const name = h("input", { type: "text", class: "git-branch", placeholder: "New branch name", spellcheck: false });
         name.setAttribute("aria-label", "New branch name");
         name.onkeydown = (e) => {
           if (e.key === "Enter" && name.value.trim()) act("create_branch", { branch: name.value.trim() });
           if (e.key === "Escape") cancel();
         };
-        row.replaceChildren(name, icon("×", "Cancel", cancel));
+        row.replaceChildren(name, icon("x", "Cancel", cancel));
         branchForm = row;
         name.focus();
       }));
     const others = branches.filter((b) => !b.current).map((b) => b.name);
-    if (others.length) row.append(icon("−", "Delete a merged branch", () => {
+    if (others.length) row.append(icon("trash", "Delete a merged branch", () => {
       const which = h("select", { class: "git-branch" }, ...others.map((n) => h("option", { value: n }, n)));
       which.setAttribute("aria-label", "Branch to delete");
       row.replaceChildren(which, button("Delete", async () => {
         if (await ask(`Delete the branch "${which.value}" from this computer? Git refuses if it has commits that are not merged.`, "Delete")) {
           act("delete_branch", { branch: which.value }, "Branch deleted");
         }
-      }, "Delete this branch", "git-danger"), icon("×", "Cancel", cancel));
+      }, "Delete this branch", "danger"), icon("x", "Cancel", cancel));
       branchForm = row;
       which.focus();
     }));
@@ -307,7 +315,7 @@ export function init(app: App): void {
     return h("div", { class: "git-row git-operation" }, h("span", { class: "git-name" }, OPERATIONS[op]), go,
       button("Abort", async () => {
         if (await ask(`Abort the ${op}? Files go back to how they were before it started, and the conflicts you resolved are lost.`, "Abort")) act("abort", { operation: op });
-      }, `Abort the ${op}`, "git-danger"));
+      }, `Abort the ${op}`, "danger"));
   }
 
   function conflictRow(f: FileState, s: Status) {
@@ -348,11 +356,12 @@ export function init(app: App): void {
   }
 
   function section(title: string, files: FileState[], staged: boolean) {
-    const all = staged ? icon("−", "Unstage all", () => act("unstage", { paths: pathsOf(files) }))
-      : icon("+", "Stage all", () => act("stage", { paths: files.map((f) => f.path) }));
+    const all = staged ? icon("minus", "Unstage all", () => act("unstage", { paths: pathsOf(files) }))
+      : icon("plus", "Stage all", () => act("stage", { paths: files.map((f) => f.path) }));
     return h("div", {},
-      h("div", { class: "git-head" }, h("span", {}, `${title} (${files.length})`), files.length ? all : null),
-      ...files.map((f) => fileRow(f, staged)));
+      h("div", { class: "git-head" }, heading(title, files.length), files.length ? all : null),
+      ...files.map((f) => fileRow(f, staged)),
+      files.length ? null : h("p", { class: "git-note" }, "Nothing has changed."));
   }
 
   function fileButton(f: { path: string; from?: string }, letter: string) {
@@ -369,16 +378,16 @@ export function init(app: App): void {
     const name = fileButton(f, letter);
     name.onclick = () => openDiff({ path: f.path, from: staged ? f.from : undefined }, staged ? "staged" : "changes", { staged });
     const normal = () => row.replaceChildren(name,
-      ...(staged ? [icon("−", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
+      ...(staged ? [icon("minus", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
         // Git can't bring back an untracked file, so there is no discard for it.
-        ...(letter === "?" ? [] : [icon("↶", `Discard changes in ${f.path}`, confirm)]),
-        icon("+", `Stage ${f.path}`, () => act("stage", { paths: [f.path] })),
+        ...(letter === "?" ? [] : [icon("undo", `Discard changes in ${f.path}`, confirm)]),
+        icon("plus", `Stage ${f.path}`, () => act("stage", { paths: [f.path] })),
       ]));
     // Asked in the row itself: discarding can't be undone.
     const confirm = () => {
       const no = button("Keep", normal, `Keep changes in ${f.path}`);
       row.replaceChildren(h("span", { class: "git-name" }, `Discard ${baseName(f.path)}?`),
-        button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "git-danger"), no);
+        button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "danger"), no);
       no.focus();
     };
     normal();
@@ -519,7 +528,7 @@ export function init(app: App): void {
       act("apply_lines", { path: f.path, from: f.from, staged, action, hash: d.hash, hunk: at, lines });
     };
     const buttons = (staged ? ["unstage"] as const : d.created ? ["stage"] as const : ["stage", "discard"] as const).map((action) => {
-      const b = button("", () => run(action), "", action === "discard" ? "git-danger" : "");
+      const b = button("", () => run(action), "", action === "discard" ? "danger" : "");
       return { b, name: action[0].toUpperCase() + action.slice(1) };
     });
     const all = h("input", { type: "checkbox" });
