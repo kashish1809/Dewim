@@ -6,7 +6,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 
 | Area | Features |
 |------|----------|
-| Code | Monaco (the editor inside VS Code), tabs, language servers, diagnostics, rename, formatting |
+| Code | Monaco (the editor inside VS Code), tabs, split view, language servers, diagnostics, rename, formatting |
 | Neovim | Real Neovim in a tab, with your own `~/.config/nvim` and plugins |
 | LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source, templates, word count |
 | Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim and edit them with the ONLYOFFICE button |
@@ -62,6 +62,8 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
 | Ctrl+O | Open folder |
 | Ctrl+S, Ctrl+Alt+S | Save, save all |
 | Ctrl+W | Close tab |
+| Ctrl+\ | Split the editor (tabs can also be dragged across) |
+| Ctrl+1, Ctrl+2 | Go to the left or right side |
 | Ctrl+Shift+N | Switch between Monaco and Neovim |
 | Ctrl+Shift+F | Search in files |
 | Ctrl+` | Terminal |
@@ -98,7 +100,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 ## Security
 
-- Opening a folder can start its language server, and some of those (rust-analyzer, for one) run build scripts from the project. Don't open folders you don't trust.
+- Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 - ONLYOFFICE runs in its own frame and only on `127.0.0.1`.
 

@@ -1,5 +1,4 @@
 import "./latex.css";
-import * as monaco from "monaco-editor";
 import { call } from "./api";
 import { createPdfView, type PdfView } from "./pdf";
 import { h, type App } from "./types";
@@ -133,10 +132,10 @@ export function init(app: App): void {
     const tex = target();
     if (!tex) return;
     if (!preview) return app.toast("Build the document first.", "error");
-    const pos = monaco.editor.getEditors()[0]?.getPosition();
+    const pos = app.cursor();
     try {
       const at = await call<{ page: number; x: number; y: number; h: number }>("latex.forward", {
-        tex, line: pos?.lineNumber ?? 1, col: pos?.column ?? 1, pdf: preview.path,
+        tex, line: pos?.line ?? 1, col: pos?.col ?? 1, pdf: preview.path,
       });
       preview.view.scrollTo(at.page, at.x, at.y, at.h);
     } catch (err) {
