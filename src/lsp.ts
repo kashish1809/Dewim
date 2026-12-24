@@ -27,11 +27,8 @@ interface Diagnostic {
 interface ServerInfo { server: string; installed: boolean; install: string }
 /** A file on disk that was created (1), changed (2) or deleted (3). */
 interface Change { path: string; type: 1 | 2 | 3 }
-/** Parts of the app that older versions of it don't have. */
-interface Extras {
-  trusted?(): boolean;
-  setPanelTitle?(id: string, title: string): void;
-}
+/** Not part of the app yet. */
+interface Extras { setPanelTitle?(id: string, title: string): void }
 
 /** File extension -> server and the protocol's language id. */
 const FILES: Record<string, [server: string, languageId: string]> = {
@@ -267,38 +264,17 @@ const overlaps = (a: LspRange, b: LspRange) => {
 
 // ---------- Semantic colours ----------
 
-/** Dark and light colours. Names, numbers and text that Monaco colours itself are left alone. */
-const COLORS: Record<string, [dark: string, light: string]> = {
-  type: ["4EC9B0", "267F99"],
-  function: ["DCDCAA", "795E26"],
-  variable: ["9CDCFE", "001080"],
-  constant: ["4FC1FF", "0070C1"],
-  keyword: ["569CD6", "0000FF"],
-  comment: ["608B4E", "008000"],
-};
-/** The servers' token types by colour. */
-const TOKEN_COLORS: Record<string, string> = Object.fromEntries(
+/** The servers' token types by the name whose colour they get in theme.ts. */
+const TOKEN_NAMES: Record<string, string> = Object.fromEntries(
   Object.entries({
     type: "namespace module type class enum interface struct union trait typeAlias typeParameter builtinType concept primitive",
     function: "function method member macro procMacro decorator",
-    variable: "variable parameter property field",
-    constant: "enumMember const static constParameter",
+    parameter: "parameter",
+    number: "enumMember const static constParameter",
     keyword: "keyword selfKeyword selfTypeKeyword",
     comment: "comment", // clangd: code left out by the preprocessor
-  }).flatMap(([color, types]) => types.split(" ").map((t) => [t, `semantic.${color}`])),
+  }).flatMap(([name, types]) => types.split(" ").map((t) => [t, name])),
 );
-
-/** The built-in themes know no semantic colours, so names would lose theirs. */
-function addColors() {
-  (["vs-dark", "vs"] as const).forEach((base, i) =>
-    monaco.editor.defineTheme(base, {
-      base,
-      inherit: true,
-      rules: Object.entries(COLORS).map(([name, c]) => ({ token: `semantic.${name}`, foreground: c[i] })),
-      colors: {},
-    }),
-  );
-}
 
 // ---------- App state ----------
 
@@ -313,8 +289,6 @@ const fileInfo = (m: Model) =>
 const inFolder = (path: string, root: string | null) =>
   root !== null && path.startsWith(root.replace(/\/*$/, "/")) && !path.includes("/../");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-/** Servers can run a project's own code (build scripts, plugins), so they wait until the user trusts the folder. */
-const trusted = () => (app as App & Extras).trusted?.() ?? true;
 
 // ---------- Workspace edits ----------
 
@@ -1027,7 +1001,7 @@ export class Client {
 
   private tokensProvider(c: any): monaco.languages.DocumentSemanticTokensProvider {
     // Monaco skips a type without a name, which keeps the plain highlighter's colour.
-    const legend = { tokenTypes: c.legend.tokenTypes.map((t: string) => TOKEN_COLORS[t] ?? ""), tokenModifiers: c.legend.tokenModifiers };
+    const legend = { tokenTypes: c.legend.tokenTypes.map((t: string) => TOKEN_NAMES[t] ?? ""), tokenModifiers: c.legend.tokenModifiers };
     return {
       onDidChange: this.tokensChanged.event,
       getLegend: () => legend,
@@ -1299,8 +1273,11 @@ function findSymbols() {
 
 // ---------- Starting and stopping ----------
 
-const activeEditor = () =>
-  monaco.editor.getEditors().find((e) => e.getModel()?.uri.fsPath === app.activePath()) ?? null;
+const activeEditor = () => {
+  // One file can be open on both sides of a split.
+  const same = monaco.editor.getEditors().filter((e) => e.getModel()?.uri.fsPath === app.activePath());
+  return same.find((e) => e.hasTextFocus()) ?? same[0] ?? null;
+};
 
 async function consider(m: Model) {
   const server = fileInfo(m)?.[0];
@@ -1308,9 +1285,10 @@ async function consider(m: Model) {
   const client = clients.get(server);
   if (client) return client.open(m);
   const root = app.root();
-  if (!inFolder(m.uri.fsPath, root) || !trusted()) return;
+  // Servers can run a project's own code, such as build scripts.
+  if (!inFolder(m.uri.fsPath, root) || !app.trusted()) return;
   const info = (await servers).find((s) => s.server === server);
-  if (m.isDisposed() || app.root() !== root || clients.has(server) || !trusted()) return;
+  if (m.isDisposed() || app.root() !== root || clients.has(server) || !app.trusted()) return;
   if (info?.installed) await launch(server, root!);
   else if (info && !hinted.has(server)) {
     hinted.add(server);
@@ -1345,21 +1323,17 @@ function exited(client: Client) {
   }
   app.status(`${client.server} stopped, restarting (${n} of ${MAX_RESTARTS})`);
   setTimeout(() => {
-    if (app.root() === client.root && !clients.has(client.server) && trusted()) launch(client.server, client.root);
+    if (app.root() === client.root && !clients.has(client.server) && app.trusted()) launch(client.server, client.root);
   }, 500 * n);
 }
 
-async function stopAll() {
+async function restartAll() {
   const old = [...clients.values()];
   clients.clear();
-  await Promise.all(old.map((c) => c.stop()));
-}
-
-async function restartAll() {
   restarts.clear();
   hinted.clear();
   servers = fetchServers();
-  await stopAll();
+  await Promise.all(old.map((c) => c.stop()));
   await Promise.all(monaco.editor.getModels().map(consider));
 }
 
@@ -1402,7 +1376,6 @@ async function format() {
 
 export function init(a: App): void {
   app = a;
-  addColors();
   servers = fetchServers();
   on<{ id: number; message: any }>("lsp-message", (e) => {
     for (const c of clients.values()) if (c.id === e.id) c.receive(e.message);
@@ -1434,11 +1407,7 @@ export function init(a: App): void {
     folded.clear();
     restartAll();
   });
-  // The App type doesn't list this event yet.
-  (app.on as (event: string, cb: () => void) => void)("trust", () => {
-    if (trusted()) monaco.editor.getModels().forEach(consider);
-    else stopAll();
-  });
+  app.on("trust", () => monaco.editor.getModels().forEach(consider));
   window.addEventListener("files-changed", (e) => {
     const { paths, all } = (e as CustomEvent<{ paths?: string[]; all?: boolean } | null>).detail ?? {};
     const root = app.root();
