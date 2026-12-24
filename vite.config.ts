@@ -14,7 +14,7 @@ function pdfjsFiles(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use("/pdfjs", (req, res) => {
-        const name = /^\/([a-z_]+)\/([\w.-]+)(?:\?.*)?$/.exec(req.url ?? "");
+        const name = /^\/([a-z_]+)\/(\w[\w.-]*)(?:\?.*)?$/.exec(req.url ?? "");
         const file = name && dirs.includes(name[1]) ? join(from, name[1], name[2]) : "";
         if (!file || !existsSync(file)) {
           res.statusCode = 404;

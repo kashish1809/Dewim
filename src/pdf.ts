@@ -341,6 +341,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
     if (!fit || !box.clientWidth || box.clientWidth === width) return;
     width = box.clientWidth;
     resize(() => {});
+    updateNumber(); // the first load happens before the view is on screen
   });
   sizes.observe(box);
 
