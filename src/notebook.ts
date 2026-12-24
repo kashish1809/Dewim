@@ -1,0 +1,492 @@
+// Jupyter notebooks (.ipynb): edit cells, run them in Python and save them
+// without losing fields we don't know. Opening a notebook never runs anything.
+
+import "./notebook.css";
+import * as monaco from "monaco-editor";
+import { call, on } from "./api";
+import { renderMarkdown, safeHtml } from "./markdown";
+import { h, type App, type View } from "./types";
+
+type Text = string | string[];
+interface Output {
+  output_type: string;
+  name?: string;
+  text?: Text;
+  data?: Record<string, any>;
+  metadata?: Record<string, unknown>;
+  execution_count?: number | null;
+  ename?: string;
+  evalue?: string;
+  traceback?: string[];
+}
+interface CellData {
+  cell_type: string;
+  source: Text;
+  metadata: Record<string, unknown>;
+  outputs?: Output[];
+  execution_count?: number | null;
+  id?: string;
+  [key: string]: unknown;
+}
+interface Notebook {
+  cells: CellData[];
+  metadata: Record<string, any>;
+  nbformat: number;
+  nbformat_minor: number;
+  [key: string]: unknown;
+}
+
+const join = (t: Text | undefined) => (Array.isArray(t) ? t.join("") : t ?? "");
+/** Text as Jupyter saves it: a list of lines that keep their line breaks. */
+const lines = (t: string) => t.match(/[^\n]*\n|[^\n]+/g) ?? [];
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** Plain text of terminal output: no colour codes, and "\r" overwrites the line. */
+const plain = (t: string) =>
+  t.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r+\n/g, "\n").replace(/[^\n]*\r(?=[^\n])/g, "");
+
+function parse(text: string): Notebook {
+  if (!text.trim()) {
+    return { cells: [], metadata: { language_info: { name: "python" } }, nbformat: 4, nbformat_minor: 5 };
+  }
+  const nb = JSON.parse(text);
+  if (nb?.nbformat !== 4 || !Array.isArray(nb.cells)) {
+    throw new Error("Only notebooks in format 4 can be opened. Convert this one with: jupyter nbconvert --to notebook");
+  }
+  return nb;
+}
+
+// ---------- Outputs ----------
+
+function renderOutput(out: Output, dir: string): HTMLElement {
+  const pre = (text: string, cls = "") => h("pre", { class: `notebook-text ${cls}` }, plain(text));
+  if (out.output_type === "stream") return pre(join(out.text), out.name === "stderr" ? "notebook-stderr" : "");
+  if (out.output_type === "error") {
+    return pre((out.traceback ?? []).join("\n") || `${out.ename}: ${out.evalue}`, "notebook-error");
+  }
+  const data = out.data ?? {};
+  const get = (mime: string) => (typeof data[mime] === "string" || Array.isArray(data[mime]) ? join(data[mime]) : "");
+  const alt = get("text/plain") || "Output image";
+  if (get("text/html")) {
+    const el = h("div", { class: "notebook-html" });
+    el.append(safeHtml(get("text/html"), dir));
+    // Script-only output (interactive charts) has nothing left to show, so use its text.
+    if (el.textContent?.trim() || el.querySelector("img")) return el;
+  }
+  if (get("text/markdown")) return renderMarkdown(get("text/markdown"), dir);
+  for (const mime of ["image/png", "image/jpeg"]) {
+    const b64 = get(mime).replace(/\s/g, "");
+    if (b64 && /^[\w+/]+=*$/.test(b64)) return h("img", { src: `data:${mime};base64,${b64}`, alt });
+  }
+  if (get("image/svg+xml")) {
+    // Inside <img>, SVG can't run scripts or load anything.
+    return h("img", { src: "data:image/svg+xml," + encodeURIComponent(get("image/svg+xml")), alt });
+  }
+  if (get("text/latex")) return renderMarkdown(get("text/latex"), dir);
+  return pre(get("text/plain") || `[${Object.keys(data).join(", ") || "Empty output"}]`);
+}
+
+// ---------- Cells ----------
+
+let nextUid = 1;
+
+class Cell {
+  readonly uid = nextUid++;
+  readonly el = h("div", { class: "notebook-cell", tabIndex: -1 });
+  readonly count = h("span", { class: "notebook-count" });
+  private body = h("div", { class: "notebook-body" });
+  private outEl = h("div", { class: "notebook-outputs" });
+  private editor: monaco.editor.IStandaloneCodeEditor | null = null;
+
+  constructor(readonly data: CellData, private dir: string, private changed: () => void, tools: HTMLElement) {
+    this.el.append(this.count, h("div", { class: "notebook-main" }, tools, this.body, this.outEl));
+    this.render();
+  }
+
+  get isCode() { return this.data.cell_type === "code"; }
+  get source() { return join(this.data.source); }
+
+  render() {
+    this.closeEditor();
+    this.el.dataset.type = this.data.cell_type;
+    this.setCount(this.data.execution_count);
+    if (this.isCode) this.edit(false);
+    else this.show();
+    this.renderOutputs();
+  }
+
+  /** Markdown shows rendered until it's clicked; raw cells show their text. */
+  show() {
+    if (this.isCode) return;
+    this.closeEditor();
+    const text = this.source;
+    const el = !text.trim()
+      ? h("div", { class: "notebook-empty" }, "Empty cell. Click to edit.")
+      : this.data.cell_type === "markdown" ? renderMarkdown(text, this.dir) : h("pre", { class: "notebook-text" }, text);
+    el.onclick = () => { if (!getSelection()?.toString()) this.edit(true); };
+    this.body.replaceChildren(el);
+  }
+
+  edit(focus: boolean) {
+    if (!this.editor) {
+      const box = h("div", { class: "notebook-editor" });
+      this.body.replaceChildren(box);
+      const ed = monaco.editor.create(box, {
+        value: this.source,
+        language: this.isCode ? "python" : this.data.cell_type === "markdown" ? "markdown" : "plaintext",
+        automaticLayout: true,
+        minimap: { enabled: false },
+        lineNumbers: "off",
+        folding: false,
+        glyphMargin: false,
+        scrollBeyondLastLine: false,
+        overviewRulerLanes: 0,
+        renderLineHighlight: "none",
+        fontSize: 13,
+        wordWrap: this.isCode ? "off" : "on",
+        padding: { top: 6, bottom: 6 },
+        scrollbar: { vertical: "hidden", alwaysConsumeMouseWheel: false },
+      });
+      const grow = () => { box.style.height = `${ed.getContentHeight()}px`; };
+      ed.onDidContentSizeChange(grow);
+      grow();
+      ed.onDidChangeModelContent(() => {
+        this.data.source = lines(ed.getModel()?.getValue(monaco.editor.EndOfLinePreference.LF) ?? "");
+        this.changed();
+      });
+      this.editor = ed;
+    }
+    if (focus) this.editor.focus();
+  }
+
+  focus() {
+    if (this.isCode) this.edit(true);
+    else this.el.focus();
+  }
+
+  setCount(n: number | null | undefined | "*") {
+    this.count.textContent = this.isCode ? `[${n ?? " "}]` : "";
+  }
+
+  renderOutputs() {
+    this.outEl.replaceChildren(...(this.data.outputs ?? []).map((o) => renderOutput(o, this.dir)));
+  }
+
+  clearOutputs() {
+    this.data.outputs = [];
+    this.renderOutputs();
+  }
+
+  addOutput(out: Output) {
+    const list = (this.data.outputs ??= []);
+    const last = list[list.length - 1];
+    if (out.output_type === "stream" && last?.output_type === "stream" && last.name === out.name) {
+      const text = join(out.text);
+      last.text = join(last.text) + text;
+      if (/[\r\x1b]/.test(last.text)) this.outEl.lastElementChild?.replaceWith(renderOutput(last, this.dir));
+      else this.outEl.lastElementChild?.append(text);
+    } else {
+      list.push(out);
+      this.outEl.append(renderOutput(out, this.dir));
+    }
+    this.changed();
+  }
+
+  closeEditor() {
+    this.editor?.getModel()?.dispose();
+    this.editor?.dispose();
+    this.editor = null;
+  }
+}
+
+// ---------- Notebook ----------
+
+class NotebookView implements View {
+  readonly el = h("div", { class: "notebook" });
+  readonly kind = "Notebook";
+  onChange?: () => void;
+
+  private list = h("div", { class: "notebook-cells" });
+  private state = h("span", { class: "notebook-state" }, "Python not started");
+  private cells: Cell[] = [];
+  private active: Cell | null = null;
+  private dir: string;
+  private version = 0;
+  private savedVersion = 0;
+
+  private kernel: number | null = null;
+  private starting: Promise<void> | null = null;
+  private queue: Cell[] = [];
+  private running: { cell: Cell; token: string } | null = null;
+  private runs = 0;
+  private closed = false;
+  private unlisten: (() => void)[];
+
+  constructor(private app: App, private path: string, private nb: Notebook) {
+    this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
+    const button = (text: string, title: string, onclick: () => void) => h("button", { title, onclick }, text);
+    this.el.append(
+      h("div", { class: "notebook-bar" },
+        button("Run", "Run this cell (Shift+Enter)", () => this.active && this.run(this.active)),
+        button("Run all", "Run every cell from the top", () => this.runAll()),
+        button("Interrupt", "Stop the running cell", () => this.interrupt()),
+        button("Restart", "Restart Python and forget all variables", () => this.restart()),
+        button("+ Code", "Add a code cell below", () => this.add("code")),
+        button("+ Text", "Add a Markdown cell below", () => this.add("markdown")),
+        this.state),
+      this.list,
+    );
+    this.cells = nb.cells.map((c) => this.makeCell(c));
+    this.list.append(...this.cells.map((c) => c.el));
+    if (this.cells[0]) this.select(this.cells[0]);
+
+    this.unlisten = [
+      on("jupyter-output", (e: { id: number; cell: string; output: Output }) => {
+        if (e.id === this.kernel && e.cell === this.running?.token) this.running.cell.addOutput(e.output);
+      }),
+      on("jupyter-done", (e: { id: number; cell: string; count: number; ok: boolean }) => {
+        if (e.id !== this.kernel || e.cell !== this.running?.token) return;
+        const { cell } = this.running;
+        cell.data.execution_count = e.count;
+        cell.setCount(e.count);
+        this.running = null;
+        this.changed();
+        if (!e.ok) this.clearQueue(); // later cells probably need this one
+        this.next();
+      }),
+      on("jupyter-exit", (e: { id: number }) => {
+        if (e.id !== this.kernel) return;
+        this.kernel = null;
+        this.halt();
+        this.state.textContent = "Python stopped";
+        app.toast("Python stopped. Run a cell to start it again.", "error");
+      }),
+    ];
+  }
+
+  // ----- Cells -----
+
+  private makeCell(data: CellData): Cell {
+    const act = (text: string, title: string, f: () => void) =>
+      h("button", { title, "aria-label": title, onclick: (e: Event) => { e.stopPropagation(); f(); } }, text);
+    const tools = h("div", { class: "notebook-tools" },
+      act("▶", "Run cell", () => this.run(cell)),
+      act("↑", "Move up", () => this.move(cell, -1)),
+      act("↓", "Move down", () => this.move(cell, 1)),
+      act("Type", "Switch between code and Markdown", () => this.toggleType(cell)),
+      act("×", "Delete cell", () => this.remove(cell)));
+    const cell: Cell = new Cell(data, this.dir, () => this.changed(), tools);
+    cell.el.addEventListener("focusin", () => this.select(cell));
+    cell.el.addEventListener("mousedown", () => this.select(cell));
+    // Capture phase, so these win over the code editor's own keys.
+    cell.el.addEventListener("keydown", (e) => this.key(e, cell), true);
+    return cell;
+  }
+
+  private key(e: KeyboardEvent, cell: Cell) {
+    const inside = e.target !== cell.el;
+    if (e.key === "Enter" && (e.shiftKey || e.ctrlKey) && !e.altKey) {
+      this.run(cell);
+      if (e.shiftKey) {
+        const next = this.cells[this.cells.indexOf(cell) + 1];
+        if (next) next.focus();
+        else this.add("code");
+      }
+    } else if (inside) {
+      return;
+    } else if (e.key === "Enter") {
+      cell.edit(true);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      this.cells[this.cells.indexOf(cell) + (e.key === "ArrowUp" ? -1 : 1)]?.el.focus();
+    } else {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  private select(cell: Cell) {
+    if (this.active === cell) return;
+    this.active?.el.classList.remove("notebook-active");
+    this.active = cell;
+    cell.el.classList.add("notebook-active");
+  }
+
+  private add(type: string) {
+    const data: CellData = { cell_type: type, metadata: {}, source: [] };
+    if (type === "code") Object.assign(data, { execution_count: null, outputs: [] });
+    // Cell ids exist since format 4.5; older notebooks must not have them.
+    if (this.nb.nbformat_minor >= 5) data.id = crypto.randomUUID().slice(0, 8);
+    const cell = this.makeCell(data);
+    const at = this.active ? this.cells.indexOf(this.active) + 1 : this.cells.length;
+    this.cells.splice(at, 0, cell);
+    this.list.insertBefore(cell.el, this.list.children[at] ?? null);
+    this.changed();
+    cell.edit(true);
+    this.select(cell);
+  }
+
+  private move(cell: Cell, by: number) {
+    const from = this.cells.indexOf(cell);
+    const other = this.cells[from + by];
+    if (!other) return;
+    this.cells[from] = other;
+    this.cells[from + by] = cell;
+    if (by < 0) other.el.before(cell.el);
+    else other.el.after(cell.el);
+    this.changed();
+  }
+
+  private toggleType(cell: Cell) {
+    if (cell === this.running?.cell) return this.app.toast("This cell is running.");
+    this.queue = this.queue.filter((c) => c !== cell);
+    const d = cell.data;
+    if (cell.isCode) {
+      d.cell_type = "markdown";
+      delete d.outputs;
+      delete d.execution_count;
+    } else {
+      d.cell_type = "code";
+      d.outputs = [];
+      d.execution_count = null;
+      delete d.attachments;
+    }
+    cell.render();
+    this.changed();
+  }
+
+  private remove(cell: Cell) {
+    if (cell === this.running?.cell) return this.app.toast("This cell is running. Interrupt it first.");
+    if (cell.source.trim() && !confirm("Delete this cell?")) return;
+    const at = this.cells.indexOf(cell);
+    this.queue = this.queue.filter((c) => c !== cell);
+    this.cells.splice(at, 1);
+    cell.closeEditor();
+    cell.el.remove();
+    this.active = null;
+    const next = this.cells[at] ?? this.cells[at - 1];
+    if (next) {
+      this.select(next);
+      next.el.focus();
+    }
+    this.changed();
+  }
+
+  // ----- Running -----
+
+  private run(cell: Cell) {
+    if (!cell.isCode) return cell.show();
+    if (cell === this.running?.cell || this.queue.includes(cell)) return;
+    cell.setCount("*");
+    this.queue.push(cell);
+    this.next();
+  }
+
+  private runAll() {
+    this.cells.forEach((c) => this.run(c));
+  }
+
+  /** Run the first waiting cell. One at a time, so an error can stop the rest. */
+  private async next() {
+    if (this.running || this.starting || this.closed) return;
+    if (!this.queue.length) {
+      if (this.kernel !== null) this.state.textContent = "Python ready";
+      return;
+    }
+    try {
+      if (this.kernel === null) {
+        await (this.starting = this.start());
+        this.starting = null;
+      }
+      const cell = this.queue.shift();
+      if (!cell || this.closed) return;
+      this.running = { cell, token: `${cell.uid}:${++this.runs}` };
+      this.state.textContent = "Running…";
+      cell.clearOutputs();
+      cell.setCount("*");
+      this.changed();
+      await call("jupyter.run", { id: this.kernel, cell: this.running.token, code: cell.source });
+    } catch (err) {
+      this.starting = null;
+      this.halt();
+      this.state.textContent = "Python not running";
+      this.app.toast(message(err), "error");
+    }
+  }
+
+  private async start() {
+    this.state.textContent = "Starting Python…";
+    const k = await call<{ id: number; python: string; version: string }>("jupyter.start", { path: this.path });
+    if (this.closed) return void call("jupyter.stop", { id: k.id }).catch(() => {});
+    this.kernel = k.id;
+    this.state.title = `Python ${k.version} (${k.python})`;
+  }
+
+  private clearQueue() {
+    for (const c of this.queue.splice(0)) c.setCount(c.data.execution_count);
+  }
+
+  private halt() {
+    this.clearQueue();
+    this.running?.cell.setCount(this.running.cell.data.execution_count);
+    this.running = null;
+  }
+
+  private interrupt() {
+    this.clearQueue();
+    if (this.kernel === null || !this.running) return;
+    call("jupyter.interrupt", { id: this.kernel }).catch((err) => this.app.toast(message(err), "error"));
+  }
+
+  private async restart() {
+    if (this.kernel === null) return;
+    this.halt();
+    this.state.textContent = "Restarting Python…";
+    try {
+      await (this.starting = call("jupyter.restart", { id: this.kernel }));
+      this.state.textContent = "Python ready";
+    } catch (err) {
+      this.kernel = null;
+      this.state.textContent = "Python not running";
+      this.app.toast(message(err), "error");
+    }
+    this.starting = null;
+    this.next();
+  }
+
+  // ----- View -----
+
+  private changed() {
+    this.version++;
+    this.onChange?.();
+  }
+
+  isDirty() { return this.version !== this.savedVersion; }
+
+  async save() {
+    const version = this.version;
+    const cells = this.cells.map(({ data }) => {
+      if (!data.outputs) return data;
+      return { ...data, outputs: data.outputs.map((o) => (typeof o.text === "string" ? { ...o, text: lines(o.text) } : o)) };
+    });
+    await call("files.write", { path: this.path, text: JSON.stringify({ ...this.nb, cells }, null, 1) + "\n" });
+    this.savedVersion = version;
+    this.onChange?.();
+  }
+
+  focus() { this.active?.focus(); }
+
+  dispose() {
+    this.closed = true;
+    this.unlisten.forEach((f) => f());
+    this.cells.forEach((c) => c.closeEditor());
+    if (this.kernel !== null) call("jupyter.stop", { id: this.kernel }).catch(() => {});
+  }
+}
+
+export function init(app: App): void {
+  app.addViewer(
+    (path) => /\.ipynb$/i.test(path),
+    async (path) => new NotebookView(app, path, parse(await call<string>("files.read", { path }))),
+  );
+}
