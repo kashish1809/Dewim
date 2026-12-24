@@ -106,17 +106,26 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 1px 5px; fon
 .files .node.active { background: var(--hover); color: var(--accent); }
 .files .arrow { display: inline-block; width: 14px; color: var(--muted); }
 
+/* Notice above the editor */
+#notice { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+#notice span { flex: 1; }
+
 /* Main area */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-#tabs { display: flex; background: var(--panel); border-bottom: 1px solid var(--border); overflow-x: auto; min-height: 32px; scrollbar-width: thin; }
+#groups { flex: 1; display: flex; min-height: 0; }
+.group { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.group + .group { border-left: 1px solid var(--border); }
+.group.focused .tab.active { box-shadow: inset 0 2px var(--accent); }
+.tabs { display: flex; background: var(--panel); border-bottom: 1px solid var(--border); overflow-x: auto; min-height: 32px; scrollbar-width: thin; }
 .tab { display: flex; align-items: center; border-right: 1px solid var(--border); white-space: nowrap; }
 .tab > button { background: none; color: var(--muted); border-radius: 0; font-weight: 400; font-size: 13px; align-self: stretch; }
 .tab .close { padding: 0 8px 0 0; }
 .tab.active { background: var(--bg); }
 .tab.active > button:first-child { color: var(--text); }
 .tab.dirty > button:first-child::after { content: " ●"; color: var(--accent); }
-#content { flex: 1; min-height: 0; position: relative; }
-#content > * { position: absolute; inset: 0; }
+/* The editor's own pop-ups may reach over the other side, so nothing is clipped here. */
+.content { flex: 1; min-height: 0; position: relative; }
+.content > * { position: absolute; inset: 0; }
 #welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); }
 #welcome h1 { color: var(--text); font-weight: 300; font-size: 40px; margin: 0; }
 #welcome .hint { margin-top: 24px; }

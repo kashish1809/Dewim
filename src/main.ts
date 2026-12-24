@@ -10,6 +10,8 @@ import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
 import { getSetting, loadSettings, onSetting } from "./settings";
 import { registerLatex } from "./latex-lang";
+import * as docs from "./docs";
+import { languageName, openDoc, type Doc } from "./docs";
 import * as files from "./files";
 import * as search from "./search";
 import * as git from "./git";
@@ -31,76 +33,185 @@ const { basename } = files;
 const $ = (id: string) => document.getElementById(id)!;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-// ---------- Tabs ----------
-
-interface Text {
-  model: monaco.editor.ITextModel;
-  savedVersion: number;
-  mtime: number | null;
-  scroll: monaco.editor.ICodeEditorViewState | null;
-}
+// ---------- Groups and tabs ----------
 
 interface Tab {
-  key: string;
   path: string | null;
   title: string;
   view: View;
-  text?: Text;
+  group: Group;
+  /** Set for text files, which share their group's Monaco editor. */
+  doc?: Doc;
+  scroll?: monaco.editor.ICodeEditorViewState | null;
   /** Whether the tab shows the "unsaved" dot. */
   shownDirty?: boolean;
 }
 
+/** One side of the split: a row of tabs with its own editor. */
+interface Group {
+  el: HTMLElement;
+  bar: HTMLElement;
+  content: HTMLElement;
+  editorBox: HTMLElement;
+  editor: monaco.editor.IStandaloneCodeEditor;
+  active: Tab | null;
+}
+
 registerLatex();
-const editor = monaco.editor.create($("editor"), { automaticLayout: true, model: null, theme: "vs-dark" });
+/** In display order; each tab belongs to one group. */
 const tabs: Tab[] = [];
+const groups: Group[] = [];
+/** The group and tab that commands act on. */
+let group = addGroup($("group"), $("tabs"), $("content"), $("editor"));
 let active: Tab | null = null;
 let root: string | null = null;
 
-const isDirty = (t: Tab) => t.view.isDirty?.() ?? false;
-
-function renderTabs() {
-  $("tabs").replaceChildren(
-    ...tabs.map((tab) => {
-      tab.shownDirty = isDirty(tab);
-      const el = h(
-        "div",
-        { class: `tab${tab === active ? " active" : ""}${tab.shownDirty ? " dirty" : ""}`, title: tab.path ?? tab.title },
-        h("button", { role: "tab", "aria-selected": tab === active, onclick: () => activate(tab) }, tab.title),
-        h("button", { class: "close", "aria-label": `Close ${tab.title}`, onclick: () => closeTab(tab) }, "×"),
-      );
-      el.onauxclick = (e) => {
-        if (e.button === 1) closeTab(tab);
-      };
-      return el;
-    }),
-  );
-  $("status-path").textContent = active?.path ?? root ?? "";
-  $("status-lang").textContent = active?.view.kind ?? "";
-  $("welcome").hidden = active !== null;
+function addGroup(el: HTMLElement, bar: HTMLElement, content: HTMLElement, editorBox: HTMLElement): Group {
+  const editor = monaco.editor.create(editorBox, { automaticLayout: true, model: null, theme: "vs-dark", "semanticHighlighting.enabled": true });
+  const g: Group = { el, bar, content, editorBox, editor, active: null };
+  // Not on the tab bar: drawing it again between press and release would lose the click.
+  content.addEventListener("focusin", () => focusGroup(g));
+  content.addEventListener("pointerdown", () => focusGroup(g));
+  editor.onDidChangeCursorPosition(() => g === group && showPosition());
+  for (const target of [bar, content]) allowDrop(target, g);
+  groups.push(g);
+  return g;
 }
 
-function activate(tab: Tab | null) {
-  if (active?.text) active.text.scroll = editor.saveViewState();
+/** The other side of the split, created when first needed. */
+function otherGroup(): Group {
+  const other = groups.find((g) => g !== group);
+  if (other) return other;
+  const editorBox = h("div", { class: "editor", hidden: true });
+  const bar = h("div", { class: "tabs", role: "tablist" });
+  const content = h("div", { class: "content" }, editorBox);
+  const el = h("section", { class: "group" }, bar, content);
+  $("groups").append(el);
+  const g = addGroup(el, bar, content, editorBox);
+  applySettings();
+  return g;
+}
+
+const isDirty = (t: Tab) => t.view.isDirty?.() ?? false;
+const inGroup = (g: Group) => tabs.filter((t) => t.group === g);
+
+function renderTabs() {
+  for (const g of groups) {
+    g.bar.replaceChildren(...inGroup(g).map(tabElement));
+    // An empty side closes, unless there is nothing open at all.
+    g.el.hidden = !g.active && (tabs.length > 0 || g !== groups[0]);
+    g.el.classList.toggle("focused", g === group && groups.filter((x) => x.active).length > 1);
+  }
+  $("status-path").textContent = active?.path ?? root ?? "";
+  $("status-lang").textContent = active?.view.kind ?? "";
+  $("welcome").hidden = tabs.length > 0;
+  showPosition();
+}
+
+function tabElement(tab: Tab): HTMLElement {
+  const current = tab === tab.group.active;
+  tab.shownDirty = isDirty(tab);
+  const el = h(
+    "div",
+    { class: `tab${current ? " active" : ""}${tab.shownDirty ? " dirty" : ""}`, title: tab.path ?? tab.title, draggable: true },
+    h("button", { role: "tab", "aria-selected": current, onclick: () => activate(tab) }, tab.title),
+    h("button", { class: "close", "aria-label": `Close ${tab.title}`, onclick: () => closeTab(tab) }, "×"),
+  );
+  el.onauxclick = (e) => {
+    if (e.button === 1) closeTab(tab);
+  };
+  el.ondragstart = (e) => {
+    dragged = tab;
+    e.dataTransfer?.setData("text/plain", tab.path ?? tab.title);
+  };
+  el.ondragend = () => (dragged = null);
+  allowDrop(el, null, tab);
+  return el;
+}
+
+let dragged: Tab | null = null;
+
+/** Let a dragged tab be dropped on a group, or before another tab. */
+function allowDrop(el: HTMLElement, g: Group | null, before?: Tab) {
+  el.addEventListener("dragover", (e) => {
+    if (!dragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  el.addEventListener("drop", (e) => {
+    if (!dragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (dragged !== before) moveTab(dragged, g ?? before!.group, before);
+    dragged = null;
+  });
+}
+
+function moveTab(tab: Tab, to: Group, before?: Tab) {
+  const from = tab.group;
+  if (from !== to) {
+    // Moving a frame reloads it, which would drop what isn't saved yet.
+    if (isDirty(tab) && tab.view.el.querySelector("iframe")) return app.toast("Save this document before moving it.");
+    const twin = tab.doc && tabs.find((t) => t.group === to && t.doc === tab.doc);
+    const i = inGroup(from).indexOf(tab);
+    if (from.active === tab) keepScroll(from);
+    tab.group = to;
+    if (from.active === tab) {
+      from.active = null;
+      show(from, inGroup(from)[i] ?? inGroup(from)[i - 1] ?? null);
+    }
+    if (twin) tabs.splice(tabs.indexOf(twin), 1);
+    if (!tab.doc) to.content.append(tab.view.el);
+  }
+  tabs.splice(tabs.indexOf(tab), 1);
+  tabs.splice(before ? tabs.indexOf(before) : tabs.length, 0, tab);
+  activate(tab);
+}
+
+const keepScroll = (g: Group) => {
+  if (g.active?.doc) g.active.scroll = g.editor.saveViewState();
+};
+
+/** Show a tab in its group without moving the focus. */
+function show(g: Group, tab: Tab | null) {
+  keepScroll(g);
+  g.active = tab;
+  for (const t of inGroup(g)) if (!t.doc) t.view.el.hidden = t !== tab;
+  g.editorBox.hidden = !tab?.doc;
+  g.editor.setModel(tab?.doc?.model ?? null);
+  if (tab?.scroll) g.editor.restoreViewState(tab.scroll);
+}
+
+function focusGroup(g: Group) {
+  if (g === group) return;
+  group = g;
+  setActive(g.active);
+}
+
+function setActive(tab: Tab | null) {
   const changed = active !== tab;
   active = tab;
-  for (const t of tabs) if (!t.text) t.view.el.hidden = t !== tab;
-  $("editor").hidden = !tab?.text;
-  if (tab?.text) {
-    editor.setModel(tab.text.model);
-    if (tab.text.scroll) editor.restoreViewState(tab.text.scroll);
-  } else editor.setModel(null);
   renderTabs();
-  tab?.view.focus?.();
   if (changed) {
     fire("active", tab?.path ?? null);
     remember();
   }
 }
 
+function activate(tab: Tab | null) {
+  if (tab) group = tab.group;
+  show(group, tab);
+  setActive(tab);
+  tab?.view.focus?.();
+}
+
 function addTab(tab: Tab) {
   tab.view.onChange = renderTabs;
   tabs.push(tab);
-  if (!tab.text) $("content").append(tab.view.el);
+  if (!tab.doc) {
+    tab.view.el.hidden = true;
+    tab.group.content.append(tab.view.el);
+  }
 }
 
 async function closeTab(tab: Tab) {
@@ -109,85 +220,57 @@ async function closeTab(tab: Tab) {
     activate(tab);
     return nvimTab.nvim.command("confirm qall").catch((err) => app.toast(message(err), "error"));
   }
-  if (isDirty(tab) && !(await ask(`${tab.title} has unsaved changes. Close it anyway?`, "Close without saving"))) return;
-  const i = tabs.indexOf(tab);
+  const shared = () => tab.doc && tabs.some((t) => t !== tab && t.doc === tab.doc);
+  if (isDirty(tab) && !shared() && !(await ask(`${tab.title} has unsaved changes. Close it anyway?`, "Close without saving"))) return;
+  const g = tab.group;
+  const i = inGroup(g).indexOf(tab);
   if (i < 0) return;
-  tabs.splice(i, 1);
-  if (active === tab) {
-    active = null;
-    activate(tabs[i] ?? tabs[i - 1] ?? null);
+  const last = !shared();
+  tabs.splice(tabs.indexOf(tab), 1);
+  if (g.active === tab) {
+    g.active = null;
+    const next = inGroup(g)[i] ?? inGroup(g)[i - 1] ?? null;
+    show(g, next);
+    // When a side is empty, go on with the other one.
+    if (group === g) activate(next ?? groups.find((x) => x.active)?.active ?? null);
   }
-  tab.view.dispose?.();
-  if (!tab.text) tab.view.el.remove();
+  if (last) tab.view.dispose?.();
+  if (!tab.doc) tab.view.el.remove();
   renderTabs();
   remember();
 }
 
 // ---------- Text files (Monaco) ----------
 
-function languageFor(path: string): string | undefined {
-  const name = basename(path).toLowerCase();
-  // The longest matching extension wins, so "x.d.ts" beats ".ts".
-  let best: [number, string | undefined] = [0, undefined];
-  for (const l of monaco.languages.getLanguages()) {
-    if (l.filenames?.some((f) => f.toLowerCase() === name)) return l.id;
-    for (const ext of l.extensions ?? []) if (name.endsWith(ext) && ext.length > best[0]) best = [ext.length, l.id];
-  }
-  return best[1];
-}
-
-async function openText(path: string): Promise<Tab> {
-  const mtime = await call<number | null>("files.mtime", { path });
-  const content = await call<string>("files.read", { path });
-  const uri = monaco.Uri.file(path);
-  // Another feature (rename, go to definition) may already hold a model for it.
-  const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(content, languageFor(path) ?? "plaintext", uri);
-  const text: Text = { model, savedVersion: model.getAlternativeVersionId(), mtime, scroll: null };
+async function textTab(path: string, g: Group): Promise<Tab> {
+  const doc = await openDoc(path, onEdit);
   const tab: Tab = {
-    key: path,
     path,
     title: basename(path),
-    text,
+    group: g,
+    doc,
     view: {
-      el: $("editor"),
-      kind: monaco.languages.getLanguages().find((l) => l.id === model.getLanguageId())?.aliases?.[0] ?? model.getLanguageId(),
-      isDirty: () => model.getAlternativeVersionId() !== text.savedVersion,
-      save: () => saveText(tab),
-      focus: () => editor.focus(),
-      dispose: () => model.dispose(),
+      el: g.editorBox,
+      kind: languageName(doc),
+      isDirty: () => docs.isDirty(doc),
+      save: () => docs.saveDoc(doc),
+      focus: () => tab.group.editor.focus(),
+      dispose: () => docs.closeDoc(doc),
     },
   };
-  model.onDidChangeContent(() => {
-    if (tab.shownDirty !== isDirty(tab)) renderTabs();
-    fire("change", path);
-  });
   return tab;
 }
 
-async function saveText(tab: Tab) {
-  const { path, text } = tab as { path: string; text: Text };
-  const onDisk = await call<number | null>("files.mtime", { path });
-  if (onDisk !== null && onDisk !== text.mtime && !(await ask(`${tab.title} was changed by another program. Overwrite it?`, "Overwrite"))) return;
-  const version = text.model.getAlternativeVersionId();
-  text.mtime = await call<number>("files.write", { path, text: text.model.getValue() });
-  text.savedVersion = version;
+function onEdit(doc: Doc) {
+  if (tabs.some((t) => t.doc === doc && t.shownDirty !== isDirty(t))) renderTabs();
+  fire("change", doc.path);
 }
 
-/** Reload open files that another program changed, unless they have edits here. */
-async function checkDisk() {
-  for (const tab of tabs) {
-    if (!tab.text || !tab.path || isDirty(tab)) continue;
-    const mtime = await call<number | null>("files.mtime", { path: tab.path }).catch(() => null);
-    if (mtime === null || mtime === tab.text.mtime) continue;
-    const content = await call<string>("files.read", { path: tab.path }).catch(() => null);
-    if (content === null || isDirty(tab)) continue;
-    tab.text.mtime = mtime;
-    if (content !== tab.text.model.getValue()) {
-      tab.text.model.pushEditOperations([], [{ range: tab.text.model.getFullModelRange(), text: content }], () => null);
-    }
-    tab.text.savedVersion = tab.text.model.getAlternativeVersionId();
-    renderTabs();
-  }
+const checkDisk = () => docs.checkDisk(renderTabs);
+
+function showPosition() {
+  const p = active?.doc && group.editor.getPosition();
+  $("status-pos").textContent = p ? `Line ${p.lineNumber}, column ${p.column}` : "";
 }
 
 /** Follow a rename, or a move to the trash (to is null). Tabs with edits stay as they are. */
@@ -199,7 +282,7 @@ async function followMove(from: string, to: string | null) {
       continue;
     }
     await closeTab(tab);
-    if (to) await app.openFile(to + tab.path!.slice(from.length));
+    if (to) await open(to + tab.path!.slice(from.length), undefined, undefined, tab.group).catch((err) => app.toast(message(err), "error"));
   }
   if (wasActive && tabs.includes(wasActive)) activate(wasActive);
 }
@@ -220,9 +303,9 @@ async function openNvim(): Promise<NvimView | null> {
   const el = h("div", {});
   const nvim = new NvimView(el);
   const tab: Tab & { nvim: NvimView } = {
-    key: "nvim",
     path: null,
     title: "Neovim",
+    group,
     nvim,
     view: { el, kind: "Neovim", focus: () => nvim.focus(), save: async () => void (await nvim.command("write")), dispose: () => quit() },
   };
@@ -265,9 +348,11 @@ const opening = new Map<string, Promise<void>>();
 
 let lastOpen = 0;
 
-async function open(path: string, line?: number, col?: number) {
+async function open(path: string, line?: number, col?: number, side?: Group) {
   const mine = ++lastOpen;
-  let tab = tabs.find((t) => t.path === path);
+  const g = side ?? group;
+  const shown = tabs.filter((t) => t.path === path);
+  let tab = shown.find((t) => t.group === g) ?? (side ? undefined : shown[0]);
   if (!tab) {
     const viewer = viewers.find((v) => v.matches(path));
     if (!viewer && useNvim) {
@@ -278,22 +363,22 @@ async function open(path: string, line?: number, col?: number) {
       return;
     }
     tab = viewer
-      ? { key: path, path, title: basename(path), view: await viewer.create(path) }
-      : await openText(path);
+      ? { path, title: basename(path), group: g, view: await viewer.create(path) }
+      : await textTab(path, g);
     addTab(tab);
     fire("open", path);
     // A slow file must not jump in front of one opened after it.
     if (mine !== lastOpen) {
-      if (!tab.text) tab.view.el.hidden = true;
+      if (!g.active) show(g, tab);
       return renderTabs();
     }
   }
   activate(tab);
-  if (line && tab.text) {
+  if (line && tab.doc) {
     const pos = { lineNumber: line, column: col ?? 1 };
-    editor.setPosition(pos);
-    editor.revealPositionInCenterIfOutsideViewport(pos);
-    editor.focus();
+    tab.group.editor.setPosition(pos);
+    tab.group.editor.revealPositionInCenterIfOutsideViewport(pos);
+    tab.group.editor.focus();
   }
 }
 
@@ -307,7 +392,12 @@ async function saveTab(tab: Tab) {
 const app: App = {
   root: () => root,
   activePath: () => (active === nvimTab && nvimTab ? nvimPath : active?.path ?? null),
-  activeText: () => active?.text?.model.getValue() ?? null,
+  activeText: () => active?.doc?.model.getValue() ?? null,
+  cursor() {
+    const p = active?.doc && group.editor.getPosition();
+    return p ? { line: p.lineNumber, col: p.column } : null;
+  },
+  trusted: () => trusted,
 
   async openFile(path, line, col) {
     // Two quick clicks must not open the same file twice.
@@ -409,30 +499,54 @@ function togglePanel(id: string) {
 
 // ---------- Folder and session ----------
 
-function openFolder(path: string) {
+async function openFolder(path: string) {
+  // Asked first, so nothing starts in the new folder before we know.
+  trusted = await call<boolean>("trust.get", { root: path }).catch(() => false);
   root = path;
   document.title = `${basename(path)} - Dewim`;
+  showTrustNotice(!trusted);
   fire("folder", path);
   renderTabs();
   remember();
 }
 
+let trusted = false;
+
+function showTrustNotice(visible: boolean) {
+  $("notice").hidden = !visible;
+  $("notice").replaceChildren(
+    h("span", {}, "Do you trust the files in this folder? Language servers can run code from it, so they stay off until you do."),
+    h("button", { onclick: () => app.runCommand("folder.trust") }, "Trust folder"),
+    h("button", { class: "flat", onclick: () => ($("notice").hidden = true) }, "Not now"),
+  );
+}
+
+async function setTrust(on: boolean) {
+  if (!root) return app.toast("Open a folder first.");
+  await call("trust.set", { root, trusted: on });
+  trusted = on;
+  showTrustNotice(false);
+  if (on) fire("trust", root);
+  else app.toast("This folder is no longer trusted. Running language servers stop when you restart Dewim.");
+}
+
 let restoring = true;
 function remember() {
   if (restoring) return;
+  const paths = (g?: Group) => (g ? inGroup(g).flatMap((t) => t.path ?? []) : []);
   try {
-    localStorage.session = JSON.stringify({ root, files: tabs.flatMap((t) => t.path ?? []), active: active?.path });
+    localStorage.session = JSON.stringify({ root, files: paths(groups[0]), right: paths(groups[1]), active: active?.path });
   } catch {} // storage is only a convenience
 }
 
 async function restore() {
   try {
     const s = JSON.parse(localStorage.session ?? "{}");
-    if (typeof s.root === "string" && (await call("files.mtime", { path: s.root })) !== null) {
-      openFolder(s.root);
-      for (const path of s.files ?? []) {
-        if ((await call("files.mtime", { path })) !== null) await app.openFile(path);
-      }
+    const exists = async (path: string) => (await call("files.mtime", { path })) !== null;
+    if (typeof s.root === "string" && (await exists(s.root))) {
+      await openFolder(s.root);
+      for (const path of s.files ?? []) if (await exists(path)) await app.openFile(path);
+      for (const path of s.right ?? []) if (await exists(path)) await open(path, undefined, undefined, groups[1] ?? otherGroup());
       if (s.active) await app.openFile(s.active);
     }
   } catch {
@@ -445,11 +559,12 @@ async function restore() {
 
 async function chooseFolder() {
   const dir = await pickFolder();
-  if (dir) openFolder(dir);
+  if (dir) await openFolder(dir);
 }
 
 function cycleTab(step: number) {
-  if (active) activate(tabs[(tabs.indexOf(active) + step + tabs.length) % tabs.length]);
+  const list = inGroup(group);
+  if (active) activate(list[(list.indexOf(active) + step + list.length) % list.length]);
 }
 
 const builtIn: Command[] = [
@@ -461,8 +576,8 @@ const builtIn: Command[] = [
     title: "Open as text (tables, notebooks)",
     async run() {
       const tab = active;
-      if (!tab?.path || tab.text) return;
-      const text = await openText(tab.path); // fails for binary files, which keeps the view
+      if (!tab?.path || tab.doc) return;
+      const text = await textTab(tab.path, tab.group); // fails for binary files, which keeps the view
       await closeTab(tab);
       if (tabs.includes(tab)) return text.view.dispose?.();
       addTab(text);
@@ -478,6 +593,28 @@ const builtIn: Command[] = [
     keys: "Ctrl+B",
     run: () => ($("sidebar").hidden = !$("sidebar").hidden),
   },
+  {
+    id: "view.split",
+    title: "Split editor",
+    keys: "Ctrl+\\",
+    async run() {
+      if (!active) return;
+      const to = otherGroup();
+      // Only text can be shown twice; other views move over.
+      if (active.doc && active.path) await open(active.path, undefined, undefined, to);
+      else moveTab(active, to);
+    },
+  },
+  {
+    id: "view.move_tab",
+    title: "Move tab to the other side",
+    keys: "Ctrl+Alt+\\",
+    run: () => active && moveTab(active, otherGroup()),
+  },
+  { id: "view.focus_left", title: "Go to the left side", keys: "Ctrl+1", run: () => groups[0].active && activate(groups[0].active) },
+  { id: "view.focus_right", title: "Go to the right side", keys: "Ctrl+2", run: () => groups[1]?.active && activate(groups[1].active) },
+  { id: "folder.trust", title: "Trust this folder", run: () => setTrust(true) },
+  { id: "folder.distrust", title: "Stop trusting this folder", run: () => setTrust(false) },
   { id: "view.close_preview", title: "Close preview", run: () => app.setPreview("", null) },
   {
     id: "editor.neovim",
@@ -489,9 +626,9 @@ const builtIn: Command[] = [
         if (nvimPath) return app.openFile(nvimPath);
         return activate(tabs.find((t) => t !== nvimTab) ?? null);
       }
-      const path = active?.text ? active.path : null;
+      const path = active?.doc ? active.path : null;
       // The same file must not be edited in two places.
-      if (active?.text && isDirty(active)) {
+      if (active?.doc && isDirty(active)) {
         if (!(await ask(`Save ${active.title} before opening it in Neovim?`, "Save"))) return;
         await saveTab(active);
         if (isDirty(active)) return;
@@ -500,7 +637,7 @@ const builtIn: Command[] = [
       const nvim = await openNvim();
       if (nvim && path) {
         nvimPath = path;
-        await nvim.open(path, editor.getPosition()?.lineNumber);
+        await nvim.open(path, group.editor.getPosition()?.lineNumber);
       }
     },
   },
@@ -508,7 +645,7 @@ const builtIn: Command[] = [
 
 // ---------- Shortcuts ----------
 
-const CODES: Record<string, string> = { Backquote: "`", Comma: ",", Period: ".", Slash: "/" };
+const CODES: Record<string, string> = { Backquote: "`", Comma: ",", Period: ".", Slash: "/", Backslash: "\\" };
 
 function combo(e: KeyboardEvent): string {
   const key = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : CODES[e.code] ?? e.key;
@@ -569,13 +706,14 @@ function applySettings() {
   const theme = getSetting<string>("theme", "dark");
   document.documentElement.dataset.theme = theme;
   monaco.editor.setTheme(theme === "light" ? "vs" : "vs-dark");
-  editor.updateOptions({
+  const options = {
     fontFamily: getSetting("fontFamily", '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace'),
     fontSize: getSetting("fontSize", 14),
     tabSize: getSetting("tabSize", 4),
-    wordWrap: getSetting("wordWrap", false) ? "on" : "off",
+    wordWrap: (getSetting("wordWrap", false) ? "on" : "off") as "on" | "off",
     minimap: { enabled: getSetting("minimap", true) },
-  });
+  };
+  for (const g of groups) g.editor.updateOptions(options);
 }
 
 async function start() {
@@ -604,7 +742,7 @@ async function start() {
   renderTabs();
 }
 
-const unsaved = () => tabs.filter(isDirty).map((t) => t.title);
+const unsaved = () => [...new Set(tabs.filter(isDirty).map((t) => t.title))];
 if (inTauri) {
   // WebKit's own menu has a Reload entry, which would drop unsaved work.
   window.addEventListener("contextmenu", (e) => {

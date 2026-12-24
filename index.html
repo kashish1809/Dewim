@@ -12,15 +12,20 @@
       <aside id="sidebar"><div id="side-body"></div></aside>
       <div class="grip" data-for="sidebar"></div>
       <main id="main">
-        <div id="tabs" role="tablist"></div>
-        <div id="content">
-          <div id="editor" hidden></div>
-          <div id="welcome">
-            <h1>Dewim</h1>
-            <p>Code, LaTeX, notebooks and documents in one place.</p>
-            <button id="welcome-open">Open folder</button>
-            <p class="hint"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd> shows every command</p>
-          </div>
+        <div id="notice" role="status" hidden></div>
+        <div id="groups">
+          <section class="group" id="group">
+            <div class="tabs" id="tabs" role="tablist"></div>
+            <div class="content" id="content">
+              <div class="editor" id="editor" hidden></div>
+              <div id="welcome">
+                <h1>Dewim</h1>
+                <p>Code, LaTeX, notebooks and documents in one place.</p>
+                <button id="welcome-open">Open folder</button>
+                <p class="hint"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd> shows every command</p>
+              </div>
+            </div>
+          </section>
         </div>
         <div class="grip horizontal" data-for="bottom"></div>
         <section id="bottom" hidden>
@@ -37,6 +42,7 @@
     <footer id="status">
       <span id="status-path"></span>
       <span id="status-text" role="status"></span>
+      <span id="status-pos"></span>
       <span id="status-lang"></span>
     </footer>
     <div id="toasts" aria-live="polite"></div>
