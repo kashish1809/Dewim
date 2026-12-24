@@ -3,6 +3,7 @@
 import "./git.css";
 import * as monaco from "monaco-editor";
 import { call } from "./api";
+import { ask, askText } from "./dialog";
 import { h, type App } from "./types";
 
 interface FileState { path: string; index: string; work: string; from?: string }
@@ -16,6 +17,8 @@ interface Status {
   files: FileState[];
 }
 interface Commit { hash: string; short: string; author: string; time: number; subject: string }
+interface Stash { hash: string; time: number; subject: string }
+interface CommitInfo { message: string; files: { status: string; path: string; from?: string }[] }
 interface Branch { name: string; current: boolean }
 
 const isConflict = (f: FileState) => f.index === "U" || f.work === "U" || ["AA", "DD"].includes(f.index + f.work);
@@ -32,9 +35,13 @@ export function init(app: App): void {
   // Kept between refreshes, so typing is never lost.
   const message = h("textarea", { class: "git-message", rows: 3, placeholder: "Commit message (Ctrl+Enter to commit)" });
   message.setAttribute("aria-label", "Commit message");
+  // The commit being amended, and what was typed before its message replaced it.
+  let amending: { hash: string; draft: string } | null = null;
   let state: Status | null = null;
   let turn = 0;
   let busy = false;
+  // The recent commit whose details are open.
+  let shown: { hash: string; el: HTMLElement } | null = null;
 
   async function refresh() {
     const root = app.root();
@@ -42,12 +49,13 @@ export function init(app: App): void {
     if (!root) return note("Open a folder to use Git.");
     try {
       const s = await call<Status>("git.status", { root });
-      const [log, branches] = s.repo
-        ? await Promise.all([call<Commit[]>("git.log", { root, limit: 30 }), call<Branch[]>("git.branches", { root })])
-        : [[], []];
+      const [log, branches, stashes] = s.repo
+        ? await Promise.all([call<Commit[]>("git.log", { root, limit: 30 }), call<Branch[]>("git.branches", { root }),
+          call<Stash[]>("git.stashes", { root })])
+        : [[], [], []];
       if (mine !== turn) return;
       state = s;
-      if (s.repo) render(s, log, branches);
+      if (s.repo) render(s, log, branches, stashes);
       else note("This folder is not a Git repository.", button("Initialize repository", () => act("init")));
     } catch (err) {
       if (mine === turn) note((err as Error).message, button("Try again", refresh));
@@ -84,8 +92,40 @@ export function init(app: App): void {
   async function commit() {
     if (!state?.repo) return;
     if (!message.value.trim()) return message.focus();
+    if (amending) {
+      // Nothing left to push means the last commit is on the upstream.
+      if (state.upstream && !state.ahead && !(await ask(
+        `The last commit is already on ${state.upstream}. Amending rewrites it, so you will not be able to push normally, and others may have it. Amend anyway?`, "Amend"))) return;
+      if (!amending) return;
+      if (await act("commit", { message: message.value, amend: amending.hash })) stopAmending();
+      return;
+    }
     if (!state.files.some(isStaged)) return app.toast("Stage the changes you want to commit first.");
     if (await act("commit", { message: message.value })) message.value = "";
+  }
+
+  function stopAmending() {
+    if (amending) message.value = amending.draft;
+    amending = null;
+  }
+
+  function amendBox(last: Commit) {
+    const box = h("input", { type: "checkbox", checked: !!amending });
+    box.onchange = async () => {
+      const root = app.root();
+      if (box.checked && root) {
+        try {
+          const info = await call<CommitInfo>("git.show_commit", { root, hash: last.hash });
+          amending = { hash: last.hash, draft: message.value };
+          message.value = info.message;
+          message.focus();
+        } catch (err) {
+          app.toast((err as Error).message, "error");
+        }
+      } else stopAmending();
+      refresh();
+    };
+    return h("label", { class: "git-amend", title: "Replace the last commit instead of adding a new one" }, box, "Amend last commit");
   }
   message.onkeydown = (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -105,7 +145,9 @@ export function init(app: App): void {
   }
   const icon = (text: string, title: string, run: () => unknown) => button(text, run, title, "git-icon");
 
-  function render(s: Status, log: Commit[], branches: Branch[]) {
+  function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[]) {
+    // Another commit or branch: the message in the box belongs to a commit that is not the last one.
+    if (amending && amending.hash !== log[0]?.hash && !busy) stopAmending();
     const typing = document.activeElement === message;
     const scroll = el.scrollTop;
     const staged = s.files.filter(isStaged);
@@ -117,17 +159,65 @@ export function init(app: App): void {
         button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push"),
         icon("↻", "Refresh", refresh)),
       message,
-      h("div", { class: "git-row" }, button("Commit", commit, "Commit staged changes (Ctrl+Enter)")),
+      h("div", { class: "git-row" }, button(amending ? "Amend" : "Commit", commit, amending ? "Amend the last commit (Ctrl+Enter)" : "Commit staged changes (Ctrl+Enter)"),
+        log.length ? amendBox(log[0]) : null),
       section("Staged", staged, true),
       section("Changes", changed, false),
+      h("div", { class: "git-head" }, h("span", {}, `Stashes (${stashes.length})`),
+        s.files.length && log.length ? icon("+", "Stash all changes", stash) : null),
+      ...stashes.map(stashRow),
       h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
-      ...(log.length ? log.map((c) =>
-        h("div", { class: "git-commit", title: `${c.short} · ${c.author} · ${new Date(c.time * 1000).toLocaleString()}` },
-          h("span", { class: "git-hash" }, c.short), h("span", { class: "git-name" }, c.subject)))
-        : [h("p", { class: "git-note" }, "No commits yet")]),
+      ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
     );
     el.scrollTop = scroll;
     if (typing) message.focus();
+  }
+
+  async function stash() {
+    const name = await askText("Stash all changes, including untracked files. Message (optional):", "", "Stash");
+    if (name !== null) act("stash_save", { message: name }, "Changes stashed");
+  }
+
+  function stashRow(s: Stash) {
+    const args = { hash: s.hash };
+    return h("div", { class: "git-file", title: `${s.subject} · ${new Date(s.time * 1000).toLocaleString()}` },
+      h("span", { class: "git-name" }, s.subject),
+      button("Apply", () => act("stash_apply", args), `Apply and keep ${s.subject}`, "git-icon"),
+      button("Pop", () => act("stash_pop", args), `Apply and remove ${s.subject}`, "git-icon"),
+      icon("×", `Delete ${s.subject}`, async () => {
+        if (await ask(`Delete the stash "${s.subject}"? This can't be undone.`, "Delete")) act("stash_drop", args);
+      }));
+  }
+
+  function commitRow(c: Commit) {
+    const open = shown?.hash === c.hash ? shown.el : null;
+    const row = h("button", { class: "git-commit", title: `${c.short} · ${c.author} · ${new Date(c.time * 1000).toLocaleString()}` },
+      h("span", { class: "git-hash" }, c.short), h("span", { class: "git-name" }, c.subject));
+    row.setAttribute("aria-expanded", String(!!open));
+    const box = h("div", {}, row, open);
+    row.onclick = async () => {
+      const root = app.root();
+      const wasOpen = shown?.hash === c.hash;
+      shown?.el.previousElementSibling?.setAttribute("aria-expanded", "false");
+      shown?.el.remove();
+      shown = null;
+      if (wasOpen || !root) return;
+      const details = h("div", { class: "git-details" });
+      shown = { hash: c.hash, el: details };
+      row.setAttribute("aria-expanded", "true");
+      box.append(details);
+      try {
+        const info = await call<CommitInfo>("git.show_commit", { root, hash: c.hash });
+        details.append(h("p", { class: "git-note" }, info.message), ...info.files.map((f) => {
+          const name = fileButton(f, f.status);
+          name.onclick = () => openDiff(f, c.short, { commit: c.hash });
+          return h("div", { class: "git-file" }, name);
+        }));
+      } catch (err) {
+        details.append(h("p", { class: "git-note" }, (err as Error).message));
+      }
+    };
+    return box;
   }
 
   function branchRow(s: Status, branches: Branch[]) {
@@ -162,25 +252,29 @@ export function init(app: App): void {
       ...files.map((f) => fileRow(f, staged)));
   }
 
-  function fileRow(f: FileState, staged: boolean): HTMLElement {
-    const letter = isConflict(f) ? "!" : staged ? f.index : f.work;
+  function fileButton(f: { path: string; from?: string }, letter: string) {
     const slash = f.path.lastIndexOf("/");
-    const row = h("div", { class: "git-file" });
-    const name = h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
+    return h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
       h("span", { class: `git-letter git-${letter === "?" ? "new" : letter === "!" ? "conflict" : letter}` }, letter),
       h("span", { class: "git-name" }, f.path.slice(slash + 1)),
       h("span", { class: "git-dir" }, slash > 0 ? f.path.slice(0, slash) : ""));
-    name.onclick = () => openDiff(f, staged);
+  }
+
+  function fileRow(f: FileState, staged: boolean): HTMLElement {
+    const letter = isConflict(f) ? "!" : staged ? f.index : f.work;
+    const row = h("div", { class: "git-file" });
+    const name = fileButton(f, letter);
+    name.onclick = () => openDiff({ path: f.path, from: staged ? f.from : undefined }, staged ? "staged" : "changes", { staged });
     const normal = () => row.replaceChildren(name,
       ...(staged ? [icon("−", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
         // Git can't bring back an untracked file, so there is no discard for it.
-        ...(letter === "?" || letter === "!" ? [] : [icon("↶", `Discard changes in ${f.path}`, ask)]),
+        ...(letter === "?" || letter === "!" ? [] : [icon("↶", `Discard changes in ${f.path}`, confirm)]),
         icon("+", `Stage ${f.path}`, () => act("stage", { paths: [f.path] })),
       ]));
     // Asked in the row itself: discarding can't be undone.
-    const ask = () => {
+    const confirm = () => {
       const no = button("Keep", normal, `Keep changes in ${f.path}`);
-      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(slash + 1)}?`),
+      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(f.path.lastIndexOf("/") + 1)}?`),
         button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "git-danger"), no);
       no.focus();
     };
@@ -188,12 +282,12 @@ export function init(app: App): void {
     return row;
   }
 
-  async function openDiff(f: FileState, staged: boolean) {
+  async function openDiff(f: { path: string; from?: string }, label: string, side: { staged?: boolean; commit?: string }) {
     const root = app.root();
     if (!root) return;
     let texts: { before: string; after: string };
     try {
-      texts = await call("git.diff_texts", { root, path: f.path, from: staged ? f.from : undefined, staged });
+      texts = await call("git.diff_texts", { root, path: f.path, from: f.from, ...side });
     } catch (err) {
       return app.toast((err as Error).message, "error");
     }
@@ -207,7 +301,7 @@ export function init(app: App): void {
       readOnly: true, originalEditable: false, automaticLayout: true, minimap: { enabled: false },
     });
     editor.setModel({ original, modified });
-    app.setPreview(`${f.path} (${staged ? "staged" : "changes"})`, box, () => {
+    app.setPreview(`${f.path} (${label})`, box, () => {
       editor.dispose();
       original.dispose();
       modified.dispose();
@@ -218,6 +312,8 @@ export function init(app: App): void {
   app.addPanel("side", "git", "Git", el, refresh);
   app.on("folder", () => {
     message.value = "";
+    amending = null;
+    shown = null;
     note("Loading…");
     refresh();
   });
