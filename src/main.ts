@@ -354,7 +354,8 @@ let lastOpen = 0;
 async function open(path: string, line?: number, col?: number, side?: Group) {
   const mine = ++lastOpen;
   const g = side ?? group;
-  const shown = tabs.filter((t) => t.path === path);
+  // In Neovim mode, text files go to Neovim even if Monaco has them open, unless they have edits there.
+  const shown = tabs.filter((t) => t.path === path && !(useNvim && t.doc && !isDirty(t)));
   let tab = shown.find((t) => t.group === g) ?? (side ? undefined : shown[0]);
   if (!tab) {
     const viewer = viewers.find((v) => v.matches(path));
