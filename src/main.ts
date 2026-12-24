@@ -97,6 +97,11 @@ function addTab(tab: Tab) {
 }
 
 async function closeTab(tab: Tab) {
+  // Neovim asks about its own unsaved files, then its exit closes the tab.
+  if (tab === nvimTab && nvimTab.nvim.running) {
+    activate(tab);
+    return nvimTab.nvim.command("confirm qall").catch((err) => app.toast(message(err), "error"));
+  }
   if (isDirty(tab) && !(await ask(`${tab.title} has unsaved changes. Close it anyway?`, "Close without saving"))) return;
   const i = tabs.indexOf(tab);
   if (i < 0) return;
@@ -186,12 +191,14 @@ async function checkDisk() {
 
 let useNvim = false;
 let nvimPath: string | null = null;
-let nvimTab: Tab | null = null;
+let nvimTab: (Tab & { nvim: NvimView }) | null = null;
+/** When the user last tried to quit Dewim: if Neovim exits soon after, finish quitting. */
+let quitAt = -Infinity;
 
 async function openNvim(): Promise<NvimView | null> {
   if (nvimTab) {
     activate(nvimTab);
-    return (nvimTab as Tab & { nvim: NvimView }).nvim;
+    return nvimTab.nvim;
   }
   const el = h("div", {});
   const nvim = new NvimView(el);
@@ -200,7 +207,7 @@ async function openNvim(): Promise<NvimView | null> {
     path: null,
     title: "Neovim",
     nvim,
-    view: { el, kind: "Neovim", focus: () => nvim.focus(), save: async () => nvim.command("write"), dispose: () => quit() },
+    view: { el, kind: "Neovim", focus: () => nvim.focus(), save: async () => void (await nvim.command("write")), dispose: () => quit() },
   };
   const quit = () => {
     nvimTab = null;
@@ -210,6 +217,7 @@ async function openNvim(): Promise<NvimView | null> {
   };
   nvim.onExit = () => {
     if (nvimTab === tab) closeTab(tab);
+    if (performance.now() - quitAt < 60_000) getCurrentWindow().close();
   };
   nvimTab = tab;
   addTab(tab);
@@ -245,7 +253,7 @@ async function open(path: string, line?: number, col?: number) {
     if (!viewer && useNvim) {
       const nvim = await openNvim();
       nvimPath = path;
-      nvim?.open(path, line, col);
+      await nvim?.open(path, line, col);
       fire("open", path);
       return;
     }
@@ -448,7 +456,7 @@ const builtIn: Command[] = [
       const nvim = await openNvim();
       if (nvim && path) {
         nvimPath = path;
-        nvim.open(path, editor.getPosition()?.lineNumber);
+        await nvim.open(path, editor.getPosition()?.lineNumber);
       }
     },
   },
@@ -555,7 +563,12 @@ const unsaved = () => tabs.filter(isDirty).map((t) => t.title);
 if (inTauri) {
   getCurrentWindow().onCloseRequested(async (e) => {
     const names = unsaved();
-    if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) e.preventDefault();
+    if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return e.preventDefault();
+    if (nvimTab?.nvim.running) {
+      e.preventDefault();
+      quitAt = performance.now();
+      closeTab(nvimTab);
+    }
   });
 } else {
   window.addEventListener("beforeunload", (e) => {
