@@ -1,9 +1,9 @@
 // Drives the built app in Chrome with the real backend, Monaco and Neovim.
 //   npm run build && node tests/e2e.mjs
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { chromium } from "playwright-core";
 
 const dir = mkdtempSync(join(tmpdir(), "dewim-e2e-"));
@@ -115,6 +115,18 @@ await check("Terminal runs commands", async () => {
   await until("the command", () => { try { return onDisk("term.out") === "42\n"; } catch { return false; } });
   await page.locator("#bottom-close").click();
 });
+
+if (spawnSync("t3", ["--version"]).status === 0) {
+  await check("T3 Code opens signed in, with the folder as a project", async () => {
+    const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
+    const name = basename(dir);
+    await popup.getByText(name).first().waitFor({ timeout: 60000 }).catch(async (err) => {
+      throw new Error(`${err.message.split("\n")[0]}; at ${popup.url().split("#")[0]}; page says: ${(await popup.locator("body").innerText()).slice(0, 300)}`);
+    });
+    if (popup.url().includes("/pair")) throw new Error("it still asks for a sign-in");
+    await popup.close();
+  });
+} else console.log("skip  T3 Code (t3 isn't installed)");
 
 await check("Neovim edits and saves", async () => {
   await page.keyboard.press("Control+Shift+n");

@@ -33,6 +33,7 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npx tauri build --debug --no-bundle
       - run: command -v tauri-driver || cargo install tauri-driver --locked
+      - run: npm install -g t3 || echo "::warning::t3 could not be installed"
       - run: xvfb-run -a node tests/window.mjs
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: 1

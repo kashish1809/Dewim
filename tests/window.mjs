@@ -1,10 +1,10 @@
 // Starts the real desktop app through tauri-driver and checks that WebKitGTK,
 // the security policy, Monaco and the backend work together.
 //   npx tauri build --debug --no-bundle && node tests/window.mjs
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const dir = mkdtempSync(join(tmpdir(), "dewim-window-"));
@@ -97,6 +97,31 @@ if (id) {
     await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true }))");
     await until("the preview", "return !!document.querySelector('#preview .katex')");
   });
+  if (spawnSync("t3", ["--version"]).status === 0) {
+    await check("T3 Code opens in its own window, without access to Dewim", async () => {
+      const main = await send("GET", `/${id}/window`);
+      await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, altKey: true, bubbles: true }))");
+      await until("the trust question", "return !!document.querySelector('dialog.ask button[value=ok]')");
+      await js("document.querySelector('dialog.ask button[value=ok]').click()");
+      let other;
+      for (let i = 0; i < 400 && !other; i++) {
+        await sleep(250);
+        other = (await send("GET", `/${id}/window/handles`)).find((h) => h !== main);
+      }
+      if (!other) throw new Error(`no second window. On screen: ${await js("return document.querySelector('#toasts').innerText + ' ' + document.querySelector('#status-text').innerText")}`);
+      await send("POST", `/${id}/window`, { handle: other });
+      await until("the project", "return document.body.innerText.includes(arguments[0])", basename(dir));
+      const answer = await send("POST", `/${id}/execute/async`, {
+        script: `const done = arguments[0]; const t = window.__TAURI_INTERNALS__;
+          if (!t) return done("no bridge");
+          t.invoke("core_call", { cmd: "files.list", args: '{"path":"/"}' }).then(() => done("ALLOWED"), (e) => done("refused: " + e));`,
+        args: [],
+      });
+      if (answer === "ALLOWED") throw new Error("T3 Code's page could call Dewim's backend");
+      console.log(`      ${answer}`);
+      await send("POST", `/${id}/window`, { handle: main });
+    });
+  } else console.log("skip  T3 Code (t3 isn't installed)");
   await check("No feature failed to start", async () => {
     const text = await js("return [...document.querySelectorAll('.toast.error')].map((t) => t.innerText).join(' | ')");
     if (text) throw new Error(text);
