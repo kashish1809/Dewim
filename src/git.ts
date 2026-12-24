@@ -35,6 +35,8 @@ export function init(app: App): void {
   // Kept between refreshes, so typing is never lost.
   const message = h("textarea", { class: "git-message", rows: 3, placeholder: "Commit message (Ctrl+Enter to commit)" });
   message.setAttribute("aria-label", "Commit message");
+  // The commit being amended, and what was typed before its message replaced it.
+  let amending: { hash: string; draft: string } | null = null;
   let state: Status | null = null;
   let turn = 0;
   let busy = false;
@@ -90,8 +92,40 @@ export function init(app: App): void {
   async function commit() {
     if (!state?.repo) return;
     if (!message.value.trim()) return message.focus();
+    if (amending) {
+      // Nothing left to push means the last commit is on the upstream.
+      if (state.upstream && !state.ahead && !(await ask(
+        `The last commit is already on ${state.upstream}. Amending rewrites it, so you will not be able to push normally, and others may have it. Amend anyway?`, "Amend"))) return;
+      if (!amending) return;
+      if (await act("commit", { message: message.value, amend: amending.hash })) stopAmending();
+      return;
+    }
     if (!state.files.some(isStaged)) return app.toast("Stage the changes you want to commit first.");
     if (await act("commit", { message: message.value })) message.value = "";
+  }
+
+  function stopAmending() {
+    if (amending) message.value = amending.draft;
+    amending = null;
+  }
+
+  function amendBox(last: Commit) {
+    const box = h("input", { type: "checkbox", checked: !!amending });
+    box.onchange = async () => {
+      const root = app.root();
+      if (box.checked && root) {
+        try {
+          const info = await call<CommitInfo>("git.show_commit", { root, hash: last.hash });
+          amending = { hash: last.hash, draft: message.value };
+          message.value = info.message;
+          message.focus();
+        } catch (err) {
+          app.toast((err as Error).message, "error");
+        }
+      } else stopAmending();
+      refresh();
+    };
+    return h("label", { class: "git-amend", title: "Replace the last commit instead of adding a new one" }, box, "Amend last commit");
   }
   message.onkeydown = (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -112,6 +146,8 @@ export function init(app: App): void {
   const icon = (text: string, title: string, run: () => unknown) => button(text, run, title, "git-icon");
 
   function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[]) {
+    // Another commit or branch: the message in the box belongs to a commit that is not the last one.
+    if (amending && amending.hash !== log[0]?.hash && !busy) stopAmending();
     const typing = document.activeElement === message;
     const scroll = el.scrollTop;
     const staged = s.files.filter(isStaged);
@@ -123,7 +159,8 @@ export function init(app: App): void {
         button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push"),
         icon("↻", "Refresh", refresh)),
       message,
-      h("div", { class: "git-row" }, button("Commit", commit, "Commit staged changes (Ctrl+Enter)")),
+      h("div", { class: "git-row" }, button(amending ? "Amend" : "Commit", commit, amending ? "Amend the last commit (Ctrl+Enter)" : "Commit staged changes (Ctrl+Enter)"),
+        log.length ? amendBox(log[0]) : null),
       section("Staged", staged, true),
       section("Changes", changed, false),
       h("div", { class: "git-head" }, h("span", {}, `Stashes (${stashes.length})`),
@@ -275,6 +312,7 @@ export function init(app: App): void {
   app.addPanel("side", "git", "Git", el, refresh);
   app.on("folder", () => {
     message.value = "";
+    amending = null;
     shown = null;
     note("Loading…");
     refresh();

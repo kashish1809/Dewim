@@ -41,7 +41,16 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             if message.trim().is_empty() {
                 return Err("Write a commit message first.".into());
             }
-            done(run_in(top, &["commit", "-q", "-F", "-"], message.as_bytes(), SLOW))
+            let mut args = vec!["commit", "-q", "-F", "-"];
+            if !a.get("amend").is_null() {
+                // The commit the message was written for; HEAD may have moved in a terminal.
+                let head = run(top, &["rev-parse", "HEAD"], QUICK)?;
+                if text(&head).trim() != hash(a, "amend")? {
+                    return Err("The last commit has changed. Look at it again before amending.".into());
+                }
+                args.push("--amend");
+            }
+            done(run_in(top, &args, message.as_bytes(), SLOW))
         }
         "log" => log(top, a.get("limit").as_i64().unwrap_or(50).clamp(1, 1000)),
         "show_commit" => show_commit(top, hash(a, "hash")?),
@@ -531,6 +540,34 @@ mod tests {
         handle("stash_pop", &at(&l[0].0, "")).unwrap();
         assert_eq!((list().len(), get("f").as_deref()), (0, Some("3")));
         assert!(handle("stash_drop", &at("stash@{0}", "")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn amend_replaces_only_the_expected_commit() {
+        let dir = temp("amend");
+        let root = dir.to_str().unwrap();
+        run(root, &["init", "-q"], QUICK).unwrap();
+        identity(root);
+        let head = || handle("log", &obj! { "root" => root }).unwrap().as_arr().unwrap()[0].get("hash").as_str().unwrap().to_owned();
+        let count = || handle("log", &obj! { "root" => root }).unwrap().as_arr().unwrap().len();
+        let stage = |t: &str| {
+            fs::write(dir.join("f"), t).unwrap();
+            handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
+        };
+        stage("1");
+        handle("commit", &obj! { "root" => root, "message" => "one" }).unwrap();
+        let old = head();
+        stage("2");
+        handle("commit", &obj! { "root" => root, "message" => "better", "amend" => &old[..] }).unwrap();
+        let new = head();
+        assert!(count() == 1 && new != old);
+        let c = handle("show_commit", &obj! { "root" => root, "hash" => &new[..] }).unwrap();
+        assert_eq!(c.get("message").as_str(), Some("better"));
+        // Only the message this time, and never a commit that is no longer the last one.
+        assert!(handle("commit", &obj! { "root" => root, "message" => "x", "amend" => &old[..] }).is_err());
+        handle("commit", &obj! { "root" => root, "message" => "best", "amend" => &new[..] }).unwrap();
+        assert_eq!(count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 
