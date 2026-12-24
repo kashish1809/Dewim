@@ -163,6 +163,20 @@ fn edit_and_save() {
     assert_eq!(key(), second);
     let copies = || fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("saved copy")).count();
     assert_eq!(copies(), 1);
+
+    // Closed with "don't save": the final report is ignored.
+    handle("discard", &arg).unwrap();
+    assert_eq!(post(&result(2, &second, "docx"), true), r#"{"error":0}"#);
+    assert_eq!(fs::read(&file).unwrap(), b"final");
+    assert_eq!(copies(), 1);
+    assert_ne!(key(), second);
+
+    // Changed by another program while open: both versions are kept.
+    thread::sleep(Duration::from_millis(20));
+    fs::write(&file, "outside").unwrap();
+    assert_eq!(post(&result(2, &key(), "docx"), true), r#"{"error":0}"#);
+    assert_eq!(fs::read(&file).unwrap(), b"outside");
+    assert_eq!(copies(), 2);
 }
 
 #[test]

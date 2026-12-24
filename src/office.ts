@@ -21,7 +21,7 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function init(app: App): void {
-  app.addViewer((path) => OFFICE.test(path), (path) => createOfficeView(app, path));
+  app.addViewer((path) => OFFICE.test(path), (path) => createOfficeView(app, path, true));
 
   app.addCommand({
     id: "office.start",
@@ -58,13 +58,14 @@ export function init(app: App): void {
     run: async () => {
       const path = app.activePath();
       if (!path || !/\.csv$/i.test(path)) return app.toast("Open a CSV file first.");
-      const view = await createOfficeView(app, path);
+      const view = await createOfficeView(app, path, false);
       app.setPreview(baseName(path), view.el, () => view.dispose?.());
     },
   });
 }
 
-async function createOfficeView(app: App, path: string): Promise<View> {
+/** `asks`: closing asks about unsaved changes first, so closing means "don't save". */
+async function createOfficeView(app: App, path: string, asks: boolean): Promise<View> {
   const text = h("span", { class: "office-text", role: "status" });
   const actions = h("span");
   const bar = h("div", { class: "office-bar" }, text, actions);
@@ -103,6 +104,7 @@ async function createOfficeView(app: App, path: string): Promise<View> {
     focus: () => (frame ? frame.focus() : pdf?.focus?.()),
     dispose: () => {
       closed = true;
+      if (asks && dirty) void call("office.discard", { path }).catch(() => {});
       window.removeEventListener("message", onMessage);
       off.forEach((f) => f());
       pdf?.dispose?.();

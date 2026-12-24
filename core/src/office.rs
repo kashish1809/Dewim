@@ -52,6 +52,8 @@ struct Doc {
     mtime: Option<i64>,
     /// Where saves go when they must not replace the original.
     copy: Option<PathBuf>,
+    /// Sessions whose unsaved changes the user chose to throw away.
+    discarded: Vec<String>,
     saves: u64,
     error: Option<String>,
 }
@@ -71,6 +73,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         }
         "open" => open(a.str_arg("path")?),
         "save" => save(a.str_arg("path")?),
+        "discard" => discard(a.str_arg("path")?),
         "preview" => preview(a.str_arg("path")?),
         _ => Err(format!("unknown command office.{cmd}")),
     }
@@ -381,7 +384,7 @@ fn open(path: &str) -> Res {
             id.clone()
         }
         None => {
-            docs.insert(new_id.clone(), Doc { path, key: new_key, mtime, copy: None, saves: 0, error: None });
+            docs.insert(new_id.clone(), Doc { path, key: new_key, mtime, copy: None, discarded: vec![], saves: 0, error: None });
             new_id
         }
     };
@@ -510,6 +513,10 @@ fn callback(id: &str, req: &http::Message) -> Result<(), String> {
 }
 
 fn store(id: &str, msg: &Json, last: bool) -> Result<(), String> {
+    let key = msg.str_arg("key")?;
+    if lock(&STATE).as_ref().and_then(|x| x.docs.get(id)).is_some_and(|d| d.discarded.iter().any(|k| k == key)) {
+        return Ok(());
+    }
     // Always fetched from our own document server, whatever host the address names.
     let url = msg.str_arg("url")?;
     let rest = url.split_once("://").ok_or("bad address")?.1;
@@ -522,7 +529,7 @@ fn store(id: &str, msg: &Json, last: bool) -> Result<(), String> {
 
     let mut st = lock(&STATE);
     let d = st.as_mut().and_then(|x| x.docs.get_mut(id)).ok_or("not open")?;
-    let current = msg.get("key").as_str() == Some(d.key.as_str());
+    let current = key == d.key;
     let kind = msg.get("filetype").as_str().map(str::to_lowercase).filter(|k| doc_type(k).is_some()).unwrap_or(ext(&d.path));
     let changed = !current || files::mtime(&d.path) != d.mtime;
     let target = if changed || kind != ext(&d.path) {
@@ -552,6 +559,19 @@ fn store(id: &str, msg: &Json, last: bool) -> Result<(), String> {
     SAVED.notify_all();
     emit("office-saved", &event);
     Ok(())
+}
+
+/// The tab was closed without saving. The document server still sends the
+/// changes when a session ends, so remember not to write them.
+fn discard(path: &str) -> Res {
+    let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let new_key = crypto::random_hex(16)?;
+    if let Some(d) = lock(&STATE).as_mut().and_then(|x| x.docs.values_mut().find(|d| d.path == path)) {
+        let old = std::mem::replace(&mut d.key, new_key);
+        d.discarded.push(old);
+        d.copy = None;
+    }
+    Ok(Json::Null)
 }
 
 fn free_name(path: &Path, kind: &str) -> Result<PathBuf, String> {
