@@ -3,6 +3,7 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { call } from "./api";
 import { findIn, hitRects, itemAt, readText, type Hit, type PageText } from "./pdf-find";
 import { linkLayer, type Place } from "./pdf-links";
+import { iconButton } from "./icons";
 import { h, type App, type View } from "./types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
@@ -49,18 +50,17 @@ export async function createPdfView(path: string): Promise<PdfView> {
   const number = h("input", { value: "1", "aria-label": "Page", onchange: () => goTo(Number(number.value)) });
   const count = h("span", {}, "/ 0");
   const percent = h("span", { class: "pdf-zoom" });
-  const button = (text: string, title: string, onclick: () => void) => h("button", { title, onclick }, text);
-  const bar = h("div", { class: "pdf-bar" },
+  const bar = h("div", { class: "bar pdf-bar" },
     number, count, h("span", { class: "pdf-gap" }),
-    button("−", "Zoom out (Ctrl+-)", () => zoom(scale / 1.2)), percent,
-    button("+", "Zoom in (Ctrl+=)", () => zoom(scale * 1.2)),
-    button("Fit width", "Fit the page width (Ctrl+0)", fitWidth));
+    iconButton("zoom-out", "Zoom out (Ctrl+-)", () => zoom(scale / 1.2)), percent,
+    iconButton("zoom-in", "Zoom in (Ctrl+=)", () => zoom(scale * 1.2)),
+    iconButton("width", "Fit the page width (Ctrl+0)", fitWidth));
   const query = h("input", { placeholder: "Find", "aria-label": "Find in this PDF", spellcheck: false, oninput: () => search(true) });
   const found = h("span", { class: "pdf-found", role: "status" });
-  const finder = h("div", { class: "pdf-bar pdf-find", hidden: true }, query, found,
-    button("↑", "Previous match (Shift+Enter)", () => step(-1)),
-    button("↓", "Next match (Enter)", () => step(1)),
-    button("×", "Close (Escape)", closeFind));
+  const finder = h("div", { class: "bar pdf-bar pdf-find", hidden: true }, query, found,
+    iconButton("up", "Previous match (Shift+Enter)", () => step(-1)),
+    iconButton("down", "Next match (Enter)", () => step(1)),
+    iconButton("x", "Close (Escape)", closeFind));
   const el = h("div", { class: "pdf-view" }, bar, finder, box);
 
   // ---------- Loading ----------

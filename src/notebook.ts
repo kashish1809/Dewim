@@ -7,6 +7,7 @@ import { call, on } from "./api";
 import { renderMarkdown, safeHtml } from "./markdown";
 import { h, type App, type View } from "./types";
 import { ask } from "./dialog";
+import { icon, iconButton, type IconName } from "./icons";
 import { arrange } from "./files";
 import { whenChanged } from "./watch";
 
@@ -237,15 +238,15 @@ class NotebookView implements View {
   /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
   constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
     this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
-    const button = (text: string, title: string, onclick: () => void) => h("button", { title, onclick }, text);
+    const button = (name: IconName, text: string, title: string, onclick: () => void, kind = "flat") => h("button", { class: kind, title, onclick }, icon(name, 15), h("span", {}, text));
     this.el.append(
-      h("div", { class: "notebook-bar" },
-        button("Run", "Run this cell (Shift+Enter)", () => this.active && this.run(this.active)),
-        button("Run all", "Run every cell from the top", () => this.runAll()),
-        button("Interrupt", "Stop the running cell", () => this.interrupt()),
-        button("Restart", "Restart Python and forget all variables", () => this.restart()),
-        button("+ Code", "Add a code cell below", () => this.add("code")),
-        button("+ Text", "Add a Markdown cell below", () => this.add("markdown")),
+      h("div", { class: "bar notebook-bar" },
+        button("play", "Run", "Run this cell (Shift+Enter)", () => this.active && this.run(this.active), ""),
+        button("play-all", "Run all", "Run every cell from the top", () => this.runAll()),
+        button("stop", "Interrupt", "Stop the running cell", () => this.interrupt()),
+        button("restart", "Restart", "Restart Python and forget all variables", () => this.restart()),
+        button("code", "Code", "Add a code cell below", () => this.add("code")),
+        button("text", "Text", "Add a Markdown cell below", () => this.add("markdown")),
         this.state),
       this.list,
     );
@@ -281,14 +282,14 @@ class NotebookView implements View {
   // ----- Cells -----
 
   private makeCell(data: CellData): Cell {
-    const act = (text: string, title: string, f: () => void) =>
-      h("button", { title, "aria-label": title, onclick: (e: Event) => { e.stopPropagation(); f(); } }, text);
+    const act = (name: IconName, title: string, f: () => void) =>
+      iconButton(name, title, (e) => { e.stopPropagation(); f(); });
     const tools = h("div", { class: "notebook-tools" },
-      act("▶", "Run cell", () => this.run(cell)),
-      act("↑", "Move up", () => this.move(cell, -1)),
-      act("↓", "Move down", () => this.move(cell, 1)),
-      act("Type", "Switch between code and Markdown", () => this.toggleType(cell)),
-      act("×", "Delete cell", () => this.remove(cell)));
+      act("play", "Run cell", () => this.run(cell)),
+      act("up", "Move up", () => this.move(cell, -1)),
+      act("down", "Move down", () => this.move(cell, 1)),
+      act("swap", "Switch between code and Markdown", () => this.toggleType(cell)),
+      act("trash", "Delete cell", () => this.remove(cell)));
     const cell: Cell = new Cell(data, this.dir, () => this.changed(), tools);
     cell.el.addEventListener("focusin", () => this.select(cell));
     cell.el.addEventListener("mousedown", () => this.select(cell));

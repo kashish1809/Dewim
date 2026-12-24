@@ -4,6 +4,7 @@ import "./viewers.css";
 import { call } from "./api";
 import { newRow, parseCsv, writeCsv, type Row } from "./csv";
 import { ask } from "./dialog";
+import { iconButton, type IconName } from "./icons";
 import { h, type App, type View } from "./types";
 
 const MIME: Record<string, string> = {
@@ -101,12 +102,12 @@ function imagePane(name: string) {
   resize.observe(stage);
 
   const button = (text: string, title: string, onclick: () => void) => h("button", { class: "flat", title, "aria-label": title, onclick }, text);
-  const bar = h("div", { class: "viewers-bar" },
+  const bar = h("div", { class: "bar viewers-bar" },
     button("Fit", "Fit to window (0)", showAll),
     button("100%", "Actual size (1)", () => zoom(1)),
-    button("−", "Zoom out (-)", () => zoom(scale / 1.25)),
+    iconButton("zoom-out", "Zoom out (-)", () => zoom(scale / 1.25)),
     label,
-    button("+", "Zoom in (+)", () => zoom(scale * 1.25)),
+    iconButton("zoom-in", "Zoom in (+)", () => zoom(scale * 1.25)),
     info);
   el.append(bar, stage, note);
   return { el, img, stage, dispose: () => resize.disconnect() };
@@ -412,11 +413,13 @@ async function createTableView(path: string): Promise<View> {
     e.preventDefault();
   });
 
-  const button = (text: string, onclick: () => void) => h("button", { class: "flat", onclick: () => (endEdit(true), onclick(), grid.focus({ preventScroll: true })) }, text);
-  const bar = h("div", { class: "viewers-bar" },
+  const then = (act: () => void) => () => (endEdit(true), act(), grid.focus({ preventScroll: true }));
+  const button = (text: string, act: () => void) => h("button", { class: "flat", onclick: then(act) }, text);
+  const tool = (name: IconName, title: string, act: () => void) => iconButton(name, title, then(act));
+  const bar = h("div", { class: "bar viewers-bar" },
+    tool("undo", "Undo (Ctrl+Z)", undo), tool("redo", "Redo (Ctrl+Y)", redo),
     button("Add row", addRow), button("Delete row", deleteRow),
-    button("Add column", addColumn), button("Delete column", deleteColumn),
-    button("Undo", undo), button("Redo", redo), info);
+    button("Add column", addColumn), button("Delete column", deleteColumn), info);
 
   const isDirty = () => done[done.length - 1] !== saved || (edit !== null && edit.box.value !== edit.before);
   const unwatch = watchDisk(async () => {

@@ -44,12 +44,12 @@ export function init(app: App): void {
   engine.value = remembered("latex.engine") ?? "pdf";
   if (!engine.value) engine.value = "pdf";
   engine.onchange = () => remember("latex.engine", engine.value);
-  const buildButton = h("button", { title: "Build (Ctrl+Alt+B)", onclick: () => app.runCommand("latex.build") }, "Build");
+  const buildButton = h("button", { class: "primary", title: "Build (Ctrl+Alt+B)", onclick: () => app.runCommand("latex.build") }, "Build");
   const stopButton = h("button", { hidden: true, onclick: () => app.runCommand("latex.stop") }, "Stop");
   const state = h("span", { class: "latex-state", role: "status" });
   const list = h("div", { class: "latex-list" });
   const panel = h("div", { class: "latex-panel" },
-    h("div", { class: "latex-bar" }, buildButton, stopButton, engine, h("label", {}, onSave, "Build on save"), state), list);
+    h("div", { class: "bar latex-bar" }, buildButton, stopButton, engine, h("label", {}, onSave, "Build on save"), state), list);
   app.addPanel("bottom", "problems", "LaTeX", panel);
 
   function show(result: BuildResult) {
@@ -59,7 +59,7 @@ export function init(app: App): void {
     state.textContent = `${result.ok ? "Built" : "Failed"}: ${plural(errors, "error")}, ${plural(warnings, "warning")}`;
     list.replaceChildren(
       ...result.problems.map((p) =>
-        h("button", { class: `latex-problem latex-${p.severity}`, onclick: () => openAt(p.file, p.line) },
+        h("button", { class: `row latex-problem latex-${p.severity}`, onclick: () => openAt(p.file, p.line) },
           h("span", { class: "latex-kind" }, p.severity === "error" ? "Error" : "Warning"),
           h("span", { class: "latex-message" }, p.message),
           h("span", { class: "latex-place" }, `${basename(p.file)}:${p.line}`))),

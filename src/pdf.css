@@ -1,14 +1,11 @@
-.pdf-view { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
-.pdf-bar { display: flex; align-items: center; gap: 6px; padding: 4px 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
-.pdf-bar button { background: transparent; color: var(--text); border: 1px solid var(--border); min-width: 26px; }
-.pdf-bar button:hover { background: var(--hover); }
-.pdf-bar input { width: 44px; padding: 2px 4px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; font: inherit; text-align: right; }
-.pdf-bar .pdf-zoom { min-width: 40px; text-align: center; color: var(--muted); }
+.pdf-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.pdf-bar input { width: 46px; min-height: 26px; padding: 2px 8px; text-align: right; }
+.pdf-bar .pdf-zoom { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
 .pdf-gap { flex: 1; }
-.pdf-pages { flex: 1; overflow: auto; min-height: 0; position: relative; outline: none; }
-.pdf-page { position: relative; margin: 10px auto; background: #fff; box-shadow: 0 1px 6px #0008; }
+.pdf-pages { background: var(--shell); flex: 1; overflow: auto; min-height: 0; position: relative; outline: none; }
+.pdf-page { position: relative; margin: 14px auto; background: #fff; }
 .pdf-page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.pdf-error { padding: 16px; color: var(--error, #f7768e); }
+.pdf-error { padding: 16px; color: var(--error); }
 .pdf-mark { position: absolute; left: 0; right: 0; background: #ffd54a66; pointer-events: none; animation: pdf-fade 1.6s ease-out forwards; }
 @keyframes pdf-fade { 60% { opacity: 1; } to { opacity: 0; } }
 
@@ -21,7 +18,7 @@
 
 .pdf-find[hidden] { display: none; }
 .pdf-bar.pdf-find input { width: 220px; text-align: left; }
-.pdf-found { flex: 1; color: var(--muted); }
+.pdf-found { flex: 1; padding-left: 6px; }
 .pdf-links, .pdf-hits { position: absolute; inset: 0; pointer-events: none; }
 .pdf-link { position: absolute; padding: 0; min-width: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer; pointer-events: auto; }
 .pdf-link:hover { background: #3d6fd933; }

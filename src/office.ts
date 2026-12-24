@@ -70,7 +70,7 @@ export function init(app: App): void {
 async function createOfficeView(app: App, path: string, asks: boolean): Promise<View> {
   const text = h("span", { class: "office-text", role: "status" });
   const actions = h("span");
-  const bar = h("div", { class: "office-bar" }, text, actions);
+  const bar = h("div", { class: "bar office-bar" }, text, actions);
   const body = h("div", { class: "office-body" });
   const el = h("div", { class: "office" }, bar, body);
 
