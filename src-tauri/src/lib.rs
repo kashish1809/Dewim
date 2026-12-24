@@ -1,6 +1,10 @@
 //! The desktop window. All real work happens in `dewim-core`; this only
 //! carries commands in and events out.
 
+mod graphics;
+mod placement;
+mod window;
+
 use dewim_core::Json;
 use tauri::Emitter;
 
@@ -15,13 +19,21 @@ async fn core_call(cmd: String, args: String) -> Result<String, String> {
 }
 
 pub fn run() {
+    graphics::work_around_nvidia(); // before any thread starts
+    if let Some(code) = dewim_core::cli::start() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             dewim_core::set_emitter(move |name, payload| {
+                if name == "cli-open" {
+                    window::raise(&handle);
+                }
                 let _ = handle.emit(name, payload.to_string());
             });
+            window::open(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![core_call])
