@@ -13,19 +13,30 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
 | Markdown | Live preview with tables, highlighted code and maths |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
-| Tools | Terminal, Git panel with stash and amend, outline, search in files, quick open, command palette, settings |
+| Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
+| Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings |
 
 ## Install on CachyOS / Arch
 
 ```bash
-# To build Dewim
+git clone https://github.com/kashish1809/Dewim.git && cd Dewim/packaging
+makepkg -si
+```
+
+That builds Dewim and installs it like any other app, with a menu entry and the `dewim` command:
+
+```bash
+dewim ~/my-project          # open a folder
+dewim notes.md main.rs:40   # open files, at a line
+```
+
+To work on Dewim itself:
+
+```bash
 sudo pacman -S --needed webkit2gtk-4.1 base-devel librsvg libappindicator-gtk3 rustup nodejs npm
 rustup default stable
-
-git clone https://github.com/kashish1809/Dewim.git && cd Dewim
 npm install
-npm run tauri dev        # run it
-npm run tauri build      # build an installable app
+npm run tauri dev
 ```
 
 The first build compiles every Rust package, so it takes a few minutes.
@@ -46,6 +57,15 @@ sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 Open a document and press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
 
 To edit inside Dewim's own window instead, choose **Set up editing inside Dewim**. That needs Docker and a one-time download of 2 to 4 GB, and is still experimental.
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) is a separate open-source program that runs coding agents such as Claude Code and Codex. Press its button in the side rail (Ctrl+Alt+A) to open the current folder in it.
+
+- With its command line installed (`npm install -g t3`), it opens in a Dewim window, already signed in.
+- With only its app installed (`paru -S t3code-bin`), that app opens instead.
+
+You also need at least one agent, signed in: run `claude auth login` or `codex login`. If Dewim started T3 Code, quitting Dewim stops it, and Dewim asks first. Dewim is not affiliated with T3 Tools.
 
 **Blank window on Wayland?** Some graphics drivers (often NVIDIA) need this:
 
@@ -71,6 +91,9 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
 | Ctrl+Alt+J | Show the cursor's place in the PDF |
 | Ctrl+Shift+V | Markdown preview |
 | Ctrl+Alt+O | Open the document in ONLYOFFICE |
+| Ctrl+Alt+A | Open the folder in T3 Code |
+| Ctrl+T | Find a function or type in the whole project |
+| Ctrl+Shift+M | Problems |
 | Ctrl+F, Alt+Left | In a PDF: find, go back after a link |
 | F2, Delete | In the file list: rename, move to trash |
 | Shift+Enter | Run notebook cell |
