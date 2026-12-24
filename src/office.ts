@@ -87,6 +87,8 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
   /** The editor holds changes the document server doesn't have. Alone in a
    *  document, it sends them only every ten minutes or on Ctrl+S inside it. */
   let unsent = false;
+  /** The file was written after Ctrl+S in the editor, and what it holds is still to be confirmed. */
+  let written = false;
   let busy = false;
   let closed = false;
 
@@ -125,6 +127,13 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     },
   };
 
+  // After Ctrl+S in the editor, more may have been typed before the file was
+  // written. Asking for a save again tells: usually there is nothing new.
+  const confirmSaved = () => {
+    written = false;
+    view.save!().catch((err) => say(`Not saved: ${message(err)}`, true));
+  };
+
   // Only messages from our own page in our own frame count.
   const onMessage = (e: MessageEvent) => {
     if (!frame || e.source !== frame.contentWindow || e.origin !== origin) return;
@@ -138,7 +147,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
       if (unsent) {
         edits++;
         setDirty(true);
-      }
+      } else if (written) confirmSaved();
     } else if (m.type === "error") {
       say(`The editor reported: ${m.value}. If it can't download the file, a firewall may block Docker. With ufw, run: sudo ufw allow in on docker0`, true);
     }
@@ -148,10 +157,12 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
   const off = [
     on<{ path: string; copy: string | null; by: "button" | "command" | "close" }>("office-saved", (p) => {
       if (p.path !== realPath) return;
-      // After Ctrl+S in the editor, more may have been typed before the file was
-      // written. Asking for a save again tells: usually there is nothing new.
       // For "command", view.save is waiting and decides.
-      if (p.by === "button" && !unsent) view.save!().catch((err) => say(`Not saved: ${message(err)}`, true));
+      if (p.by === "button") {
+        // This report can overtake the editor's message that its changes are sent.
+        written = true;
+        if (!unsent) confirmSaved();
+      }
       if (p.by === "close" && !unsent) setDirty(false);
       if (p.copy) say(`Saved as ${baseName(p.copy)}. The original was kept, because its format can't be written or another program changed it.`);
     }),
