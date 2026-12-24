@@ -1,7 +1,571 @@
-use crate::{Json, Res};
+//! LaTeX: build with latexmk, read the log, and SyncTeX jumps in both directions.
 
-pub fn handle(cmd: &str, _args: &Json) -> Res {
-    Err(format!("not implemented: {cmd}"))
+use crate::{Json, Res};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{ErrorKind, Read},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, MutexGuard},
+    thread,
+    time::Duration,
+};
+
+struct Running {
+    pid: u32,
+    cancelled: bool,
 }
 
-pub fn shutdown() {}
+/// Builds in progress, by main document.
+static BUILDS: Mutex<BTreeMap<PathBuf, Running>> = Mutex::new(BTreeMap::new());
+
+fn builds() -> MutexGuard<'static, BTreeMap<PathBuf, Running>> {
+    BUILDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn handle(cmd: &str, a: &Json) -> Res {
+    match cmd {
+        "build" => build(a.str_arg("path")?, a.get("engine").as_str().unwrap_or("pdf")),
+        "cancel" => cancel(a.get("path").as_str()),
+        "clean" => clean(a.str_arg("path")?),
+        "forward" => forward(
+            a.str_arg("tex")?,
+            a.int_arg("line")?,
+            a.get("col").as_i64().unwrap_or(1),
+            a.str_arg("pdf")?,
+        ),
+        "inverse" => {
+            let num = |k: &str| a.get(k).as_f64().ok_or_else(|| format!("missing number argument '{k}'"));
+            inverse(a.str_arg("pdf")?, a.int_arg("page")?, num("x")?, num("y")?)
+        }
+        _ => Err(format!("unknown command latex.{cmd}")),
+    }
+}
+
+/// Stop all builds.
+pub fn shutdown() {
+    let _ = cancel(None);
+}
+
+fn start_error(prog: &str, package: &str, e: std::io::Error) -> String {
+    if e.kind() == ErrorKind::NotFound {
+        format!("{prog} is not installed. Install it with: sudo pacman -S {package}")
+    } else {
+        format!("Could not start {prog}: {e}")
+    }
+}
+
+/// latexmk in the document's folder. It would run any Perl in a latexmkrc of
+/// that folder, so opening a stranger's project could run code: only the
+/// user's own rc file is read.
+fn latexmk(root: &Path) -> Command {
+    let mut c = Command::new("latexmk");
+    c.arg("-norc");
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let rc = [home.join(".config/latexmk/latexmkrc"), home.join(".latexmkrc")];
+        if let Some(rc) = rc.iter().find(|p| p.is_file()) {
+            c.arg("-r").arg(rc);
+        }
+    }
+    c.current_dir(root.parent().unwrap_or(Path::new("/"))).stdin(Stdio::null());
+    c
+}
+
+/// "./name.tex", so a name starting with "-" is not read as an option.
+fn dot_name(root: &Path) -> PathBuf {
+    Path::new(".").join(root.file_name().unwrap_or_default())
+}
+
+fn build(path: &str, engine: &str) -> Res {
+    let engine = match engine {
+        "pdf" => "-pdf",
+        "xelatex" => "-pdfxe",
+        "lualatex" => "-pdflua",
+        _ => return Err(format!("unknown LaTeX engine {engine}")),
+    };
+    let root = find_root(Path::new(path))?;
+    let mut cmd = latexmk(&root);
+    cmd.args([engine, "-interaction=nonstopmode", "-file-line-error", "-synctex=1"])
+        .arg("-latexoption=-no-shell-escape")
+        .arg(dot_name(&root))
+        // Otherwise TeX wraps log lines at 79 columns.
+        .env("max_print_line", "10000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+
+    let mut child = {
+        let mut running = builds();
+        if running.contains_key(&root) {
+            return Err("This document is already being built.".into());
+        }
+        let child = cmd.spawn().map_err(|e| start_error("latexmk", "texlive-binextra", e))?;
+        running.insert(root.clone(), Running { pid: child.id(), cancelled: false });
+        child
+    };
+    let stderr = child.stderr.take().map(|s| thread::spawn(move || read_all(s)));
+    let mut output = child.stdout.take().map(read_all).unwrap_or_default();
+    output += &stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    // Reap under the lock, so cancel() never signals a recycled process id.
+    let (success, cancelled) = loop {
+        let mut running = builds();
+        match child.try_wait() {
+            Ok(None) => {}
+            done => {
+                let cancelled = running.remove(&root).is_some_and(|r| r.cancelled);
+                break (matches!(done, Ok(Some(s)) if s.success()), cancelled);
+            }
+        }
+        drop(running);
+        thread::sleep(Duration::from_millis(10));
+    };
+    if cancelled {
+        return Err("Build stopped.".into());
+    }
+
+    let log = fs::read(root.with_extension("log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let mut problems = parse_log(&log, &root);
+    if !success && !problems.iter().any(|p| p.error) {
+        let why = output.lines().rev().find(|l| l.contains("rror") || l.contains("not found")).unwrap_or("The build failed. See the log.");
+        problems.insert(0, Problem { error: true, file: root.clone(), line: 1, message: why.trim().to_string() });
+    }
+    let pdf = root.with_extension("pdf");
+    Ok(obj! {
+        "ok" => success,
+        "pdf" => pdf.is_file().then(|| text(&pdf)),
+        "problems" => problems.into_iter().map(|p| obj! {
+            "severity" => if p.error { "error" } else { "warning" },
+            "file" => text(&p.file),
+            "line" => p.line,
+            "message" => p.message,
+        }).collect::<Vec<_>>(),
+        "log" => tail(if log.is_empty() { &output } else { &log }, 20_000),
+    })
+}
+
+fn read_all(mut r: impl Read) -> String {
+    let mut b = vec![];
+    let _ = r.read_to_end(&mut b);
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+fn text(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn tail(s: &str, max: usize) -> &str {
+    let mut i = s.len().saturating_sub(max);
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    &s[i..]
+}
+
+/// Stop the build of the given document, or every build without a path.
+fn cancel(path: Option<&str>) -> Res {
+    let root = path.map(|p| find_root(Path::new(p))).transpose()?;
+    let mut stopped = 0;
+    for (_, r) in builds().iter_mut().filter(|(k, _)| root.as_ref().is_none_or(|r| r == *k)) {
+        r.cancelled = true;
+        kill_group(r.pid);
+        stopped += 1;
+    }
+    Ok(stopped.into())
+}
+
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // Negative: the whole group, so pdflatex stops with latexmk.
+    unsafe { kill(-(pid as i32), 9) };
+}
+#[cfg(not(unix))]
+fn kill_group(_pid: u32) {}
+
+/// Not .bbl: some projects come with one and no .bib file to rebuild it from.
+const GENERATED: &[&str] = &[
+    "aux", "bcf", "blg", "fdb_latexmk", "fls", "idx", "ilg", "ind", "lof", "log", "lot", "nav", "out", "run.xml", "snm",
+    "synctex.gz", "toc", "vrb", "xdv",
+];
+
+/// Remove the files a build leaves behind, but keep the PDF.
+fn clean(path: &str) -> Res {
+    let root = find_root(Path::new(path))?;
+    if builds().contains_key(&root) {
+        return Err("This document is being built. Stop the build first.".into());
+    }
+    // Not `latexmk -c`: it silently skips names with spaces.
+    let dir = root.parent().unwrap_or(Path::new("/"));
+    let written = fs::read(root.with_extension("fls")).unwrap_or_default();
+    for line in String::from_utf8_lossy(&written).lines() {
+        // Chapters read with \include have their own .aux file.
+        if let Some(f) = line.strip_prefix("OUTPUT ").filter(|f| f.ends_with(".aux")) {
+            let f = clean_path(&dir.join(f));
+            if f.starts_with(dir) {
+                let _ = fs::remove_file(f);
+            }
+        }
+    }
+    for ext in GENERATED {
+        let _ = fs::remove_file(root.with_extension(ext));
+    }
+    Ok(Json::Null)
+}
+
+// ---------- Main document ----------
+
+fn find_root(path: &Path) -> Result<PathBuf, String> {
+    let start = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = start.clone();
+    let mut seen = HashSet::new();
+    while seen.insert(file.clone()) {
+        let src = String::from_utf8_lossy(&fs::read(&file).map_err(|e| e.to_string())?).into_owned();
+        let dir = file.parent().unwrap_or(Path::new("/")).to_path_buf();
+        if let Some(root) = src.lines().take(30).find_map(magic_root) {
+            let p = dir.join(root);
+            return fs::canonicalize(&p)
+                .or_else(|_| fs::canonicalize(with_tex(&p)))
+                .map_err(|_| format!("The main document {root}, named in {}, does not exist.", file.display()));
+        }
+        if has_class(&src) {
+            return Ok(file);
+        }
+        // Go up to the file that includes this one; prefer a real main document.
+        let mut parents: Vec<(bool, PathBuf)> = [Some(dir.as_path()), dir.parent()]
+            .into_iter()
+            .flatten()
+            .flat_map(tex_files)
+            .filter(|p| !seen.contains(p))
+            .filter_map(|p| {
+                let src = String::from_utf8_lossy(&fs::read(&p).ok()?).into_owned();
+                includes(&src, p.parent()?, &file).then(|| (!has_class(&src), p))
+            })
+            .collect();
+        parents.sort();
+        match parents.into_iter().next() {
+            Some((_, p)) => file = p,
+            None => break,
+        }
+    }
+    Err(format!(
+        "No main document found for {}. Add a first line such as: % !TEX root = main.tex",
+        start.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// The value of a `% !TEX root = main.tex` line.
+fn magic_root(line: &str) -> Option<&str> {
+    let s = line.trim().strip_prefix('%')?.trim_start();
+    let s = s.get(..4).filter(|t| t.eq_ignore_ascii_case("!tex")).map(|_| s[4..].trim_start())?;
+    let s = s.get(..4).filter(|t| t.eq_ignore_ascii_case("root")).map(|_| s[4..].trim_start())?;
+    s.strip_prefix('=').map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The line without its comment.
+fn code(line: &str) -> &str {
+    let b = line.as_bytes();
+    let end = (0..b.len()).find(|&i| b[i] == b'%' && (i == 0 || b[i - 1] != b'\\'));
+    &line[..end.unwrap_or(b.len())]
+}
+
+fn has_class(src: &str) -> bool {
+    src.lines().any(|l| code(l).contains("\\documentclass"))
+}
+
+fn tex_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else { return vec![] };
+    entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "tex") && p.is_file()).collect()
+}
+
+fn with_tex(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(".tex");
+    s.into()
+}
+
+fn includes(src: &str, dir: &Path, target: &Path) -> bool {
+    src.lines().map(code).any(|l| {
+        ["\\input", "\\include", "\\subfile"].iter().any(|c| {
+            l.match_indices(c).any(|(i, _)| {
+                let rest = l[i + c.len()..].trim_start();
+                let Some(name) = rest.strip_prefix('{').and_then(|r| r.split('}').next()) else { return false };
+                let p = dir.join(name.trim().trim_matches('"'));
+                // Paths are relative to the main document, which may be one folder up.
+                let up = dir.parent().map(|d| d.join(name.trim()));
+                [Some(p), up].into_iter().flatten().any(|p| {
+                    [with_tex(&p), p].iter().any(|p| fs::canonicalize(p).is_ok_and(|p| p == target))
+                })
+            })
+        })
+    })
+}
+
+// ---------- Log ----------
+
+struct Problem {
+    error: bool,
+    file: PathBuf,
+    line: u32,
+    message: String,
+}
+
+fn parse_log(log: &str, root: &Path) -> Vec<Problem> {
+    let dir = root.parent().unwrap_or(Path::new("/"));
+    let mut out: Vec<Problem> = vec![];
+    let mut open: Vec<Option<PathBuf>> = vec![]; // files TeX has open, one entry per "("
+    let mut lines = log.lines().peekable();
+    while let Some(line) = lines.next() {
+        let current = || open.iter().rev().flatten().next().cloned().unwrap_or_else(|| root.to_path_buf());
+        if let Some((file, n, msg)) = file_line_error(line) {
+            out.push(Problem { error: true, file: clean_path(&dir.join(file)), line: n, message: msg.to_string() });
+            skip_context(&mut lines);
+        } else if let Some(msg) = line.strip_prefix("! ") {
+            let n = skip_context(&mut lines).unwrap_or(1);
+            // "==> Fatal error" only repeats that an earlier error stopped TeX.
+            if !msg.trim_start().starts_with("==>") || !out.iter().any(|p| p.error) {
+                out.push(Problem { error: true, file: current(), line: n, message: msg.trim().to_string() });
+            }
+        } else if let Some((who, first)) = warning(line) {
+            let mut msg = first.to_string();
+            let cont = format!("({who})");
+            while let Some(more) = lines.peek().and_then(|l| l.strip_prefix(&cont)) {
+                msg = format!("{msg} {}", more.trim());
+                lines.next();
+            }
+            if !msg.starts_with("There were undefined") {
+                let n = number_after(&msg, "input line ").unwrap_or(1);
+                out.push(Problem { error: false, file: current(), line: n, message: msg });
+            }
+        } else if line.starts_with("Overfull \\") || line.starts_with("Underfull \\") {
+            // Underfull boxes are common and rarely matter, so they are not listed.
+            if line.starts_with('O') {
+                let n = number_after(line, "at lines ").or_else(|| number_after(line, "at line ")).unwrap_or(1);
+                out.push(Problem { error: false, file: current(), line: n, message: line.trim().to_string() });
+            }
+            // The text of the box follows, up to an empty line.
+            while lines.peek().is_some_and(|l| !l.trim().is_empty()) {
+                lines.next();
+            }
+        } else {
+            track_files(line, dir, &mut open);
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|p| seen.insert((p.file.clone(), p.line, p.message.clone())));
+    out.sort_by_key(|p| !p.error);
+    out
+}
+
+/// "./a.tex:12: Undefined control sequence."
+fn file_line_error(line: &str) -> Option<(&str, u32, &str)> {
+    line.match_indices(':').find_map(|(i, _)| {
+        let (num, msg) = line[i + 1..].split_once(": ")?;
+        let file = &line[..i];
+        let named = Path::new(file).extension().is_some_and(|e| !e.is_empty() && !e.to_string_lossy().contains(' '));
+        Some((file, num.parse().ok().filter(|_| named)?, msg))
+    })
+}
+
+/// Skip the source lines shown after an error, which end at "l.12 …" and one
+/// more line. Returns that line number.
+fn skip_context<'a>(lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str> + Clone>) -> Option<u32> {
+    let ahead = lines.clone().take(30).position(|l| l.starts_with("l."))?;
+    // Another error first: this one had no context.
+    if lines.clone().take(ahead).any(|l| l.starts_with("! ") || file_line_error(l).is_some()) {
+        return None;
+    }
+    let n = number_after(lines.nth(ahead)?, "l.");
+    lines.next();
+    n
+}
+
+/// Splits "Package foo Warning: text" into ("foo", "text").
+fn warning(line: &str) -> Option<(&str, &str)> {
+    let (head, msg) = line.split_once(" Warning: ")?;
+    let who = match head.split_once(' ') {
+        None if head == "LaTeX" => "LaTeX",
+        Some(("LaTeX", _)) => "Font",
+        Some(("Package" | "Class" | "Module", name)) => name,
+        _ => return None,
+    };
+    Some((who, msg.trim()))
+}
+
+fn number_after(s: &str, key: &str) -> Option<u32> {
+    let rest = &s[s.find(key)? + key.len()..];
+    rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
+}
+
+/// TeX prints "(file" when it opens a file and ")" when it closes it.
+fn track_files(line: &str, dir: &Path, open: &mut Vec<Option<PathBuf>>) {
+    let mut i = 0;
+    while let Some(j) = line[i..].find(['(', ')']) {
+        i += j + 1;
+        if line.as_bytes()[i - 1] == b')' {
+            open.pop();
+            continue;
+        }
+        let rest = &line[i..];
+        // Names may contain spaces and brackets, so try each possible end.
+        let found = rest.starts_with(['.', '/', '"']).then(|| {
+            rest.char_indices().map(|(k, c)| (k, " )(\"".contains(c))).chain([(rest.len(), true)]).filter(|&(k, end)| end && k > 0).find_map(|(k, _)| {
+                let p = dir.join(rest[..k].trim_matches('"'));
+                p.is_file().then(|| (k, clean_path(&p)))
+            })
+        }).flatten();
+        if let Some((k, _)) = &found {
+            i += k;
+        }
+        open.push(found.map(|(_, p)| p));
+    }
+}
+
+/// Drops "." and resolves ".." in "/dir/./a.tex".
+fn clean_path(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => { out.pop(); }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+// ---------- SyncTeX ----------
+
+fn synctex(mode: &str, args: &[(&str, String)], pdf: &Path) -> Result<String, String> {
+    if !["synctex.gz", "synctex"].iter().any(|e| pdf.with_extension(e).is_file()) {
+        return Err("There is no SyncTeX data for this PDF. Build the document first.".into());
+    }
+    let mut c = Command::new("synctex");
+    c.arg(mode).stdin(Stdio::null()).current_dir(pdf.parent().unwrap_or(Path::new("/")));
+    for (flag, value) in args {
+        c.arg(flag).arg(value);
+    }
+    let out = c.output().map_err(|e| start_error("synctex", "texlive-binextra", e))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The first "Key:value" in synctex's output.
+fn field<'a>(out: &'a str, key: &str) -> Option<&'a str> {
+    out.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')).map(str::trim)
+}
+
+fn forward(tex: &str, line: i64, col: i64, pdf: &str) -> Res {
+    let abs = |p: &str| fs::canonicalize(p).map_err(|e| format!("{p}: {e}"));
+    let (tex, pdf) = (abs(tex)?, abs(pdf)?);
+    let out = synctex("view", &[("-i", format!("{line}:{col}:{}", tex.display())), ("-o", text(&pdf))], &pdf)?;
+    let num = |k| field(&out, k).and_then(|v| v.parse::<f64>().ok());
+    match (num("Page"), num("h"), num("v"), num("W"), num("H")) {
+        // "v" is the bottom of the box, measured from the top of the page.
+        (Some(page), Some(x), Some(v), Some(w), Some(h)) => {
+            Ok(obj! { "page" => page as i64, "x" => x, "y" => v - h, "w" => w, "h" => h })
+        }
+        _ => Err("This line has no matching place in the PDF.".into()),
+    }
+}
+
+fn inverse(pdf: &str, page: i64, x: f64, y: f64) -> Res {
+    let pdf = fs::canonicalize(pdf).map_err(|e| format!("{pdf}: {e}"))?;
+    let out = synctex("edit", &[("-o", format!("{page}:{x:.2}:{y:.2}:{}", pdf.display()))], &pdf)?;
+    match (field(&out, "Input"), field(&out, "Line").and_then(|l| l.parse::<i64>().ok())) {
+        (Some(file), Some(line)) => {
+            let file = clean_path(&pdf.parent().unwrap_or(Path::new("/")).join(file));
+            Ok(obj! { "file" => text(&file), "line" => line.max(1) })
+        }
+        _ => Err("This place in the PDF has no matching source line.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dewim latex {name} {}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for (f, body) in files {
+            let p = dir.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn finds_the_main_document() {
+        let d = project("root", &[
+            ("main.tex", "\\documentclass{article}\n\\input{parts/one}\n% \\input{parts/two}"),
+            ("parts/one.tex", "\\input{parts/deep}"),
+            ("parts/deep.tex", "x"),
+            ("parts/two.tex", "y"),
+            ("parts/three.tex", "%!TeX root=../main\nz"),
+        ]);
+        for f in ["main.tex", "parts/one.tex", "parts/deep.tex", "parts/three.tex"] {
+            assert_eq!(find_root(&d.join(f)).unwrap(), d.join("main.tex"), "{f}");
+        }
+        assert!(find_root(&d.join("parts/two.tex")).unwrap_err().contains("No main document"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn builds_jumps_and_cleans() {
+        if Command::new("latexmk").arg("-v").output().is_err() {
+            return;
+        }
+        let d = project("build", &[
+            ("my paper.tex", "\\documentclass{article}\n\\begin{document}\nHello world.\n\nSee \\ref{nope}.\n\n\\input{parts/part one}\n\\end{document}\n"),
+            ("parts/part one.tex", "First line.\n\n\\noindent\\rule{900pt}{1pt}\n\nWarn \\cite{gone}.\n"),
+        ]);
+        let part = d.join("parts/part one.tex");
+        let r = build(&text(&part), "pdf").unwrap();
+        assert_eq!(r.get("ok"), &Json::Bool(true), "{r}");
+        let pdf = r.get("pdf").as_str().unwrap().to_string();
+        let find = |r: &Json, s: &str| {
+            let p = r.get("problems").as_arr().unwrap().iter().find(|p| p.get("message").as_str().unwrap().contains(s));
+            p.map(|p| (p.get("file").as_str().unwrap().to_string(), p.get("line").as_i64().unwrap()))
+        };
+        assert_eq!(find(&r, "`nope'"), Some((text(&d.join("my paper.tex")), 5)), "{r}");
+        assert_eq!(find(&r, "`gone'"), Some((text(&part), 5)), "{r}");
+        assert_eq!(find(&r, "Overfull"), Some((text(&part), 3)), "{r}");
+
+        let at = forward(&text(&part), 1, 1, &pdf).unwrap();
+        let n = |k| at.get(k).as_f64().unwrap();
+        let back = inverse(&pdf, at.get("page").as_i64().unwrap(), n("x") + 20.0, n("y") + n("h") / 2.0).unwrap();
+        assert_eq!((back.get("file").as_str().unwrap(), back.get("line").as_i64()), (text(&part).as_str(), Some(1)), "{at}");
+
+        fs::write(&part, "Fine.\n\n\\undefinedthing (\n").unwrap();
+        let r = build(&text(&part), "pdf").unwrap();
+        assert_eq!(r.get("ok"), &Json::Bool(false));
+        assert_eq!(find(&r, "Undefined control"), Some((text(&part), 3)), "{r}");
+
+        clean(&text(&part)).unwrap();
+        assert!(!d.join("my paper.aux").exists() && d.join("my paper.pdf").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stops_a_build_that_never_ends() {
+        if Command::new("latexmk").arg("-v").output().is_err() {
+            return;
+        }
+        let d = project("loop", &[("a.tex", "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}")]);
+        let path = text(&d.join("a.tex"));
+        let p = path.clone();
+        let t = thread::spawn(move || build(&p, "pdf"));
+        while !builds().contains_key(&d.join("a.tex")) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(500));
+        assert!(build(&path, "pdf").unwrap_err().contains("already"));
+        assert_eq!(cancel(Some(&path)).unwrap(), Json::Int(1));
+        assert_eq!(t.join().unwrap().unwrap_err(), "Build stopped.");
+        fs::remove_dir_all(d).unwrap();
+    }
+}
