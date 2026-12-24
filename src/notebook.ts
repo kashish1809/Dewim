@@ -449,7 +449,7 @@ class NotebookView implements View {
   }
 
   private async restart() {
-    if (this.kernel === null) return;
+    if (this.kernel === null || this.starting) return;
     this.halt();
     this.state.textContent = "Restarting Python…";
     try {
