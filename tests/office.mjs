@@ -244,9 +244,19 @@ async function editor() {
   const real = up && (await check("The editor opens the document", () => enter()));
   if (real) {
     await check("Typing and Ctrl+S change the file", async () => {
-      await page.keyboard.press("Control+Home");
-      await page.keyboard.type("Zanzibar ", { delay: 40 });
-      await until("the unsaved mark", 20, () => dirty("letter.docx"));
+      // The editor says it is ready a little before it takes keys, so try again until it does.
+      for (let i = 1; ; i++) {
+        await page.keyboard.press("Control+Home");
+        await page.keyboard.type("Zanzibar ", { delay: 40 });
+        try {
+          await until("the unsaved mark", 8, () => dirty("letter.docx"));
+          break;
+        } catch (err) {
+          if (i === 5) throw err;
+          const box = await inside.locator("#editor_sdk").boundingBox();
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
+        }
+      }
       await page.keyboard.press("Control+s");
       await saved("letter.docx", "Zanzibar");
       await clean("letter.docx");
