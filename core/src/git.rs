@@ -5,7 +5,7 @@ use crate::{Json, Res};
 use std::{
     fs,
     hash::{DefaultHasher, Hasher},
-    io::{ErrorKind, Read, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::{Component, Path},
     process::{Command, Stdio},
     thread,
@@ -34,6 +34,10 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "diff_texts" => diff_texts(top, a),
         "hunks" => file_diff(top, a).map(|d| d.json()),
         "apply_lines" => done(apply_lines(top, a)),
+        "conflict_line" => Ok(obj! { "line" => marker_line(top, file(a, "path")?)? }),
+        "conflict_use" => done(conflict_use(top, a)),
+        "conflict_resolve" => conflict_resolve(top, a),
+        "continue" | "abort" => done(carry_on(top, a, cmd)),
         "stage" => done(with_paths(top, &["add", "-A"], a)),
         "unstage" => done(with_paths(top, &["reset", "-q"], a)),
         "discard" => {
@@ -287,7 +291,7 @@ fn status(root: &str) -> Res {
         files.push(f);
     }
     Ok(obj! {
-        "repo" => true, "top" => top, "branch" => branch, "upstream" => upstream,
+        "repo" => true, "operation" => operation(&top)?, "top" => top, "branch" => branch, "upstream" => upstream,
         "ahead" => ahead, "behind" => behind, "files" => files,
     })
 }
@@ -763,6 +767,104 @@ fn refuse_rewrite(top: &str, path: &str) -> Result<(), String> {
             .into());
     }
     Ok(())
+}
+
+// ---------- Conflicts ----------
+
+/// What git is in the middle of; also the name of the command that continues it.
+fn operation(top: &str) -> Result<Option<&'static str>, String> {
+    let dir = text(&run(top, &["rev-parse", "--absolute-git-dir"], QUICK)?);
+    let dir = Path::new(dir.trim_end_matches('\n'));
+    // A rebase picks commits, so it comes first.
+    let marks = [
+        ("rebase-apply/applying", "am"), ("rebase-apply", "rebase"), ("rebase-merge", "rebase"),
+        ("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
+    ];
+    Ok(marks.iter().find(|(name, _)| dir.join(name).exists()).map(|(_, op)| *op))
+}
+
+/// Entries of files in conflict: mode, id and stage, then the name. Stage 2 is ours, 3 is theirs.
+fn unmerged(top: &str, paths: &[&str]) -> Result<Vec<String>, String> {
+    let args: Vec<&str> = ["ls-files", "-u", "-z", "--"].iter().chain(paths).copied().collect();
+    Ok(text(&run(top, &args, QUICK)?).split_terminator('\0').map(str::to_owned).collect())
+}
+
+fn conflict_of(top: &str, path: &str) -> Result<Vec<String>, String> {
+    let entries = unmerged(top, &[path])?;
+    if entries.is_empty() {
+        return Err("This file is not in conflict any more.".into());
+    }
+    if entries.iter().any(|e| e.starts_with("160000 ")) {
+        return Err("This is a submodule. Resolve it in a terminal.".into());
+    }
+    Ok(entries)
+}
+
+/// Take one side as a whole. If that side deleted the file, so do we.
+fn conflict_use(top: &str, a: &Json) -> Result<Vec<u8>, String> {
+    let path = file(a, "path")?;
+    let (stage, option) = match a.str_arg("side")? {
+        "ours" => (" 2\t", "--ours"),
+        "theirs" => (" 3\t", "--theirs"),
+        _ => return Err("Choose ours or theirs.".into()),
+    };
+    if !conflict_of(top, path)?.iter().any(|e| e.contains(stage)) {
+        return run(top, &["rm", "-q", "--", path], QUICK);
+    }
+    run(top, &["checkout", "-q", option, "--", path], QUICK)?;
+    run(top, &["add", "--", path], QUICK)
+}
+
+/// Accept the file as it is on disk. Without "force", first says what looks unfinished.
+fn conflict_resolve(top: &str, a: &Json) -> Res {
+    let path = file(a, "path")?;
+    conflict_of(top, path)?;
+    if !a.get("force").as_bool().unwrap_or(false) {
+        let line = marker_line(top, path)?;
+        let missing = fs::symlink_metadata(Path::new(top).join(path)).is_err();
+        if missing || line.is_some() {
+            return Ok(obj! { "resolved" => false, "line" => line, "missing" => missing });
+        }
+    }
+    run(top, &["add", "-A", "--", path], QUICK)?;
+    Ok(obj! { "resolved" => true })
+}
+
+/// The first line with a conflict marker. "=======" alone is common in ordinary text.
+fn marker_line(top: &str, path: &str) -> Result<Option<usize>, String> {
+    let full = Path::new(top).join(path);
+    if !fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let size = attribute(top, "conflict-marker-size", path)?.and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(7usize);
+    let marks = [vec![b'<'; size], vec![b'>'; size]];
+    let is_marker = |l: &[u8]| marks.iter().any(|m| l.strip_prefix(&m[..]).is_some_and(|r| matches!(r.first(), None | Some(b' ' | b'\r'))));
+    let reader = BufReader::new(fs::File::open(&full).map_err(|e| e.to_string())?);
+    for (i, line) in reader.split(b'\n').enumerate() {
+        if is_marker(&line.map_err(|e| e.to_string())?) {
+            return Ok(Some(i + 1));
+        }
+    }
+    Ok(None)
+}
+
+/// Continue or abort what git is in the middle of.
+fn carry_on(top: &str, a: &Json, how: &str) -> Result<Vec<u8>, String> {
+    let op = operation(top)?.filter(|op| a.get("operation").as_str() == Some(op));
+    let op = op.ok_or("That is not in progress any more.")?;
+    if how == "abort" {
+        return run(top, &[op, "--abort"], SLOW);
+    }
+    if !unmerged(top, &[])?.is_empty() {
+        return Err("Some files are still in conflict. Resolve them first.".into());
+    }
+    // These two refuse to go on when nothing of the commit is left; rebase does it by itself.
+    let nothing_left = || run(top, &["diff", "--cached", "--quiet", "--no-ext-diff"], QUICK).is_ok();
+    let how = if matches!(op, "cherry-pick" | "revert") && nothing_left() { "--skip" } else { "--continue" };
+    run(top, &[op, how], SLOW).map_err(|e| match unmerged(top, &[]) {
+        Ok(files) if !files.is_empty() => "The next commit has conflicts too. Resolve them, then continue.".into(),
+        _ => e,
+    })
 }
 
 #[cfg(test)]
@@ -1400,6 +1502,126 @@ mod tests {
         fs::write(dir.join("new"), "1\r\n2\r\n").unwrap();
         pick(root, "new", "stage", &["+1"]).unwrap();
         assert_eq!(index(root, "new").as_deref(), Some("1\n"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- Conflicts ----------
+
+    /// Two branches that disagree about f (both changed), del (main deletes) and gone (side deletes).
+    fn two_sides(root: &str, dir: &Path) {
+        let put = |n: &str, t: &str| fs::write(dir.join(n), t).unwrap();
+        for n in ["f", "del", "gone"] {
+            put(n, "1\n2\n3\n");
+        }
+        commit_all(root);
+        run(root, &["switch", "-q", "-c", "side"], QUICK).unwrap();
+        put("f", "1\nside\n3\n");
+        put("del", "1\nside\n3\n");
+        fs::remove_file(dir.join("gone")).unwrap();
+        commit_all(root);
+        run(root, &["switch", "-q", "main"], QUICK).unwrap();
+        put("f", "1\nmain\n3\n");
+        put("gone", "1\nmain\n3\n");
+        fs::remove_file(dir.join("del")).unwrap();
+        commit_all(root);
+    }
+
+    #[test]
+    fn merge_conflicts() {
+        let (dir, root) = repo("merge");
+        let root = &root[..];
+        two_sides(root, &dir);
+        let get = |n: &str| fs::read_to_string(dir.join(n)).ok();
+        let go = |cmd: &str, path: &str, more: Json| {
+            let mut a = obj! { "root" => root, "path" => path, "operation" => "merge", "side" => "ours" };
+            if let (Json::Obj(a), Json::Obj(more)) = (&mut a, more) { a.extend(more) }
+            handle(cmd, &a)
+        };
+        let doing = || handle("status", &obj! { "root" => root }).unwrap().get("operation").clone();
+        assert_eq!(doing(), Json::Null);
+        assert!(go("abort", "", obj! {}).is_err());
+        let before = run(root, &["rev-parse", "HEAD"], QUICK).unwrap();
+        run(root, &["merge", "side"], QUICK).unwrap_err();
+        assert_eq!((doing(), files(root)), ("merge".into(), vec!["DU del".to_owned(), "UU f".into(), "UD gone".into()]));
+
+        assert!(go("hunks", "f", obj! {}).unwrap_err().contains("in conflict"));
+        assert!(go("hunks", "del", obj! {}).unwrap_err().contains("in conflict"));
+        assert!(go("continue", "", obj! {}).unwrap_err().contains("still in conflict"));
+        assert!(go("continue", "", obj! { "operation" => "rebase" }).unwrap_err().contains("not in progress"));
+        assert_eq!(go("conflict_line", "f", obj! {}).unwrap(), obj! { "line" => 2 });
+        assert!(go("conflict_use", "f", obj! { "side" => "both" }).is_err());
+
+        // Markers left: nothing happens until told to.
+        assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap(), obj! { "resolved" => false, "line" => 2, "missing" => false });
+        assert_eq!(files(root).len(), 3);
+        fs::write(dir.join("f"), "1\nboth\n=======\n3\n").unwrap();
+        assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap().get("resolved"), &Json::Bool(true));
+        assert!(go("conflict_resolve", "f", obj! {}).unwrap_err().contains("not in conflict"));
+        assert!(go("conflict_use", "f", obj! {}).is_err());
+
+        // Ours deleted del; theirs deleted gone.
+        go("conflict_use", "del", obj! {}).unwrap();
+        assert_eq!((get("del"), index(root, "del")), (None, None));
+        go("conflict_use", "gone", obj! { "side" => "theirs" }).unwrap();
+        assert_eq!((get("gone"), index(root, "gone")), (None, None));
+        go("continue", "", obj! {}).unwrap();
+        assert_eq!((doing(), files(root)), (Json::Null, vec![]));
+        assert!(run(root, &["rev-parse", "--verify", "HEAD^2"], QUICK).is_ok(), "a merge commit");
+        assert_eq!(get("f").as_deref(), Some("1\nboth\n=======\n3\n"));
+
+        // Again, the other way round
+        run(root, &["reset", "-q", "--hard", text(&before).trim()], QUICK).unwrap();
+        run(root, &["merge", "side"], QUICK).unwrap_err();
+        go("conflict_use", "f", obj! { "side" => "theirs" }).unwrap();
+        go("conflict_use", "del", obj! { "side" => "theirs" }).unwrap();
+        go("conflict_use", "gone", obj! {}).unwrap();
+        assert_eq!(get("f").as_deref(), Some("1\nside\n3\n"));
+        assert_eq!(index(root, "del").as_deref(), Some("1\nside\n3\n"));
+        assert_eq!(index(root, "gone").as_deref(), Some("1\nmain\n3\n"));
+        go("abort", "", obj! {}).unwrap();
+        assert_eq!((doing(), files(root)), (Json::Null, vec![]));
+        assert_eq!(run(root, &["rev-parse", "HEAD"], QUICK).unwrap(), before);
+
+        // A file missing from disk is only recorded as deleted when that is what's wanted.
+        run(root, &["merge", "side"], QUICK).unwrap_err();
+        fs::remove_file(dir.join("f")).unwrap();
+        assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap().get("missing"), &Json::Bool(true));
+        go("conflict_resolve", "f", obj! { "force" => true }).unwrap();
+        assert!(files(root).contains(&"D  f".to_owned()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rebase_and_cherry_pick_conflicts() {
+        let (dir, root) = repo("rebase");
+        let root = &root[..];
+        two_sides(root, &dir);
+        let go = |cmd: &str, op: &str, path: &str| handle(cmd, &obj! { "root" => root, "path" => path, "operation" => op, "side" => "ours" });
+        let doing = || handle("status", &obj! { "root" => root }).unwrap().get("operation").clone();
+        run(root, &["switch", "-q", "side"], QUICK).unwrap();
+        fs::write(dir.join("f"), "1\nside two\n3\n").unwrap();
+        commit_all(root);
+        run(root, &["rebase", "main"], QUICK).unwrap_err();
+        assert_eq!(doing(), "rebase".into());
+        // In a rebase, "ours" is the branch being rebased onto, and nothing of the first commit is left.
+        for f in ["f", "del", "gone"] {
+            go("conflict_use", "rebase", f).unwrap();
+        }
+        assert!(go("continue", "rebase", "").unwrap_err().contains("next commit"));
+        assert_eq!(files(root), ["UU f"]);
+        handle("conflict_use", &obj! { "root" => root, "path" => "f", "side" => "theirs" }).unwrap();
+        go("continue", "rebase", "").unwrap();
+        assert_eq!((doing(), fs::read_to_string(dir.join("f")).unwrap().as_str()), (Json::Null, "1\nside two\n3\n"));
+
+        run(root, &["switch", "-q", "main"], QUICK).unwrap();
+        run(root, &["switch", "-q", "-c", "pick"], QUICK).unwrap();
+        fs::write(dir.join("f"), "other\n").unwrap();
+        commit_all(root);
+        run(root, &["cherry-pick", "side"], QUICK).unwrap_err();
+        assert_eq!(doing(), "cherry-pick".into());
+        go("conflict_use", "cherry-pick", "f").unwrap();
+        go("continue", "cherry-pick", "").unwrap();
+        assert_eq!((doing(), files(root)), (Json::Null, vec![]));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
