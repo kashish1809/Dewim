@@ -54,3 +54,4 @@ label.git-line:hover, .git-line:focus-within { box-shadow: inset 2px 0 var(--acc
 .git-number { color: var(--muted); text-align: right; user-select: none; }
 .git-mark { color: var(--muted); user-select: none; }
 .git :focus-visible, .git-view :focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+#status .git-blame { flex: 0 1 auto; max-width: 45%; }

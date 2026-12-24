@@ -24,6 +24,7 @@ interface Commit { hash: string; short: string; author: string; time: number; su
 interface Stash { hash: string; time: number; subject: string }
 interface CommitInfo { message: string; files: { status: string; path: string; from?: string }[] }
 interface Branch { name: string; current: boolean }
+interface Blame { hash: string; committed: boolean; author: string; time: number; summary: string }
 interface Line { kind: " " | "-" | "+"; text: string; no_newline: boolean }
 interface Hunk { old_start: number; old_count: number; new_start: number; new_count: number; section: string; lines: Line[] }
 interface Hunks { hash: string; created: boolean; hunks: Hunk[] }
@@ -557,5 +558,84 @@ export function init(app: App): void {
   app.addCommand({ id: "git.show", title: "Show Git", keys: "Ctrl+Shift+G", run: () => app.showPanel("git") });
   app.addCommand({ id: "git.pull", title: "Git: pull", run: pull });
   app.addCommand({ id: "git.push", title: "Git: push", run: push });
+  initBlame(app);
   refresh();
+}
+
+function ago(time: number): string {
+  const seconds = Math.max(0, Date.now() / 1000 - time);
+  const units: [string, number][] = [["year", 31557600], ["month", 2629800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+  const unit = units.find(([, size]) => seconds >= size);
+  return unit ? `${count(Math.floor(seconds / unit[1]), unit[0])} ago` : "just now";
+}
+
+/** Who last changed the line with the cursor, in the status bar. Off until asked for. */
+function initBlame(app: App) {
+  const KEY = "gitBlame";
+  const out = h("span", { class: "git-blame" });
+  document.getElementById("status")?.insertBefore(out, document.getElementById("status-lang"));
+  let on = false;
+  try { on = localStorage.getItem(KEY) === "on"; } catch { /* storage is only a convenience */ }
+  let timer = 0;
+  let running = false;
+  // The file whose text was found to be the same as on disk.
+  let saved: string | null = null;
+
+  const clear = () => {
+    out.textContent = out.title = "";
+  };
+  const later = () => {
+    clearTimeout(timer);
+    clear();
+    if (on) timer = window.setTimeout(show, 300);
+  };
+  const reset = () => {
+    saved = null;
+    later();
+  };
+
+  async function show() {
+    // One at a time: a long history can take a while.
+    if (running) return void (timer = window.setTimeout(show, 300));
+    const [path, at] = [app.activePath(), app.cursor()];
+    if (!path || !at) return;
+    const stale = () => !on || app.activePath() !== path || app.cursor()?.line !== at.line;
+    running = true;
+    try {
+      // Unsaved edits move lines, so git's answer would be about another one.
+      if (saved !== path) {
+        const disk = await call<string>("files.read", { path });
+        const same = (text: string | null) => text?.replace(/\r\n?/g, "\n");
+        if (stale() || same(disk) !== same(app.activeText())) return;
+        saved = path;
+      }
+      const b = await call<Blame>("git.blame", { root: path.slice(0, path.lastIndexOf("/")) || "/", path, line: at.line });
+      if (stale() || saved !== path) return;
+      out.textContent = b.committed ? `${b.author}, ${ago(b.time)}: ${b.summary}` : "Not committed yet";
+      out.title = b.committed ? `${b.hash.slice(0, 8)} · ${b.author} · ${new Date(b.time * 1000).toLocaleString()}\n${b.summary}` : "";
+    } catch {
+      // Not a file git knows, or an empty last line: nothing to show.
+    } finally {
+      running = false;
+    }
+  }
+
+  const watch = (e: monaco.editor.ICodeEditor) => void e.onDidChangeCursorPosition(later);
+  monaco.editor.getEditors().forEach(watch);
+  monaco.editor.onDidCreateEditor(watch);
+  app.on("active", later);
+  app.on("change", reset);
+  app.on("save", reset);
+  window.addEventListener("focus", reset);
+  window.addEventListener("files-changed", reset);
+  app.addCommand({
+    id: "git.toggle_blame",
+    title: "Git: show or hide who last changed the current line",
+    run() {
+      on = !on;
+      try { localStorage.setItem(KEY, on ? "on" : "off"); } catch { /* not remembered */ }
+      app.toast(on ? "The status bar now shows who last changed the current line." : "Line history is off.");
+      later();
+    },
+  });
 }

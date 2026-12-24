@@ -38,6 +38,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "conflict_use" => done(conflict_use(top, a)),
         "conflict_resolve" => conflict_resolve(top, a),
         "continue" | "abort" => done(carry_on(top, a, cmd)),
+        "blame" => blame(top, a),
         "stage" => done(with_paths(top, &["add", "-A"], a)),
         "unstage" => done(with_paths(top, &["reset", "-q"], a)),
         "discard" => {
@@ -867,6 +868,22 @@ fn carry_on(top: &str, a: &Json, how: &str) -> Result<Vec<u8>, String> {
     })
 }
 
+// ---------- Blame ----------
+
+/// Who last changed a line of the saved file. The path may be absolute here.
+fn blame(top: &str, a: &Json) -> Res {
+    let path = a.str_arg("path")?;
+    let line = a.int_arg("line")?.max(1);
+    refuse_filter(top, path)?;
+    let out = text(&run(top, &["blame", "--porcelain", "--no-textconv", "-L", &format!("{line},{line}"), "--", path], QUICK)?);
+    let get = |key: &str| out.lines().take_while(|l| !l.starts_with('\t')).find_map(|l| l.strip_prefix(key)).unwrap_or("");
+    let hash = out.split(' ').next().unwrap_or("");
+    Ok(obj! {
+        "hash" => hash, "committed" => hash.bytes().any(|b| b != b'0'),
+        "author" => get("author "), "time" => get("author-time ").parse::<i64>().unwrap_or(0), "summary" => get("summary "),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,15 +1171,17 @@ mod tests {
         }
         run(root, &["config", "log.showSignature", "true"], QUICK).unwrap();
         let head = text(&run(root, &["rev-parse", "HEAD"], QUICK).unwrap());
-        let args = obj! { "root" => root, "path" => "f", "hash" => head.trim() };
-        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes", "remotes", "hunks"] {
+        let args = obj! { "root" => root, "path" => "f", "hash" => head.trim(), "line" => 1 };
+        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes", "remotes", "hunks", "blame"] {
             handle(cmd, &args).unwrap();
             assert!(!mark.exists(), "{cmd} ran a program");
         }
         fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
         run(root, &["config", "filter.x.clean", &touch], QUICK).unwrap();
-        assert!(handle("hunks", &args).unwrap_err().contains("filter \"x\""));
-        assert!(!mark.exists(), "ran a filter");
+        for cmd in ["hunks", "blame"] {
+            assert!(handle(cmd, &args).unwrap_err().contains("filter \"x\""));
+            assert!(!mark.exists(), "{cmd} ran a filter");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1622,6 +1641,27 @@ mod tests {
         go("conflict_use", "cherry-pick", "f").unwrap();
         go("continue", "cherry-pick", "").unwrap();
         assert_eq!((doing(), files(root)), (Json::Null, vec![]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blame_of_one_line() {
+        let (dir, root) = repo("blame");
+        let root = &root[..];
+        fs::write(dir.join("a b"), "1\n2\n").unwrap();
+        run(root, &["add", "-A"], QUICK).unwrap();
+        run(root, &["commit", "-q", "-m", "author fake"], QUICK).unwrap();
+        fs::write(dir.join("a b"), "1\nauthor x\n").unwrap();
+        // An absolute path works too, since the editor knows files by those.
+        let full = dir.join("a b");
+        let at = |path: &str, line: i32| handle("blame", &obj! { "root" => root, "path" => path, "line" => line });
+        let b = at(full.to_str().unwrap(), 1).unwrap();
+        assert_eq!((b.get("author").as_str(), b.get("summary").as_str()), (Some("Test"), Some("author fake")));
+        assert!(b.get("committed").as_bool().unwrap() && b.get("time").as_i64().unwrap() > 1_000_000_000);
+        assert_eq!(at("a b", 2).unwrap().get("committed"), &Json::Bool(false));
+        assert!(at("a b", 3).is_err());
+        fs::write(dir.join("new"), "1\n").unwrap();
+        assert!(at("new", 1).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
