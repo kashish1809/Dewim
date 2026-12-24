@@ -87,7 +87,7 @@ if (id) {
   });
   await check("The PDF viewer draws a page", async () => {
     await open("p.pdf");
-    await until("a drawn page", `const c = document.querySelector('#content canvas');
+    await until("a drawn page", `const c = document.querySelector('#content > :not(#editor) canvas');
       if (!c || !c.width) return false;
       return c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 0 && v < 100);`);
   });
