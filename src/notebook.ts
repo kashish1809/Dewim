@@ -7,6 +7,8 @@ import { call, on } from "./api";
 import { renderMarkdown, safeHtml } from "./markdown";
 import { h, type App, type View } from "./types";
 import { ask } from "./dialog";
+import { arrange } from "./files";
+import { whenChanged } from "./watch";
 
 type Text = string | string[];
 interface Output {
@@ -272,6 +274,7 @@ class NotebookView implements View {
         this.state.textContent = "Python stopped";
         app.toast("Python stopped. Run a cell to start it again.", "error");
       }),
+      whenChanged(path, () => this.reload()),
     ];
   }
 
@@ -486,6 +489,42 @@ class NotebookView implements View {
     this.mtime = await call<number>("files.write", { path: this.path, text: JSON.stringify({ ...this.nb, cells }, null, 1) + "\n" });
     this.savedVersion = version;
     this.onChange?.();
+  }
+
+  /** Show what another program wrote, unless there are edits here or cells to run. */
+  private async reload() {
+    const { mtime: before } = this;
+    const free = () => !this.closed && !this.isDirty() && !this.running && !this.starting && !this.queue.length && this.mtime === before;
+    if (!free()) return;
+    try {
+      const mtime = await call<number | null>("files.mtime", { path: this.path });
+      if (mtime === null || mtime === before) return;
+      const nb = parse(await call<string>("files.read", { path: this.path }));
+      if (free()) this.replace(nb, mtime);
+    } catch {} // unreadable just now: keep what is shown
+  }
+
+  private replace(nb: Notebook, mtime: number) {
+    this.nb = nb;
+    this.mtime = mtime;
+    const old = this.cells;
+    const scroll = this.list.scrollTop;
+    const focused = this.list.contains(document.activeElement);
+    const at = this.active ? old.indexOf(this.active) : 0;
+    // Cells that didn't change keep their element, so only the others are drawn again.
+    const same = new Map<string, Cell[]>();
+    for (const c of old) {
+      const key = JSON.stringify(c.data);
+      same.set(key, [...(same.get(key) ?? []), c]);
+    }
+    this.cells = nb.cells.map((c) => same.get(JSON.stringify(c))?.shift() ?? this.makeCell(c));
+    arrange(this.list, this.cells.map((c) => c.el));
+    for (const c of old) if (!this.cells.includes(c)) c.closeEditor();
+    this.list.scrollTop = scroll;
+    const active = this.active && this.cells.includes(this.active) ? this.active : this.cells[Math.min(at, this.cells.length - 1)];
+    if (active) this.select(active);
+    else this.active = null;
+    if (focused && !this.list.contains(document.activeElement)) active?.focus();
   }
 
   focus() { this.active?.focus(); }
