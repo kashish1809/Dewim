@@ -110,9 +110,10 @@ await check("Folder trust is remembered", async () => {
 
 await check("Code has colours, which can be turned off", async () => {
   const BLUE = "rgb(108, 182, 255)"; // "function" in src/theme.ts
+  const YELLOW = "rgb(242, 204, 107)"; // "type"
   const samples = {
     "colour.c": '#include <stdio.h>\n#define LIMIT 10\n// note\nint main(void) {\n  for (int i = 0; i < LIMIT; i++) printf("hi", i);\n  return 0;\n}\n',
-    "colour.py": "import math\n# note\ndef area(r):\n    if (r > 1): return math.pow(r, 2)\n    return 'none'\n",
+    "colour.py": "import math\n# note\ndef area(r: int):\n    if (r > 1): return pow(r, 2)\n    return 'none'\n",
     "colour.js": "// note\nfunction area(r) { return Math.pow(r, 2) + 'x'; }\n",
     "colour.ts": "const area = (r: number): number => Math.pow(r, 2); // note\n",
     "colour.rs": 'fn area(r: f64) -> f64 { if (r > 1.0) { return pow(r, 2); } r } // note\nconst S: &str = "x";\n',
@@ -125,6 +126,7 @@ await check("Code has colours, which can be turned off", async () => {
   const words = () => page.evaluate(() => Object.fromEntries(
     [...document.querySelectorAll("#editor .view-line span")].filter((s) => !s.children.length && s.textContent.trim())
       .map((s) => [s.textContent.replace(/\u00a0/g, " ").trim(), getComputedStyle(s).color])));
+  const wrong = [];
   const count = async () => new Set(Object.values(await words())).size;
   for (const name of Object.keys(samples)) {
     await node(name).click();
@@ -135,10 +137,12 @@ await check("Code has colours, which can be turned off", async () => {
     const seen = await words();
     console.log(`      ${name}: ${await count()} colours`);
     for (const f of ["main", "area", "pow", "printf"]) {
-      if (new RegExp(`\\b${f}\\(`).test(samples[name]) && seen[f] !== BLUE) throw new Error(`${f} in ${name} isn't blue: ${JSON.stringify(seen)}`);
+      if (new RegExp(`\\b${f}\\(`).test(samples[name]) && seen[f] !== BLUE) wrong.push(`${f} in ${name} isn't blue: ${JSON.stringify(seen)}`);
     }
-    if (seen.if === BLUE || seen.for === BLUE) throw new Error(`a keyword in ${name} looks like a function`);
+    if (seen.if === BLUE || seen.for === BLUE) wrong.push(`a keyword in ${name} looks like a function`);
+    if (/\bint\b/.test(samples[name]) && seen.int !== YELLOW) wrong.push(`int in ${name} isn't yellow: ${seen.int}`);
   }
+  if (wrong.length) throw new Error(wrong.join("; "));
   await page.locator(".tab-tools button[title='Turn code colours off']").click();
   await until("plain code", async () => (await count()) <= 2); // the text, and grey comments
   await page.locator(".tab-tools button[title='Turn code colours on']").click();

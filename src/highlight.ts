@@ -6,6 +6,7 @@ import * as monaco from "monaco-editor";
 
 interface Grammar {
   ignoreCase?: boolean;
+  keywords?: string[];
   tokenizer: Record<string, unknown[]>;
 }
 
@@ -36,13 +37,24 @@ export function sharpen<G extends Grammar>(grammar: G): G {
   return { ...grammar, tokenizer };
 }
 
+/** Monaco counts all of Python's built-in functions and types as keywords. */
+function python(grammar: Grammar): Grammar {
+  const keywords = ("False None True and as assert async await break class continue def del elif else except finally for from global " +
+    "if import in is lambda nonlocal not or pass raise return try while with yield").split(" ");
+  const types = /(?:int|float|complex|str|bytes|bytearray|bool|list|tuple|dict|set|frozenset|object)\b/;
+  return { ...grammar, keywords, tokenizer: { ...grammar.tokenizer, root: [[types, "type"], ...grammar.tokenizer.root] } };
+}
+
 /** Has to run before the first file opens. */
 export function sharpenHighlighters() {
   type Language = monaco.languages.ILanguageExtensionPoint & { loader?: () => Promise<{ language: Grammar }> };
   for (const { id, loader } of monaco.languages.getLanguages() as Language[]) {
     if (!loader) continue;
     monaco.languages.registerTokensProviderFactory(id, {
-      create: async () => sharpen((await loader()).language) as unknown as monaco.languages.IMonarchLanguage,
+      create: async () => {
+        const { language } = await loader();
+        return sharpen(id === "python" ? python(language) : language) as unknown as monaco.languages.IMonarchLanguage;
+      },
     });
   }
 }
