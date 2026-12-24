@@ -100,7 +100,7 @@ export function registerLatex(): void {
         [new RegExp(`(\\\\begin)(\\{)((?:${MATH_ENVS})\\*?)(\\})`),
           ["keyword", "delimiter.curly", { token: "type", next: "@mathEnv.$3" }, "delimiter.curly"]],
         [/(\\(?:begin|end))(\s*\{)([^}]*)(\})/, ["keyword", "delimiter.curly", "type", "delimiter.curly"]],
-        [/(\\verb\*?)([^A-Za-z\s*])/, ["keyword", { token: "string", next: "@verb.$2" }]],
+        [/(\\verb\*?)([^A-Za-z\s*])(.*?)(\2)/, ["keyword", "string", "string", "string"]],
         [/(\\(?:label|[a-zA-Z]*ref|[a-zA-Z]*cite[a-zA-Z]*|input|include|includegraphics|usepackage|documentclass|bibliography)\*?)(\s*(?:\[[^\]]*\])?\s*)(\{)([^}%]*)(\})/,
           ["keyword", "", "delimiter.curly", "string", "delimiter.curly"]],
         [/\$\$/, { token: "string.math", next: "@mathDouble" }],
@@ -141,7 +141,6 @@ export function registerLatex(): void {
         [/[^\\]+/, "string"],
         [/./, "string"],
       ],
-      verb: [[/./, { cases: { "$0==$S2": { token: "string", next: "@pop" }, "@default": "string" } }], [/$/, "", "@pop"]],
     },
   });
   languages.setMonarchTokensProvider("bibtex", {

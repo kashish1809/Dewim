@@ -108,7 +108,8 @@ export function init(app: App): void {
   }
 
   async function showPdf(path: string) {
-    if (preview?.path === path) return preview.view.reload();
+    // Another preview may have taken its place; then show it again.
+    if (preview?.path === path && preview.view.el.isConnected) return preview.view.reload();
     const view = await createPdfView(path);
     view.onDoubleClick = async (page, x, y) => {
       try {
