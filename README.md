@@ -1,35 +1,46 @@
 # Dewim
 
-An open-source, all-in-one editor for code, LaTeX and documents, built with Tauri 2 + Rust.
+One open-source editor for code, LaTeX, notebooks and office documents. Built with Tauri 2 and Rust.
 
-**Status: milestones 1–2: the code editor, with two modes.**
+## What it does
 
-- **Monaco mode** (default): the editor inside VS Code. Tabs, syntax highlighting, save.
-- **Neovim mode** (Ctrl+Shift+N): real Neovim embedded in the window. It loads your own `~/.config/nvim`, so LazyVim, Telescope, LSP, Treesitter and every other plugin work as they do in the terminal. Clicking a file in the sidebar opens it in Neovim.
+| Area | Features |
+|------|----------|
+| Code | Monaco (the editor inside VS Code), tabs, language servers, diagnostics, rename, formatting |
+| Neovim | Real Neovim in a tab, with your own `~/.config/nvim` and plugins |
+| LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source |
+| Documents | `.docx`, `.xlsx`, `.pptx` and more: edit with ONLYOFFICE, or read-only through LibreOffice |
+| Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
+| Markdown | Live preview with tables, highlighted code and maths |
+| Tools | Terminal, Git panel, search in files, quick open, command palette, settings |
 
-## Setup on CachyOS / Arch
+## Install on CachyOS / Arch
 
 ```bash
-# System libraries Tauri needs
-sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl \
-  appmenu-gtk-module libappindicator-gtk3 librsvg xdotool
-
-# Rust and Node (skip what you already have)
-sudo pacman -S --needed rustup nodejs npm
+# To build Dewim
+sudo pacman -S --needed webkit2gtk-4.1 base-devel librsvg libappindicator-gtk3 rustup nodejs npm
 rustup default stable
 
-# For Neovim mode: Neovim itself, plus a Nerd Font for plugin icons
-sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd
-
-# Project
+git clone https://github.com/kashish1809/Dewim.git && cd Dewim
 npm install
-npm run tauri dev      # run in development (hot reload)
-npm run tauri build    # build a release .deb / .rpm / AppImage
+npm run tauri dev        # run it
+npm run tauri build      # build an installable app
 ```
 
-The first `tauri dev` compiles every Rust dependency, so it takes a few minutes. Later runs are fast.
+The first build compiles every Rust package, so it takes a few minutes.
 
-**Blank window on Wayland?** Some GPU drivers (often NVIDIA) don't work with WebKitGTK's renderer. Run:
+Install only what you need for the rest:
+
+```bash
+sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd       # Neovim, plugin icons
+sudo pacman -S --needed texlive-basic texlive-latexextra texlive-binextra texlive-fontsrecommended   # LaTeX
+sudo pacman -S --needed libreoffice-fresh                    # read-only office view
+sudo pacman -S --needed docker && sudo systemctl enable --now docker   # full office editing
+sudo pacman -S --needed ripgrep                              # faster search
+sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
+```
+
+**Blank window on Wayland?** Some graphics drivers (often NVIDIA) need this:
 
 ```bash
 WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
@@ -37,44 +48,47 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
 
 ## Shortcuts
 
-| Keys          | Action                              |
-|---------------|-------------------------------------|
-| Ctrl+Shift+N  | Switch between Monaco and Neovim    |
-| Ctrl+Shift+O  | Open folder (works in both modes)   |
-| Ctrl+O        | Open folder (Monaco mode)           |
-| Ctrl+S        | Save file (Monaco mode)             |
-| Ctrl+W        | Close tab (Monaco mode)             |
+| Keys | Action |
+|------|--------|
+| Ctrl+Shift+P | All commands |
+| Ctrl+P | Open a file by name |
+| Ctrl+O | Open folder |
+| Ctrl+S, Ctrl+Alt+S | Save, save all |
+| Ctrl+W | Close tab |
+| Ctrl+Shift+N | Switch between Monaco and Neovim |
+| Ctrl+Shift+F | Search in files |
+| Ctrl+` | Terminal |
+| Ctrl+Alt+B | Build LaTeX |
+| Ctrl+Alt+J | Show the cursor's place in the PDF |
+| Ctrl+Shift+V | Markdown preview |
+| Shift+Enter | Run notebook cell |
+| Ctrl+, | Settings |
 
-In Neovim mode every other key goes straight to Neovim, so Ctrl+O, Ctrl+W and the rest behave as in Vim. `:qa` quits Neovim and returns you to Monaco.
+In Neovim and the terminal, plain Ctrl keys go to them, so Ctrl+W and Ctrl+P work as usual there.
 
-## How Neovim mode works
-
-The Rust side starts `nvim --embed` and attaches to it as a UI (the same protocol Neovide uses). Neovim sends screen updates (`redraw` events); `src-tauri/src/nvim.rs` forwards them to the webview, and `src/nvim.ts` draws the grid on a canvas. Key presses are translated to Neovim notation (`<C-w>`, `<Esc>`…) and sent back with `nvim_input`.
-
-Not done yet: mouse clicks (the scroll wheel works), ligatures, and Neovim's own floating-window/cmdline drawing (they render inside the grid, which works fine).
-
-> **Note:** this scaffold was written without being compiled (the machine it was made on had no network to fetch crates). If `cargo` reports an error in `nvim.rs`, it's most likely a small API difference in the `nvim-rs` crate version; the fix is usually a one-line import or method name.
-
-## Project layout
+## How it's built
 
 ```
-dewim/
-├── index.html            app layout (sidebar, tabs, editor, status bar)
-├── src/
-│   ├── main.ts           frontend: Monaco, tabs, file tree, mode switch, shortcuts
-│   ├── nvim.ts           Neovim grid renderer + key translation
-│   └── styles.css        dark theme
-└── src-tauri/
-    ├── src/lib.rs        Rust backend: read_dir, read_file, write_file
-    ├── src/nvim.rs       embedded Neovim: start, input, resize, command
-    ├── tauri.conf.json   window and build settings
-    └── capabilities/     permissions the frontend is allowed to use
+core/         the backend: standard library only, no dependencies
+src-tauri/    the window: one command in, events out
+src/          the interface: TypeScript, one file per feature
 ```
 
-New backend features go in `src-tauri/src/lib.rs` as `#[tauri::command]` functions, called from the frontend with `invoke("name", { args })`.
+Every feature is a module in `core/src` (`handle("command", args)`) and a file in `src/` (`init(app)`). `src/types.ts` lists what a feature can use.
 
-See [ROADMAP.md](ROADMAP.md) for what's next.
+```bash
+cd core && cargo test                                       # backend tests
+cargo run --example devserver -- ../dist 1421               # after `npm run build`: Dewim in a browser
+```
+
+The dev server listens only on your own computer. It can run programs, so stop it when you're done.
+
+## Security
+
+- Opening a folder can start its language server, and some of those (rust-analyzer, for one) run build scripts from the project. Don't open folders you don't trust.
+- Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
+- ONLYOFFICE runs in its own frame and only on `127.0.0.1`.
 
 ## License
 
-AGPL-3.0-or-later. That keeps it compatible with embedding ONLYOFFICE (also AGPL) in milestone 4.
+AGPL-3.0-or-later, the same as ONLYOFFICE.
