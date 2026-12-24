@@ -21,7 +21,7 @@ const PROJECTS = {
     other: "src/shapes.rs",
     files: {
       "Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"\n',
-      "src/main.rs": 'mod shapes;\n\nfn main() {\n    let wrong: u32 = "text";\n    let  spaced=1;\n    println!("{} {} {}", wrong, spaced, shapes::square_area(4));\n    // here\n}\n',
+      "src/main.rs": 'mod shapes;\n\nfn main() {\n    let wrong: u32 = "text";\n    let  spaced=1;\n    let area = shapes::square_area(4);\n    println!("{} {} {}", wrong, spaced, area);\n    // here\n}\n',
       "src/shapes.rs": "pub fn square_area(side: u32) -> u32 {\n    side * side\n}\n",
     },
     error: /mismatched types|expected u32/,
@@ -29,6 +29,7 @@ const PROJECTS = {
     typed: "shapes::squ",
     rename: "area_of_square",
     formatted: "let spaced = 1;",
+    shown: /let spaced\s*(:\s*i32)?\s*= 1;/, // with the type hint inside the line
   },
   clangd: {
     name: "square_area",
@@ -251,7 +252,7 @@ async function testServer(server, p) {
     await step("formatting", async () => {
       await page.locator("#editor textarea").first().focus();
       await retry("the formatted text", () => page.keyboard.press("Shift+Alt+F"), async () =>
-        (await texts("#editor .view-lines")).includes(p.formatted));
+        p.shown ? p.shown.test(await texts("#editor .view-lines")) : (await texts("#editor .view-lines")).includes(p.formatted));
       await save();
       if (!onDisk(p.main).includes(p.formatted)) throw new Error(`${p.main} is now ${onDisk(p.main)}`);
     });
