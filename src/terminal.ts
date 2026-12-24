@@ -178,6 +178,13 @@ export function init(app: App) {
   }
   new ResizeObserver(refit).observe(body);
 
+  /** Show and focus the terminal, or hide the bottom area if it already has the focus. */
+  function toggle() {
+    const area = panel.closest<HTMLElement>("#bottom");
+    if (area && panel.contains(document.activeElement)) area.hidden = true;
+    else app.showPanel("terminal");
+  }
+
   app.addPanel("bottom", "terminal", "Terminal", panel, () => {
     // Wait until the panel has its size.
     requestAnimationFrame(() => {
@@ -185,7 +192,7 @@ export function init(app: App) {
       else show(active);
     });
   });
-  app.addCommand({ id: "terminal.toggle", title: "Toggle terminal", keys: "Ctrl+`", run: () => app.showPanel("terminal") });
+  app.addCommand({ id: "terminal.toggle", title: "Toggle terminal", keys: "Ctrl+`", run: toggle });
   app.addCommand({
     id: "terminal.new",
     title: "New terminal",
