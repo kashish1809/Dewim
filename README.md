@@ -13,6 +13,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
 | Markdown | Live preview with tables, highlighted code and maths |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
+| Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
 | Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings, live CPU and memory use in the status bar |
