@@ -3,6 +3,7 @@
 import { call } from "./api";
 import { ask, askText } from "./dialog";
 import { h, type App } from "./types";
+import type { Changes } from "./watch";
 import "./files.css";
 
 interface Entry {
@@ -13,6 +14,17 @@ interface Entry {
 
 export const basename = (p: string) => p.split(/[\\/]/).pop() || p;
 export const dirname = (p: string) => p.replace(/[\\/][^\\/]*$/, "") || "/";
+
+/** Make `nodes` the content of `parent`, without touching those that are in place already. */
+export function arrange(parent: HTMLElement, nodes: HTMLElement[]) {
+  const keep = new Set<Node>(nodes);
+  for (const n of [...parent.childNodes]) if (!keep.has(n)) n.remove();
+  let next = parent.firstChild;
+  for (const n of nodes) {
+    if (n === next) next = next.nextSibling;
+    else parent.insertBefore(n, next);
+  }
+}
 
 /** Tell open tabs that a file or folder has a new path, or none. */
 const moved = (from: string, to: string | null) =>
@@ -101,7 +113,8 @@ export function init(app: App) {
 
   function toggle(entry: Entry) {
     if (!open.delete(entry.path)) open.add(entry.path);
-    return refresh();
+    forget(entry.path);
+    return update();
   }
 
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => app.toast("Copied."), fail);
@@ -162,74 +175,126 @@ export function init(app: App) {
     menu(null, e.clientX, e.clientY);
   };
 
-  async function build(path: string, depth: number): Promise<HTMLElement[]> {
-    const out: HTMLElement[] = [];
-    for (const entry of await call<Entry[]>("files.list", { path })) {
+  /** What the shown folders hold, as last read, and the element of each item. */
+  const lists = new Map<string, Promise<Entry[]>>();
+  let shown = new Map<string, HTMLElement>();
+
+  function list(path: string): Promise<Entry[]> {
+    let l = lists.get(path);
+    if (!l) lists.set(path, (l = call<Entry[]>("files.list", { path })));
+    return l;
+  }
+
+  /** Read an item's folder again, and the item itself if it's a folder. False when neither is shown. */
+  function forget(path: string): boolean {
+    let any = lists.delete(dirname(path));
+    for (const dir of lists.keys()) if (dir.startsWith(path)) any = lists.delete(dir);
+    return any;
+  }
+
+  async function build(path: string, depth: number, made: typeof shown) {
+    for (const entry of await list(path)) {
       const expanded = entry.is_dir && open.has(entry.path);
-      const node = h(
-        "button",
-        { class: "node", title: entry.path },
-        h("span", { class: "arrow" }, entry.is_dir ? (expanded ? "▾" : "▸") : ""),
-        entry.name,
-      );
-      node.dataset.path = entry.path;
-      node.style.paddingLeft = `${8 + depth * 12}px`;
-      if (entry.is_dir) node.setAttribute("aria-expanded", String(expanded));
-      node.onfocus = () => (target = entry.is_dir ? entry.path : dirname(entry.path));
-      node.onclick = () => {
-        if (!entry.is_dir) return void app.openFile(entry.path);
-        toggle(entry);
-      };
-      node.oncontextmenu = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        menu(entry, e.clientX, e.clientY);
-      };
-      node.onkeydown = (e) => {
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-        const expanded = open.has(entry.path);
-        if (e.key === "F2") rename(entry);
-        else if (e.key === "Delete") trash(entry);
-        else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
-          const r = node.getBoundingClientRect();
-          menu(entry, r.left + 24, r.bottom);
-        }
-        // Left closes a folder or goes to its parent; Right opens it or goes to its first item.
-        else if (e.key === "ArrowLeft") expanded ? toggle(entry) : nodeOf(dirname(entry.path))?.focus();
-        else if (e.key === "ArrowRight") {
-          const next = node.nextElementSibling as HTMLElement | null;
-          if (entry.is_dir && !expanded) toggle(entry);
-          else if (next && dirname(next.dataset.path!) === entry.path) next.focus();
-        }
-        else if (e.key === "ArrowDown") (node.nextElementSibling as HTMLElement | null)?.focus();
-        else if (e.key === "ArrowUp") (node.previousElementSibling as HTMLElement | null)?.focus();
-        else return;
-        e.preventDefault();
-      };
-      out.push(node);
+      // Elements are kept, so focus and scroll position stay as they are.
+      const old = shown.get(entry.path);
+      const node = old && old.hasAttribute("aria-expanded") === entry.is_dir ? old : makeNode(entry, depth);
+      if (entry.is_dir && node.getAttribute("aria-expanded") !== String(expanded)) {
+        node.setAttribute("aria-expanded", String(expanded));
+        node.firstChild!.textContent = expanded ? "▾" : "▸";
+      }
+      made.set(entry.path, node);
       // A folder that vanished or can't be read just shows as empty.
-      if (expanded) out.push(...(await build(entry.path, depth + 1).catch(() => [])));
+      if (expanded) await build(entry.path, depth + 1, made).catch(() => {});
     }
-    return out;
+  }
+
+  function makeNode(entry: Entry, depth: number): HTMLElement {
+    const node = h("button", { class: "node", title: entry.path }, h("span", { class: "arrow" }), entry.name);
+    node.dataset.path = entry.path;
+    node.style.paddingLeft = `${8 + depth * 12}px`;
+    node.onfocus = () => (target = entry.is_dir ? entry.path : dirname(entry.path));
+    node.onclick = () => {
+      if (!entry.is_dir) return void app.openFile(entry.path);
+      toggle(entry);
+    };
+    node.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      menu(entry, e.clientX, e.clientY);
+    };
+    node.onkeydown = (e) => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const expanded = open.has(entry.path);
+      if (e.key === "F2") rename(entry);
+      else if (e.key === "Delete") trash(entry);
+      else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+        const r = node.getBoundingClientRect();
+        menu(entry, r.left + 24, r.bottom);
+      }
+      // Left closes a folder or goes to its parent; Right opens it or goes to its first item.
+      else if (e.key === "ArrowLeft") expanded ? toggle(entry) : nodeOf(dirname(entry.path))?.focus();
+      else if (e.key === "ArrowRight") {
+        const next = node.nextElementSibling as HTMLElement | null;
+        if (entry.is_dir && !expanded) toggle(entry);
+        else if (next && dirname(next.dataset.path!) === entry.path) next.focus();
+      }
+      else if (e.key === "ArrowDown") (node.nextElementSibling as HTMLElement | null)?.focus();
+      else if (e.key === "ArrowUp") (node.previousElementSibling as HTMLElement | null)?.focus();
+      else return;
+      e.preventDefault();
+    };
+    return node;
+  }
+
+  /** Read everything again. */
+  function refresh() {
+    lists.clear();
+    return update();
   }
 
   let run = 0;
-  async function refresh() {
-    const root = app.root();
+  let latest = Promise.resolve();
+  const update = () => (latest = show());
+
+  /** Bring the tree up to date, reading only folders that were forgotten. */
+  async function show(): Promise<void> {
+    const root = app.root()?.replace(/(.)\/+$/, "$1");
     if (!root) return;
     const mine = ++run;
-    try {
-      const nodes = await build(root, 0);
-      if (mine !== run) return; // a newer refresh has started
-      const focused = (document.activeElement as HTMLElement | null)?.dataset?.path;
-      const top = tree.scrollTop;
-      tree.replaceChildren(...nodes);
-      tree.scrollTop = top;
-      mark();
-      if (focused) nodes.find((n) => n.dataset.path === focused)?.focus();
-    } catch (err) {
-      tree.textContent = String((err as Error).message);
+    const made: typeof shown = new Map();
+    let error = "";
+    await build(root, 0, made).catch((err) => (error = String((err as Error).message)));
+    if (mine !== run) return latest; // a newer update has started
+    const nodes = [...made.values()];
+    const old = [...shown.values()];
+    const focus = old.indexOf(document.activeElement as HTMLElement);
+    // Keep the first visible item where it is, also when items above it come or go.
+    const y = (el: HTMLElement) => el.getBoundingClientRect().top;
+    const first = tree.scrollTop ? old.find((n) => y(n) >= y(tree) && made.get(n.dataset.path!) === n) : undefined;
+    const before = first ? y(first) : 0;
+    arrange(tree, nodes);
+    shown = made;
+    if (error) tree.textContent = error;
+    if (first) tree.scrollTop += y(first) - before;
+    mark();
+    // If the focused item is gone, go to the one that took its place.
+    if (focus >= 0 && document.activeElement !== old[focus]) {
+      (old[focus].isConnected ? old[focus] : nodes[Math.min(focus, nodes.length - 1)])?.focus({ preventScroll: true });
     }
+  }
+
+  let waiting = false;
+  let last = 0;
+  /** After changes on disk: update at most every 200 ms, and never while an update is still reading. */
+  function soon() {
+    if (waiting) return;
+    waiting = true;
+    setTimeout(async () => {
+      await latest;
+      waiting = false;
+      last = performance.now();
+      void update();
+    }, last + 200 - performance.now());
   }
 
   function mark() {
@@ -243,10 +308,19 @@ export function init(app: App) {
     title.textContent = basename(root);
     title.title = root;
     tree.replaceChildren();
+    shown.clear();
     refresh();
   });
   app.on("active", mark);
-  app.on("save", () => refresh());
+  app.on("save", (path) => {
+    if (path && forget(path)) void update();
+  });
   window.addEventListener("focus", () => refresh());
-  window.addEventListener("files-changed", () => refresh());
+  window.addEventListener("files-changed", (e) => {
+    const changes = (e as CustomEvent<Changes | undefined>).detail;
+    if (!changes || changes.all) {
+      lists.clear();
+      soon();
+    } else if (changes.paths.map(forget).includes(true)) soon();
+  });
 }
