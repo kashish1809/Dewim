@@ -16,6 +16,7 @@ interface Status {
   files: FileState[];
 }
 interface Commit { hash: string; short: string; author: string; time: number; subject: string }
+interface CommitInfo { message: string; files: { status: string; path: string; from?: string }[] }
 interface Branch { name: string; current: boolean }
 
 const isConflict = (f: FileState) => f.index === "U" || f.work === "U" || ["AA", "DD"].includes(f.index + f.work);
@@ -35,6 +36,8 @@ export function init(app: App): void {
   let state: Status | null = null;
   let turn = 0;
   let busy = false;
+  // The recent commit whose details are open.
+  let shown: { hash: string; el: HTMLElement } | null = null;
 
   async function refresh() {
     const root = app.root();
@@ -121,13 +124,41 @@ export function init(app: App): void {
       section("Staged", staged, true),
       section("Changes", changed, false),
       h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
-      ...(log.length ? log.map((c) =>
-        h("div", { class: "git-commit", title: `${c.short} · ${c.author} · ${new Date(c.time * 1000).toLocaleString()}` },
-          h("span", { class: "git-hash" }, c.short), h("span", { class: "git-name" }, c.subject)))
-        : [h("p", { class: "git-note" }, "No commits yet")]),
+      ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
     );
     el.scrollTop = scroll;
     if (typing) message.focus();
+  }
+
+  function commitRow(c: Commit) {
+    const open = shown?.hash === c.hash ? shown.el : null;
+    const row = h("button", { class: "git-commit", title: `${c.short} · ${c.author} · ${new Date(c.time * 1000).toLocaleString()}` },
+      h("span", { class: "git-hash" }, c.short), h("span", { class: "git-name" }, c.subject));
+    row.setAttribute("aria-expanded", String(!!open));
+    const box = h("div", {}, row, open);
+    row.onclick = async () => {
+      const root = app.root();
+      const wasOpen = shown?.hash === c.hash;
+      shown?.el.previousElementSibling?.setAttribute("aria-expanded", "false");
+      shown?.el.remove();
+      shown = null;
+      if (wasOpen || !root) return;
+      const details = h("div", { class: "git-details" });
+      shown = { hash: c.hash, el: details };
+      row.setAttribute("aria-expanded", "true");
+      box.append(details);
+      try {
+        const info = await call<CommitInfo>("git.show_commit", { root, hash: c.hash });
+        details.append(h("p", { class: "git-note" }, info.message), ...info.files.map((f) => {
+          const name = fileButton(f, f.status);
+          name.onclick = () => openDiff(f, c.short, { commit: c.hash });
+          return h("div", { class: "git-file" }, name);
+        }));
+      } catch (err) {
+        details.append(h("p", { class: "git-note" }, (err as Error).message));
+      }
+    };
+    return box;
   }
 
   function branchRow(s: Status, branches: Branch[]) {
@@ -162,15 +193,19 @@ export function init(app: App): void {
       ...files.map((f) => fileRow(f, staged)));
   }
 
-  function fileRow(f: FileState, staged: boolean): HTMLElement {
-    const letter = isConflict(f) ? "!" : staged ? f.index : f.work;
+  function fileButton(f: { path: string; from?: string }, letter: string) {
     const slash = f.path.lastIndexOf("/");
-    const row = h("div", { class: "git-file" });
-    const name = h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
+    return h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
       h("span", { class: `git-letter git-${letter === "?" ? "new" : letter === "!" ? "conflict" : letter}` }, letter),
       h("span", { class: "git-name" }, f.path.slice(slash + 1)),
       h("span", { class: "git-dir" }, slash > 0 ? f.path.slice(0, slash) : ""));
-    name.onclick = () => openDiff(f, staged);
+  }
+
+  function fileRow(f: FileState, staged: boolean): HTMLElement {
+    const letter = isConflict(f) ? "!" : staged ? f.index : f.work;
+    const row = h("div", { class: "git-file" });
+    const name = fileButton(f, letter);
+    name.onclick = () => openDiff({ path: f.path, from: staged ? f.from : undefined }, staged ? "staged" : "changes", { staged });
     const normal = () => row.replaceChildren(name,
       ...(staged ? [icon("−", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
         // Git can't bring back an untracked file, so there is no discard for it.
@@ -180,7 +215,7 @@ export function init(app: App): void {
     // Asked in the row itself: discarding can't be undone.
     const ask = () => {
       const no = button("Keep", normal, `Keep changes in ${f.path}`);
-      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(slash + 1)}?`),
+      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(f.path.lastIndexOf("/") + 1)}?`),
         button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "git-danger"), no);
       no.focus();
     };
@@ -188,12 +223,12 @@ export function init(app: App): void {
     return row;
   }
 
-  async function openDiff(f: FileState, staged: boolean) {
+  async function openDiff(f: { path: string; from?: string }, label: string, side: { staged?: boolean; commit?: string }) {
     const root = app.root();
     if (!root) return;
     let texts: { before: string; after: string };
     try {
-      texts = await call("git.diff_texts", { root, path: f.path, from: staged ? f.from : undefined, staged });
+      texts = await call("git.diff_texts", { root, path: f.path, from: f.from, ...side });
     } catch (err) {
       return app.toast((err as Error).message, "error");
     }
@@ -207,7 +242,7 @@ export function init(app: App): void {
       readOnly: true, originalEditable: false, automaticLayout: true, minimap: { enabled: false },
     });
     editor.setModel({ original, modified });
-    app.setPreview(`${f.path} (${staged ? "staged" : "changes"})`, box, () => {
+    app.setPreview(`${f.path} (${label})`, box, () => {
       editor.dispose();
       original.dispose();
       modified.dispose();
@@ -218,6 +253,7 @@ export function init(app: App): void {
   app.addPanel("side", "git", "Git", el, refresh);
   app.on("folder", () => {
     message.value = "";
+    shown = null;
     note("Loading…");
     refresh();
   });
