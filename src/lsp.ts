@@ -269,7 +269,9 @@ const overlaps = (a: LspRange, b: LspRange) => {
 const TOKEN_NAMES: Record<string, string> = Object.fromEntries(
   Object.entries({
     type: "namespace module type class enum interface struct union trait typeAlias typeParameter builtinType concept primitive",
-    function: "function method member macro procMacro decorator",
+    function: "function method member",
+    macro: "macro procMacro decorator attribute",
+    property: "property event",
     parameter: "parameter",
     number: "enumMember const static constParameter",
     keyword: "keyword selfKeyword selfTypeKeyword",

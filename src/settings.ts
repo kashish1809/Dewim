@@ -70,6 +70,12 @@ function form(): HTMLElement {
   const check = (key: string, fallback: boolean) => {
     const el = h("input", { type: "checkbox", checked: getSetting(key, fallback) });
     el.onchange = () => setSetting(key, el.checked);
+    // It can also be changed elsewhere while this page is open.
+    const stop = onSetting((k, v) => {
+      if (k !== key) return;
+      el.checked = v === true;
+      if (!el.isConnected) stop();
+    });
     return el;
   };
   const theme = h("select", {}, h("option", { value: "dark" }, "Dark"), h("option", { value: "light" }, "Light"));
@@ -85,6 +91,7 @@ function form(): HTMLElement {
     row("Word wrap", check("wordWrap", false)),
     row("Minimap", check("minimap", true)),
     row("Theme", theme),
+    row("Code colours", check("codeColors", true)),
     row("Processor and memory use in the status bar", check("meters", true)),
     row("Start in Neovim mode", check("neovim", false)),
     file,

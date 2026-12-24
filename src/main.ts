@@ -9,10 +9,11 @@ import { call, inTauri, on, pickFolder } from "./api";
 import { ask } from "./dialog";
 import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
-import { getSetting, loadSettings, onSetting } from "./settings";
+import { getSetting, loadSettings, onSetting, setSetting } from "./settings";
 import { registerLatex } from "./latex-lang";
 import { fileIcon, icon, iconButton, type IconName } from "./icons";
-import { defineThemes } from "./theme";
+import { sharpenHighlighters } from "./highlight";
+import { defineThemes, themeName } from "./theme";
 import * as docs from "./docs";
 import { languageName, openDoc, type Doc } from "./docs";
 import * as files from "./files";
@@ -65,6 +66,7 @@ interface Group {
 }
 
 registerLatex();
+sharpenHighlighters();
 defineThemes();
 /** In display order; each tab belongs to one group. */
 const tabs: Tab[] = [];
@@ -114,13 +116,20 @@ function otherGroup(): Group {
 const isDirty = (t: Tab) => t.view.isDirty?.() ?? false;
 const inGroup = (g: Group) => tabs.filter((t) => t.group === g);
 
+const codeColours = () => getSetting("codeColors", true);
+
 function renderTabs() {
   for (const g of groups) {
     const split = iconButton("split", "Split editor (Ctrl+\\)", () => (activate(g.active), app.runCommand("view.split")));
     // Neovim can switch files by itself, so there the button is always shown.
     const canRun = g.active && (g.active === nvimTab || RUNNABLE.test(g.active.path ?? ""));
     const run = canRun ? iconButton("play", "Run this file (F5)", () => (activate(g.active), app.runCommand("file.run"))) : null;
-    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, run, split)] : []));
+    const on = codeColours();
+    const colours = g.active && (g.active.doc || /\.ipynb$/i.test(g.active.path ?? ""))
+      ? iconButton("palette", `Turn code colours ${on ? "off" : "on"}`, () => (activate(g.active), app.runCommand("view.colours")))
+      : null;
+    colours?.classList.toggle("on", on);
+    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, colours, run, split)] : []));
     // Keep the open tab in sight when there are many.
     const shown = g.bar.querySelector<HTMLElement>(".tab.active");
     if (shown) g.bar.scrollLeft = Math.min(shown.offsetLeft - 8, Math.max(g.bar.scrollLeft, shown.offsetLeft + shown.offsetWidth + 48 - g.bar.clientWidth));
@@ -691,6 +700,7 @@ const builtIn: Command[] = [
     keys: "Ctrl+B",
     run: () => ($("sidebar").hidden = !$("sidebar").hidden),
   },
+  { id: "view.colours", title: "Turn code colours on or off", run: () => setSetting("codeColors", !codeColours()) },
   {
     id: "view.split",
     title: "Split editor",
@@ -805,7 +815,7 @@ const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono
 function applySettings() {
   const theme = getSetting<string>("theme", "dark");
   document.documentElement.dataset.theme = theme;
-  monaco.editor.setTheme(theme === "light" ? "dewim-light" : "dewim-dark");
+  monaco.editor.setTheme(themeName(theme === "light", codeColours()));
   const options = {
     fontFamily: [getSetting("fontFamily", ""), MONO].filter(Boolean).join(", "),
     fontSize: getSetting("fontSize", 14),
@@ -861,6 +871,7 @@ async function start() {
   await loadSettings().catch((err) => app.toast(message(err), "error"));
   applySettings();
   onSetting(applySettings);
+  onSetting((key) => key === "codeColors" && renderTabs());
   useNvim = getSetting("neovim", false);
   // Files from a later start wait until the session is back.
   let ready = () => {};

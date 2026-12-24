@@ -86,6 +86,7 @@ button.danger:hover { background: var(--error-bg); border-color: transparent; }
 button.flat { background: none; border-color: transparent; color: var(--soft); }
 button.flat:hover { background: var(--hover); color: var(--text); }
 button.icon-button { width: 26px; min-height: 26px; padding: 0; background: none; border-color: transparent; border-radius: 6px; color: var(--muted); }
+button.icon-button.on { color: var(--text); }
 button.icon-button:hover { background: var(--selected); color: var(--text); }
 input, select, textarea {
   min-height: 30px;
