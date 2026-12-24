@@ -42,8 +42,8 @@ export function safeHtml(html: string, baseDir: string | null): DocumentFragment
     if (el.type === "checkbox") el.disabled = true;
     else el.remove();
   });
-  doc.querySelectorAll("img").forEach((el) => el.replaceWith(image(el, baseDir)));
   doc.querySelectorAll("a").forEach((el) => link(el, baseDir));
+  doc.querySelectorAll("img").forEach((el) => el.replaceWith(image(el, baseDir)));
   const out = document.createDocumentFragment();
   out.append(...doc.body.childNodes);
   return out;
