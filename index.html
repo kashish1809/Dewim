@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dewim</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="sidebar-header">
+          <span id="folder-name">No folder</span>
+          <span>
+            <button id="mode" title="Switch editor (Ctrl+Shift+N)">Neovim</button>
+            <button id="open-folder" title="Open folder (Ctrl+O)">Open</button>
+          </span>
+        </div>
+        <div id="tree"></div>
+      </aside>
+      <main id="main">
+        <div id="tabs"></div>
+        <div id="editor"></div>
+        <div id="nvim" hidden><canvas></canvas></div>
+        <div id="welcome">
+          <h1>Dewim</h1>
+          <p>Press <kbd>Ctrl</kbd>+<kbd>O</kbd> to open a folder.</p>
+        </div>
+      </main>
+    </div>
+    <footer id="status">
+      <span id="status-path"></span>
+      <span id="status-lang"></span>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
