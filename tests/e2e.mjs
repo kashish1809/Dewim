@@ -131,16 +131,18 @@ await check("Code has colours, which can be turned off", async () => {
   for (const name of Object.keys(samples)) {
     await node(name).click();
     await page.locator(".tab.active", { hasText: name }).waitFor();
-    await until(`colours in ${name}`, async () => (await count()) >= 4).catch(async (err) => {
-      throw new Error(`${err.message}: ${JSON.stringify(await words())}`);
-    });
+    const problem = (seen) => {
+      const f = ["main", "area", "pow", "printf"].find((f) => new RegExp(`\\b${f}\\(`).test(samples[name]) && seen[f] !== BLUE);
+      if (f) return `${f} isn't blue`;
+      if (seen.if === BLUE || seen.for === BLUE) return "a keyword looks like a function";
+      if (/\bint\b/.test(samples[name]) && seen.int !== YELLOW) return "int isn't yellow";
+      return new Set(Object.values(seen)).size < 5 ? "too few colours" : null;
+    };
+    // The colours of a language load when its first file opens.
+    await until("colours", async () => !problem(await words())).catch(() => {});
     const seen = await words();
     console.log(`      ${name}: ${await count()} colours`);
-    for (const f of ["main", "area", "pow", "printf"]) {
-      if (new RegExp(`\\b${f}\\(`).test(samples[name]) && seen[f] !== BLUE) wrong.push(`${f} in ${name} isn't blue: ${JSON.stringify(seen)}`);
-    }
-    if (seen.if === BLUE || seen.for === BLUE) wrong.push(`a keyword in ${name} looks like a function`);
-    if (/\bint\b/.test(samples[name]) && seen.int !== YELLOW) wrong.push(`int in ${name} isn't yellow: ${seen.int}`);
+    if (problem(seen)) wrong.push(`${name}: ${problem(seen)}: ${JSON.stringify(seen)}`);
   }
   if (wrong.length) throw new Error(wrong.join("; "));
   await page.locator(".tab-tools button[title='Turn code colours off']").click();
@@ -184,11 +186,6 @@ await check("Terminal runs commands", async () => {
 });
 
 if (spawnSync("t3", ["--version"]).status === 0) {
-  await check("The T3 Code button shows its logo", async () => {
-    const logo = page.locator("#rail-apps button[title*='T3 Code'] img");
-    await until("the logo", () => logo.evaluate((i) => i.naturalWidth >= 32, null, { timeout: 1000 }).catch(() => false));
-  });
-
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
     // The first time, it shows its own set-up page before the project.
@@ -204,6 +201,11 @@ if (spawnSync("t3", ["--version"]).status === 0) {
     const added = spawnSync("t3", ["project", "add", dir], { encoding: "utf8", timeout: 30000 });
     console.log(`      adding the folder again says: ${(added.stdout + added.stderr).trim().split("\n").at(-1)}`);
     await popup.close();
+  });
+
+  await check("The T3 Code button shows its logo", async () => {
+    const logo = page.locator("#rail-apps button[title*='T3 Code'] img");
+    await until("the logo", () => logo.evaluate((i) => i.naturalWidth >= 32, null, { timeout: 1000 }).catch(() => false));
   });
 } else console.log("skip  T3 Code (t3 isn't installed)");
 
