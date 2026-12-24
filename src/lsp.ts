@@ -2,8 +2,10 @@
 // the servers and moves messages (core/src/lsp.rs); the protocol lives here.
 
 import * as monaco from "monaco-editor";
+import "./palette.css"; // the symbol search looks like the command palette
 import "./lsp.css";
 import { call, on } from "./api";
+import { basename } from "./files";
 import { h, type App } from "./types";
 
 type Model = monaco.editor.ITextModel;
@@ -23,6 +25,13 @@ interface Diagnostic {
   relatedInformation?: { location: { uri: string; range: LspRange }; message: string }[];
 }
 interface ServerInfo { server: string; installed: boolean; install: string }
+/** A file on disk that was created (1), changed (2) or deleted (3). */
+interface Change { path: string; type: 1 | 2 | 3 }
+/** Parts of the app that older versions of it don't have. */
+interface Extras {
+  trusted?(): boolean;
+  setPanelTitle?(id: string, title: string): void;
+}
 
 /** File extension -> server and the protocol's language id. */
 const FILES: Record<string, [server: string, languageId: string]> = {
@@ -57,13 +66,23 @@ const FILES: Record<string, [server: string, languageId: string]> = {
 };
 
 /** Answers to workspace/configuration. Everything else uses the server's defaults. */
+const TS_HINTS = { inlayHints: { includeInlayParameterNameHints: "literals", includeInlayEnumMemberValueHints: true } };
 const SETTINGS: Record<string, any> = {
   basedpyright: { basedpyright: { analysis: { typeCheckingMode: "standard" } } },
+  gopls: {
+    gopls: { semanticTokens: true, hints: { parameterNames: true, compositeLiteralFields: true, constantValues: true } },
+  },
+  // Without this, its symbol search finds only types.
+  "rust-analyzer": { "rust-analyzer": { workspace: { symbol: { search: { kind: "all_symbols" } } } } },
+  "typescript-language-server": { typescript: TS_HINTS, javascript: TS_HINTS },
 };
 
 const TS_SERVER = "typescript-language-server";
 const RUN = "dewim.lsp.run";
 const MAX_RESTARTS = 3;
+const PANEL = "lsp-problems"; // the LaTeX panel already has the id "problems"
+const MAX_PROBLEMS = 1000;
+const MAX_SYMBOLS = 100;
 
 // ---------- Conversion ----------
 
@@ -192,10 +211,94 @@ function toLinks(result: any): monaco.languages.LocationLink[] {
   );
 }
 
+export function toHint(i: any, server: string): monaco.languages.InlayHint {
+  return {
+    label: typeof i.label === "string" ? i.label : i.label.map((p: any) => ({
+      label: p.value,
+      tooltip: toDoc(p.tooltip),
+      location: p.location && { uri: monaco.Uri.parse(p.location.uri), range: toRange(p.location.range) },
+      command: p.command && { id: RUN, title: p.command.title ?? "", arguments: [server, p.command] },
+    })),
+    position: { lineNumber: i.position.line + 1, column: i.position.character + 1 },
+    kind: i.kind, // same numbers in both
+    tooltip: toDoc(i.tooltip),
+    paddingLeft: i.paddingLeft,
+    paddingRight: i.paddingRight,
+    textEdits: i.textEdits?.map(toEdit),
+  };
+}
+
+const escapeRegExp = (s: string) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+
+/** A file pattern of the protocol (*, **, ?, {a,b}, [a-z], [!a]) as a test on whole paths. */
+export function globToRegExp(glob: string, folder = ""): RegExp {
+  let out = folder ? escapeRegExp(folder.replace(/\/*$/, "/")) : "";
+  let open = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    const set = c === "[" ? /^\[(!?)([^\]]+)\]/.exec(glob.slice(i)) : null;
+    if (glob.startsWith("**/", i)) {
+      out += "(?:.*/)?"; // also no folder at all
+      i += 2;
+    } else if (glob.startsWith("**", i)) {
+      out += ".*";
+      i++;
+    } else if (set) {
+      out += `[${set[1] && "^"}${set[2].replace(/[\\^[]/g, "\\$&")}]`;
+      i += set[0].length - 1;
+    } else if (c === "{") {
+      out += "(?:";
+      open++;
+    } else if (c === "}" && open) {
+      out += ")";
+      open--;
+    } else if (c === "," && open) out += "|";
+    else if (c === "*") out += "[^/]*";
+    else if (c === "?") out += "[^/]";
+    else out += escapeRegExp(c);
+  }
+  return new RegExp(`^${out}${")".repeat(open)}$`);
+}
+
 const overlaps = (a: LspRange, b: LspRange) => {
   const before = (x: LspPos, y: LspPos) => x.line < y.line || (x.line === y.line && x.character < y.character);
   return !before(a.end, b.start) && !before(b.end, a.start);
 };
+
+// ---------- Semantic colours ----------
+
+/** Dark and light colours. Names, numbers and text that Monaco colours itself are left alone. */
+const COLORS: Record<string, [dark: string, light: string]> = {
+  type: ["4EC9B0", "267F99"],
+  function: ["DCDCAA", "795E26"],
+  variable: ["9CDCFE", "001080"],
+  constant: ["4FC1FF", "0070C1"],
+  keyword: ["569CD6", "0000FF"],
+  comment: ["608B4E", "008000"],
+};
+/** The servers' token types by colour. */
+const TOKEN_COLORS: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    type: "namespace module type class enum interface struct union trait typeAlias typeParameter builtinType concept primitive",
+    function: "function method member macro procMacro decorator",
+    variable: "variable parameter property field",
+    constant: "enumMember const static constParameter",
+    keyword: "keyword selfKeyword selfTypeKeyword",
+    comment: "comment", // clangd: code left out by the preprocessor
+  }).flatMap(([color, types]) => types.split(" ").map((t) => [t, `semantic.${color}`])),
+);
+
+/** The built-in themes know no semantic colours, so names would lose theirs. */
+function addColors() {
+  (["vs-dark", "vs"] as const).forEach((base, i) =>
+    monaco.editor.defineTheme(base, {
+      base,
+      inherit: true,
+      rules: Object.entries(COLORS).map(([name, c]) => ({ token: `semantic.${name}`, foreground: c[i] })),
+      colors: {},
+    }),
+  );
+}
 
 // ---------- App state ----------
 
@@ -210,6 +313,8 @@ const fileInfo = (m: Model) =>
 const inFolder = (path: string, root: string | null) =>
   root !== null && path.startsWith(root.replace(/\/*$/, "/")) && !path.includes("/../");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Servers can run a project's own code (build scripts, plugins), so they wait until the user trusts the folder. */
+const trusted = () => (app as App & Extras).trusted?.() ?? true;
 
 // ---------- Workspace edits ----------
 
@@ -223,13 +328,36 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
     if (!inFolder(path, root)) throw new Error(`Not changing ${path}: it is outside the open folder.`);
     return path;
   };
+  const under = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
+
+  // An open file that gets a new path is closed and opened again, so it changes
+  // on disk like files that aren't open. That needs its text to be saved.
+  const moving = steps.filter((s) => s.kind === "rename").map((s) => pathOf(s.oldUri));
+  const moves = (path: string) => moving.some((from) => under(path, from));
+  for (const m of monaco.editor.getModels()) {
+    if (m.uri.scheme !== "file" || !moves(m.uri.fsPath)) continue;
+    if (m.getValue() !== (await call<string>("files.read", { path: m.uri.fsPath }))) {
+      throw new Error(`Save ${basename(m.uri.fsPath)} first: this also gives it a new name.`);
+    }
+  }
+
   // Work everything out first, so a bad edit changes nothing.
   const work: (() => unknown)[] = [];
-  const texts = new Map<string, string>();
+  const texts = new Map<string, string>(); // as the steps so far leave them
+  const moved: [from: string, to: string][] = []; // planned
+  const done: [from: string, to: string][] = [];
   const touched = new Set<string>();
   let onDisk = false;
+  const read = (path: string) => {
+    if (texts.has(path)) return texts.get(path)!;
+    // Still under its old name while we plan.
+    for (const [from, to] of [...moved].reverse()) if (under(path, to)) path = from + path.slice(to.length);
+    return call<string>("files.read", { path });
+  };
   for (const s of steps) {
-    if (s.kind || !monaco.editor.getModel(monaco.Uri.parse(s.textDocument.uri))) onDisk = true;
+    const uri = monaco.Uri.parse(s.textDocument?.uri ?? s.uri ?? s.oldUri);
+    const model = s.kind || moves(uri.fsPath) ? null : monaco.editor.getModel(uri);
+    if (!model) onDisk = true;
     if (s.kind === "create") {
       const path = pathOf(s.uri);
       // An existing file stays as it is, and later edits apply to its text.
@@ -242,19 +370,30 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
       );
     } else if (s.kind === "rename") {
       const [from, to] = [pathOf(s.oldUri), pathOf(s.newUri)];
-      work.push(() => call("files.rename", { from, to }));
+      if ((await call("files.mtime", { path: to })) !== null) {
+        if (s.options?.ignoreIfExists) continue;
+        throw new Error(`${basename(to)} already exists.`);
+      }
+      for (const [path, text] of [...texts]) {
+        if (!under(path, from)) continue;
+        texts.delete(path);
+        texts.set(to + path.slice(from.length), text);
+      }
+      moved.push([from, to]);
+      work.push(async () => {
+        await call("files.rename", { from, to });
+        done.push([from, to]);
+      });
     } else if (s.kind) {
       throw new Error(`The language server asked for an unsupported change (${s.kind}).`);
     } else {
-      const uri = monaco.Uri.parse(s.textDocument.uri);
-      const model = monaco.editor.getModel(uri);
       touched.add(uri.toString());
+      const doc = client?.docs.get(uri.toString());
+      const v = s.textDocument.version;
+      if (typeof v === "number" && doc && (v !== doc.version || doc.dirty())) {
+        throw new Error("The file changed in the meantime. Try again.");
+      }
       if (model) {
-        const doc = client?.docs.get(uri.toString());
-        const v = s.textDocument.version;
-        if (typeof v === "number" && doc && (v !== doc.version || doc.dirty())) {
-          throw new Error("The file changed in the meantime. Try again.");
-        }
         work.push(() => {
           model.pushStackElement();
           model.pushEditOperations([], s.edits.map(toEdit), () => null);
@@ -262,7 +401,7 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
         });
       } else {
         const path = pathOf(s.textDocument.uri);
-        const text = applyTextEdits(texts.get(path) ?? (await call<string>("files.read", { path })), s.edits);
+        const text = applyTextEdits(await read(path), s.edits);
         texts.set(path, text);
         work.push(() => call("files.write", { path, text }));
       }
@@ -271,7 +410,9 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
   try {
     for (const w of work) await w();
   } finally {
-    if (onDisk) window.dispatchEvent(new Event("files-changed")); // so the tree and open tabs reload
+    // So the tree and open tabs follow, also after a step that failed.
+    for (const detail of done) window.dispatchEvent(new CustomEvent("file-moved", { detail }));
+    if (onDisk) window.dispatchEvent(new Event("files-changed"));
   }
   return touched.size;
 }
@@ -338,6 +479,13 @@ const CAPABILITIES = {
     workspaceFolders: true,
     didChangeConfiguration: {},
     executeCommand: {},
+    didChangeWatchedFiles: { dynamicRegistration: true, relativePatternSupport: true },
+    symbol: {
+      symbolKind: { valueSet: Array.from({ length: 26 }, (_, i) => i + 1) },
+      resolveSupport: { properties: ["location.range"] },
+    },
+    semanticTokens: { refreshSupport: true },
+    inlayHint: { refreshSupport: true },
     workspaceEdit: { documentChanges: true, resourceOperations: ["create", "rename"], failureHandling: "abort" },
   },
   textDocument: {
@@ -387,17 +535,30 @@ const CAPABILITIES = {
       dataSupport: true,
       resolveSupport: { properties: ["edit"] },
     },
+    inlayHint: { resolveSupport: { properties: ["tooltip", "textEdits", "label.tooltip", "label.location", "label.command"] } },
+    semanticTokens: {
+      requests: { full: { delta: true } },
+      tokenTypes: ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable",
+        "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string",
+        "number", "regexp", "operator", "decorator"],
+      tokenModifiers: ["declaration", "definition", "readonly", "static", "deprecated", "abstract", "async",
+        "modification", "documentation", "defaultLibrary"],
+      formats: ["relative"],
+      // Monaco colours text, numbers and operators itself.
+      augmentsSyntaxTokens: true,
+    },
   },
 };
 
 /** Where a server's dynamic registration belongs in its capabilities. */
 const CAPABILITY_OF: Record<string, string> = Object.fromEntries(
   ["completion", "hover", "signatureHelp", "definition", "declaration", "typeDefinition", "implementation",
-    "references", "documentHighlight", "documentSymbol", "rename", "codeAction"]
+    "references", "documentHighlight", "documentSymbol", "rename", "codeAction", "inlayHint", "semanticTokens"]
     .map((m) => [`textDocument/${m}`, `${m}Provider`])
     .concat([
       ["textDocument/formatting", "documentFormattingProvider"],
       ["textDocument/rangeFormatting", "documentRangeFormattingProvider"],
+      ["workspace/symbol", "workspaceSymbolProvider"],
     ]),
 );
 
@@ -412,8 +573,14 @@ export class Client {
   private nextRequest = 1;
   private pending = new Map<number, { resolve(v: any): void; reject(e: Error): void }>();
   private queue: Promise<unknown> = Promise.resolve();
-  private diagnostics = new Map<string, Diagnostic[]>();
+  /** By file, also for files that aren't open. */
+  readonly diagnostics = new Map<string, Diagnostic[]>();
   private providers: monaco.IDisposable[] = [];
+  /** Fire when the server says that its earlier answers are out of date. */
+  private hintsChanged = new monaco.Emitter<void>();
+  private tokensChanged = new monaco.Emitter<void>();
+  /** Files the server wants to hear about, by registration. `kind` adds up 1: created, 2: changed, 4: deleted. */
+  private watchers = new Map<string, { pattern: RegExp; kind: number }[]>();
   private progress = new Map<string | number, string>();
 
   constructor(readonly server: string, readonly root: string) {}
@@ -461,6 +628,9 @@ export class Client {
       if (!d.model.isDisposed()) monaco.editor.setModelMarkers(d.model, this.server, []);
     }
     this.docs.clear();
+    this.diagnostics.clear();
+    showProblemsSoon();
+    this.watchers.clear();
     for (const p of this.pending.values()) p.reject(new Error(`${this.server} has stopped.`));
     this.pending.clear();
     if (this.progress.size) app.status("");
@@ -531,8 +701,10 @@ export class Client {
   private notified(method: string, p: any) {
     if (method === "textDocument/publishDiagnostics") {
       const uri = monaco.Uri.parse(p.uri);
-      this.diagnostics.set(uri.toString(), p.diagnostics);
+      if (p.diagnostics.length) this.diagnostics.set(uri.toString(), p.diagnostics);
+      else this.diagnostics.delete(uri.toString());
       this.mark(uri);
+      showProblemsSoon();
     } else if (method === "window/showMessage") {
       if (p.type === 1) app.toast(`${this.server}: ${p.message}`, "error");
       else app.status(p.message);
@@ -567,11 +739,15 @@ export class Client {
         for (const r of p.registrations) {
           const cap = CAPABILITY_OF[r.method];
           if (cap) this.caps[cap] = r.registerOptions ?? true;
+          if (r.method === "workspace/didChangeWatchedFiles") this.watch(r.id, r.registerOptions.watchers);
         }
         if (this.ready) this.register();
         return null;
       case "client/unregisterCapability":
-        for (const r of p.unregisterations) delete this.caps[CAPABILITY_OF[r.method]];
+        for (const r of p.unregisterations) {
+          delete this.caps[CAPABILITY_OF[r.method]];
+          this.watchers.delete(r.id);
+        }
         if (this.ready) this.register();
         return null;
       case "window/showMessageRequest":
@@ -585,9 +761,36 @@ export class Client {
       }
       case "window/workDoneProgress/create":
         return null;
+      case "workspace/semanticTokens/refresh":
+        this.tokensChanged.fire();
+        return null;
+      case "workspace/inlayHint/refresh":
+        this.hintsChanged.fire();
+        return null;
     }
     if (/^workspace\/.*\/refresh$/.test(method)) return null;
     throw new UnknownMethod(`${method} is not supported`);
+  }
+
+  // ----- Files on disk -----
+
+  private watch(id: string, watchers: { globPattern: any; kind?: number }[]) {
+    const list = watchers.map(({ globPattern: g, kind }) => {
+      const folder = typeof g === "string" ? (/^(\/|\*\*)/.test(g) ? "" : this.root) : monaco.Uri.parse(g.baseUri.uri ?? g.baseUri).fsPath;
+      return { pattern: globToRegExp(typeof g === "string" ? g : g.pattern, folder), kind: kind ?? 7 };
+    });
+    this.watchers.set(id, list);
+    lookForChanges([]); // the first look only takes stock
+  }
+  get watching() {
+    return this.watchers.size > 0;
+  }
+  filesChanged(list: Change[]) {
+    const all = [...this.watchers.values()].flat();
+    const changes = list
+      .filter((c) => all.some((w) => w.kind & (1 << (c.type - 1)) && w.pattern.test(c.path)))
+      .map((c) => ({ uri: monaco.Uri.file(c.path).toString(), type: c.type }));
+    if (changes.length) this.notify("workspace/didChangeWatchedFiles", { changes });
   }
 
   // ----- Documents -----
@@ -626,8 +829,8 @@ export class Client {
   }
   private mark(uri: monaco.Uri) {
     const model = monaco.editor.getModel(uri);
-    const list = this.diagnostics.get(uri.toString());
-    if (model && list) monaco.editor.setModelMarkers(model, this.server, list.map(toMarker));
+    const list = this.diagnostics.get(uri.toString()) ?? [];
+    if (model) monaco.editor.setModelMarkers(model, this.server, list.map(toMarker));
   }
 
   // ----- Commands and code actions -----
@@ -778,6 +981,26 @@ export class Client {
               (await this.ask("textDocument/rangeFormatting", { ...doc(m), range: fromRange(r), options: { ...o } }, token)) ?? []
             ).map(toEdit),
         }),
+      c.inlayHintProvider &&
+        L.registerInlayHintsProvider(files, {
+          displayName: this.server,
+          onDidChangeInlayHints: this.hintsChanged.event,
+          provideInlayHints: async (m, r, token) => {
+            const found = (await this.ask("textDocument/inlayHint", { ...doc(m), range: fromRange(r) }, token)) ?? [];
+            const hints = found.map((i: any) => {
+              const hint = toHint(i, this.server);
+              raw.set(hint, i);
+              return hint;
+            });
+            return { hints, dispose() {} };
+          },
+          resolveInlayHint: async (hint, token) => {
+            const i = raw.get(hint);
+            const r = i && c.inlayHintProvider.resolveProvider && (await this.ask("inlayHint/resolve", i, token));
+            return r ? toHint(r, this.server) : hint;
+          },
+        }),
+      c.semanticTokensProvider?.full && L.registerDocumentSemanticTokensProvider(files, this.tokensProvider(c.semanticTokensProvider)),
       c.renameProvider && L.registerRenameProvider(files, this.renameProvider(at)),
       c.codeActionProvider &&
         L.registerCodeActionProvider(files, {
@@ -800,6 +1023,27 @@ export class Client {
         }),
     );
     this.providers = list.filter((d): d is monaco.IDisposable => !!d);
+  }
+
+  private tokensProvider(c: any): monaco.languages.DocumentSemanticTokensProvider {
+    // Monaco skips a type without a name, which keeps the plain highlighter's colour.
+    const legend = { tokenTypes: c.legend.tokenTypes.map((t: string) => TOKEN_COLORS[t] ?? ""), tokenModifiers: c.legend.tokenModifiers };
+    return {
+      onDidChange: this.tokensChanged.event,
+      getLegend: () => legend,
+      provideDocumentSemanticTokens: async (m, previousResultId, token) => {
+        const textDocument = { uri: m.uri.toString() };
+        const r = previousResultId && c.full.delta
+          ? await this.ask("textDocument/semanticTokens/full/delta", { textDocument, previousResultId }, token)
+          : await this.ask("textDocument/semanticTokens/full", { textDocument }, token);
+        // Without an answer Monaco would drop all colours; an error with this word keeps them.
+        if (!r) throw new Error("busy");
+        if (!r.edits) return { resultId: r.resultId, data: new Uint32Array(r.data) };
+        const edits = r.edits.map((e: any) => ({ start: e.start, deleteCount: e.deleteCount, data: e.data && new Uint32Array(e.data) }));
+        return { resultId: r.resultId, edits };
+      },
+      releaseDocumentSemanticTokens() {},
+    };
   }
 
   private renameProvider(at: (m: Model, p: monaco.IPosition) => object): monaco.languages.RenameProvider {
@@ -837,6 +1081,222 @@ export class Client {
 
 class UnknownMethod extends Error {}
 
+// ---------- Files changed by other programs ----------
+
+let looking: Promise<unknown> = Promise.resolve();
+let toLook: string[] | null = [];
+let lookTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Tell the servers what is new at these paths, or anywhere in the folder. */
+function lookForChanges(paths: string[] | null) {
+  const root = app.root();
+  // One at a time, so that the newest state of a file is told last.
+  looking = looking.then(async () => {
+    try {
+      const list = await call<Change[]>("lsp.changed", paths ? { root, paths } : { root });
+      if (list.length && app.root() === root) clients.forEach((c) => c.filesChanged(list));
+    } catch (e) {
+      console.warn("lsp.changed: " + message(e));
+    }
+  });
+}
+
+/** The same, once things are quiet. */
+function lookSoon(paths: string[] | null) {
+  if (!app.root() || ![...clients.values()].some((c) => c.watching)) return;
+  toLook = paths && toLook && [...toLook, ...paths];
+  clearTimeout(lookTimer);
+  lookTimer = setTimeout(() => {
+    const now = toLook && [...new Set(toLook)];
+    toLook = [];
+    if (now?.length !== 0) lookForChanges(now);
+  }, 200);
+}
+
+// ---------- Problems panel ----------
+
+const LEVELS = ["Error", "Warning", "Info"];
+const levelOf = (d: Diagnostic) => (d.severity ?? 1) - 1;
+const shortPath = (path: string) => {
+  const root = app.root();
+  return inFolder(path, root) ? path.slice(root!.replace(/\/*$/, "/").length) : path;
+};
+
+const problems = h("div", { class: "lsp-problems" });
+/** Files the user folded up. */
+const folded = new Set<string>();
+let problemsTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showProblemsSoon() {
+  clearTimeout(problemsTimer);
+  problemsTimer = setTimeout(showProblems, 100);
+}
+
+function showProblems() {
+  const byFile = new Map<string, Diagnostic[]>();
+  for (const c of clients.values()) {
+    for (const [uri, list] of c.diagnostics) {
+      const path = monaco.Uri.parse(uri).fsPath;
+      const shown = list.filter((d) => levelOf(d) < LEVELS.length); // hints only fade code out
+      if (shown.length) byFile.set(path, [...(byFile.get(path) ?? []), ...shown]);
+    }
+  }
+  const files = [...byFile].map(([path, list]) => {
+    list.sort((a, b) => levelOf(a) - levelOf(b) || a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character);
+    return { path, list };
+  });
+  files.sort((a, b) => levelOf(a.list[0]) - levelOf(b.list[0]) || (a.path < b.path ? -1 : 1));
+  const count = files.reduce((n, f) => n + f.list.length, 0);
+  (app as App & Extras).setPanelTitle?.(PANEL, count ? `Problems (${count})` : "Problems");
+  if (problems.hidden) return;
+
+  if (!count) {
+    const running = [...clients.values()].some((c) => c.ready);
+    problems.replaceChildren(h("p", { class: "lsp-empty" },
+      running ? "No problems found." : "Problems in your code show up here once a language server is running. Open a code file to start one."));
+    return;
+  }
+  const focused = [...problems.querySelectorAll("button")].indexOf(document.activeElement as HTMLButtonElement);
+  const top = problems.scrollTop;
+  let left = MAX_PROBLEMS;
+  problems.replaceChildren(
+    ...files.flatMap(({ path, list }) => {
+      if (left <= 0) return [];
+      const rows = list.slice(0, left).map((d) => {
+        const { line, character } = d.range.start;
+        const level = LEVELS[levelOf(d)];
+        const from = [d.source, d.code].filter((x) => x !== undefined && x !== null && x !== "").join(" ");
+        return h("button", { class: "lsp-problem", title: d.message, onclick: () => app.openFile(path, line + 1, character + 1) },
+          h("span", { class: `lsp-level lsp-${level.toLowerCase()}` }, level),
+          h("span", { class: "lsp-message" }, d.message),
+          h("span", { class: "lsp-source" }, from),
+          h("span", { class: "lsp-place" }, `${line + 1}:${character + 1}`));
+      });
+      left -= rows.length;
+      const short = shortPath(path);
+      const slash = short.lastIndexOf("/");
+      const group = h("details", { open: !folded.has(path) },
+        h("summary", { title: path }, h("span", {}, short.slice(slash + 1)), h("span", { class: "lsp-dir" }, slash > 0 ? short.slice(0, slash) : ""),
+          h("span", { class: "lsp-count" }, String(list.length))),
+        ...rows);
+      group.ontoggle = () => (group.open ? folded.delete(path) : folded.add(path));
+      return [group];
+    }),
+    ...(count > MAX_PROBLEMS ? [h("p", { class: "lsp-empty" }, `Showing the first ${MAX_PROBLEMS} of ${count} problems.`)] : []),
+  );
+  problems.scrollTop = top;
+  if (focused >= 0) problems.querySelectorAll("button")[focused]?.focus();
+}
+
+// ---------- Symbols in the whole project ----------
+
+function findSymbols() {
+  if (document.querySelector(".palette-back")) return; // one search box at a time
+  if (!app.root()) return app.toast("Open a folder first.");
+  const sources = [...clients.values()].filter((c) => c.ready && c.caps.workspaceSymbolProvider);
+  if (!sources.length) return app.toast("No language server that can search symbols is running. Open a code file first.");
+
+  const before = document.activeElement as HTMLElement | null;
+  const label = "Search symbols in the project";
+  const input = h("input", { type: "text", spellcheck: false, placeholder: label });
+  const list = h("div", { class: "palette-list", id: "lsp-symbols", role: "listbox", "aria-label": label });
+  for (const [k, v] of Object.entries({
+    role: "combobox", "aria-label": label, "aria-expanded": "true", "aria-controls": "lsp-symbols", "aria-autocomplete": "list",
+  })) input.setAttribute(k, v);
+  const back = h("div", { class: "palette-back" }, h("div", { class: "palette-box", role: "dialog", "aria-modal": "true", "aria-label": label }, input, list));
+  let found: { client: Client; symbol: any }[] = [];
+  let selected = 0;
+  let search: monaco.CancellationTokenSource | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const end = (refocus = true) => {
+    clearTimeout(timer);
+    search?.cancel();
+    input.onblur = null; // removing the box blurs it once more
+    back.remove();
+    if (refocus) before?.focus();
+  };
+  const say = (text: string) => list.replaceChildren(h("div", { class: "palette-empty" }, text));
+  const choose = async (at: number) => {
+    const { client, symbol } = found[at] ?? {};
+    if (!client) return;
+    end();
+    try {
+      // Some servers leave the place out until it is needed.
+      const s = symbol.location.range ? symbol : (await client.request("workspaceSymbol/resolve", symbol)) ?? symbol;
+      const start = s.location.range?.start;
+      await app.openFile(monaco.Uri.parse(s.location.uri).fsPath, start && start.line + 1, start && start.character + 1);
+    } catch (e) {
+      app.toast(message(e), "error");
+    }
+  };
+  const select = (i: number) => {
+    selected = found.length ? (i + found.length) % found.length : 0;
+    [...list.children].forEach((el, n) => el.setAttribute("aria-selected", String(n === selected)));
+    const el = found.length ? list.children[selected] : null;
+    el?.scrollIntoView({ block: "nearest" });
+    if (el) input.setAttribute("aria-activedescendant", el.id);
+    else input.removeAttribute("aria-activedescendant");
+  };
+  const run = async () => {
+    search?.cancel();
+    const mine = (search = new monaco.CancellationTokenSource());
+    const query = input.value.trim();
+    if (!query) {
+      found = [];
+      return say("Type part of a name");
+    }
+    let error = "";
+    const answers = await Promise.all(sources.map(async (client) => {
+      try {
+        const r: any[] | null = await client.request("workspace/symbol", { query }, mine.token);
+        return (r ?? []).map((symbol) => ({ client, symbol }));
+      } catch (e) {
+        error = `${client.server}: ${message(e)}`;
+        return [];
+      }
+    }));
+    if (mine.token.isCancellationRequested) return;
+    found = answers.flat().slice(0, MAX_SYMBOLS);
+    if (!found.length) return say(error || "No symbols found");
+    list.replaceChildren(...found.map(({ symbol: s }, i) => {
+      const line = s.location.range ? `:${s.location.range.start.line + 1}` : "";
+      const row = h("div", { class: "palette-item", id: `lsp-symbol-${i}`, role: "option", title: monaco.Uri.parse(s.location.uri).fsPath },
+        h("span", { class: "palette-label" }, s.name,
+          h("span", { class: "lsp-container" }, [monaco.languages.SymbolKind[s.kind - 1], s.containerName].filter(Boolean).join(" in "))),
+        h("kbd", {}, shortPath(monaco.Uri.parse(s.location.uri).fsPath) + line));
+      row.onmousedown = (e) => e.preventDefault(); // it would take the focus from the input
+      row.onclick = () => choose(i);
+      return row;
+    }));
+    select(0);
+  };
+
+  input.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, 120);
+  };
+  input.onblur = () => document.hasFocus() && end(false); // another box opened on top
+  back.onmousedown = (e) => {
+    if (e.target !== back) return;
+    e.preventDefault();
+    end();
+  };
+  back.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === "ArrowDown") select(selected + 1);
+    else if (e.key === "ArrowUp") select(selected - 1);
+    else if (e.key === "Enter") choose(selected);
+    else if (e.key === "Escape") end();
+    else if (e.key !== "Tab") return; // the input is the only stop
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  document.body.append(back);
+  input.focus();
+  run();
+}
+
 // ---------- Starting and stopping ----------
 
 const activeEditor = () =>
@@ -848,9 +1308,9 @@ async function consider(m: Model) {
   const client = clients.get(server);
   if (client) return client.open(m);
   const root = app.root();
-  if (!inFolder(m.uri.fsPath, root)) return;
+  if (!inFolder(m.uri.fsPath, root) || !trusted()) return;
   const info = (await servers).find((s) => s.server === server);
-  if (m.isDisposed() || app.root() !== root || clients.has(server)) return;
+  if (m.isDisposed() || app.root() !== root || clients.has(server) || !trusted()) return;
   if (info?.installed) await launch(server, root!);
   else if (info && !hinted.has(server)) {
     hinted.add(server);
@@ -885,17 +1345,21 @@ function exited(client: Client) {
   }
   app.status(`${client.server} stopped, restarting (${n} of ${MAX_RESTARTS})`);
   setTimeout(() => {
-    if (app.root() === client.root && !clients.has(client.server)) launch(client.server, client.root);
+    if (app.root() === client.root && !clients.has(client.server) && trusted()) launch(client.server, client.root);
   }, 500 * n);
 }
 
-async function restartAll() {
+async function stopAll() {
   const old = [...clients.values()];
   clients.clear();
+  await Promise.all(old.map((c) => c.stop()));
+}
+
+async function restartAll() {
   restarts.clear();
   hinted.clear();
   servers = fetchServers();
-  await Promise.all(old.map((c) => c.stop()));
+  await stopAll();
   await Promise.all(monaco.editor.getModels().map(consider));
 }
 
@@ -938,6 +1402,7 @@ async function format() {
 
 export function init(a: App): void {
   app = a;
+  addColors();
   servers = fetchServers();
   on<{ id: number; message: any }>("lsp-message", (e) => {
     for (const c of clients.values()) if (c.id === e.id) c.receive(e.message);
@@ -960,11 +1425,31 @@ export function init(a: App): void {
       return true;
     },
   });
-  app.on("save", (path) => path && clients.forEach((c) => c.saved(path)));
-  app.on("folder", () => restartAll());
+  app.on("save", (path) => {
+    if (!path) return;
+    clients.forEach((c) => c.saved(path));
+    lookSoon([path]);
+  });
+  app.on("folder", () => {
+    folded.clear();
+    restartAll();
+  });
+  // The App type doesn't list this event yet.
+  (app.on as (event: string, cb: () => void) => void)("trust", () => {
+    if (trusted()) monaco.editor.getModels().forEach(consider);
+    else stopAll();
+  });
+  window.addEventListener("files-changed", (e) => {
+    const { paths, all } = (e as CustomEvent<{ paths?: string[]; all?: boolean } | null>).detail ?? {};
+    const root = app.root();
+    lookSoon(paths && !all ? paths.map((p) => (p.startsWith("/") ? p : `${root}/${p}`)) : null);
+  });
 
   app.addCommand({ id: "lsp.restart", title: "Restart language servers", run: restartAll });
   app.addCommand({ id: "lsp.format", title: "Format document", keys: "Shift+Alt+F", run: format });
+  app.addPanel("bottom", PANEL, "Problems", problems, showProblems);
+  app.addCommand({ id: "lsp.problems", title: "Show problems", keys: "Ctrl+Shift+M", run: () => app.showPanel(PANEL) });
+  app.addCommand({ id: "lsp.symbols", title: "Go to symbol in project", keys: "Ctrl+T", run: findSymbols });
   app.addCommand({ id: "lsp.servers", title: "Show language servers", run: showServers });
   monaco.editor.getModels().forEach(consider);
 }

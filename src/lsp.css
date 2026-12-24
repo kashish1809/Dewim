@@ -5,3 +5,19 @@
 .lsp-servers code { user-select: all; color: var(--muted); }
 .lsp-installed { color: var(--ok, var(--accent)); }
 .lsp-missing { color: var(--muted); }
+
+.lsp-problems { font-size: 12px; }
+.lsp-empty { margin: 0; padding: 10px 12px; color: var(--muted); }
+.lsp-problems summary { display: flex; gap: 8px; padding: 3px 10px; cursor: pointer; white-space: nowrap; }
+.lsp-problems summary::before { content: "▸"; color: var(--muted); }
+.lsp-problems details[open] > summary::before { content: "▾"; }
+.lsp-problems summary:hover, .lsp-problem:hover { background: var(--hover); filter: none; }
+.lsp-dir { flex: 1; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.lsp-count, .lsp-source, .lsp-place { color: var(--muted); }
+.lsp-problem { display: flex; gap: 10px; width: 100%; padding: 2px 10px 2px 28px; border-radius: 0; background: none; color: var(--text); font-weight: 400; text-align: left; white-space: nowrap; }
+.lsp-level { flex: 0 0 52px; }
+.lsp-error { color: var(--error); }
+.lsp-warning { color: var(--warn); }
+.lsp-info { color: var(--accent); }
+.lsp-message { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.lsp-container { margin-left: 8px; color: var(--muted); }
