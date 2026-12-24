@@ -20,6 +20,9 @@ import * as office from "./office";
 import * as onlyoffice from "./onlyoffice";
 import * as notebook from "./notebook";
 import * as markdown from "./markdown";
+import * as media from "./viewers";
+import * as outline from "./outline";
+import * as templates from "./templates";
 import * as lsp from "./lsp";
 import * as palette from "./palette";
 import * as settings from "./settings";
@@ -186,6 +189,20 @@ async function checkDisk() {
     tab.text.savedVersion = tab.text.model.getAlternativeVersionId();
     renderTabs();
   }
+}
+
+/** Follow a rename, or a move to the trash (to is null). Tabs with edits stay as they are. */
+async function followMove(from: string, to: string | null) {
+  const wasActive = active;
+  for (const tab of tabs.filter((t) => t.path === from || t.path?.startsWith(`${from}/`))) {
+    if (isDirty(tab)) {
+      app.toast(`${tab.title} was moved. Its unsaved changes are still open here.`);
+      continue;
+    }
+    await closeTab(tab);
+    if (to) await app.openFile(to + tab.path!.slice(from.length));
+  }
+  if (wasActive && tabs.includes(wasActive)) activate(wasActive);
 }
 
 // ---------- Neovim ----------
@@ -537,7 +554,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, pdf, latex, office, onlyoffice, notebook, markdown, lsp, palette, settings]) {
+  for (const feature of [files, search, git, terminal, pdf, latex, office, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
@@ -551,6 +568,7 @@ async function start() {
   $("preview-close").onclick = () => app.setPreview("", null);
   window.addEventListener("focus", checkDisk);
   window.addEventListener("files-changed", checkDisk);
+  window.addEventListener("file-moved", (e) => followMove(...(e as CustomEvent<[string, string | null]>).detail));
 
   await loadSettings().catch((err) => app.toast(message(err), "error"));
   applySettings();

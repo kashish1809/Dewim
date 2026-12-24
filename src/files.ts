@@ -14,6 +14,10 @@ interface Entry {
 export const basename = (p: string) => p.split(/[\\/]/).pop() || p;
 export const dirname = (p: string) => p.replace(/[\\/][^\\/]*$/, "") || "/";
 
+/** Tell open tabs that a file or folder has a new path, or none. */
+const moved = (from: string, to: string | null) =>
+  window.dispatchEvent(new CustomEvent("file-moved", { detail: [from, to] }));
+
 export function init(app: App) {
   const open = new Set<string>();
   const title = h("span", {}, "No folder open");
@@ -65,6 +69,7 @@ export function init(app: App) {
     try {
       const to = `${dirname(entry.path)}/${name}`;
       await call("files.rename", { from: entry.path, to });
+      moved(entry.path, to);
       await changed(to);
     } catch (err) {
       fail(err);
@@ -86,6 +91,7 @@ export function init(app: App) {
     const next = (node?.nextElementSibling ?? node?.previousElementSibling) as HTMLElement | null | undefined;
     try {
       await call("files.trash", { path: entry.path, root: app.root() });
+      moved(entry.path, null);
       if (target === entry.path) target = null;
       await changed(next?.dataset.path);
     } catch (err) {
