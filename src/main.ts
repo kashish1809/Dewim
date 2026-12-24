@@ -470,6 +470,12 @@ const builtIn: Command[] = [
         return activate(tabs.find((t) => t !== nvimTab) ?? null);
       }
       const path = active?.text ? active.path : null;
+      // The same file must not be edited in two places.
+      if (active?.text && isDirty(active)) {
+        if (!(await ask(`Save ${active.title} before opening it in Neovim?`, "Save"))) return;
+        await saveTab(active);
+        if (isDirty(active)) return;
+      }
       useNvim = true;
       const nvim = await openNvim();
       if (nvim && path) {
@@ -580,6 +586,10 @@ async function start() {
 
 const unsaved = () => tabs.filter(isDirty).map((t) => t.title);
 if (inTauri) {
+  // WebKit's own menu has a Reload entry, which would drop unsaved work.
+  window.addEventListener("contextmenu", (e) => {
+    if (!(e.target as Element).closest("input, textarea")) e.preventDefault();
+  });
   getCurrentWindow().onCloseRequested(async (e) => {
     const names = unsaved();
     if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return e.preventDefault();
