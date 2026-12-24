@@ -80,9 +80,11 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let paths: Option<Vec<&str>> = a.get("paths").as_arr().map(|p| p.iter().filter_map(Json::as_str).collect());
             changed(&SEEN, a.str_arg("root")?, paths, MAX_FILES)
         }
+        // All servers, or only the one asked for: looking for every one can take a moment.
         "available" => Ok(Json::Arr(
             SERVERS
                 .iter()
+                .filter(|s| a.get("server").as_str().is_none_or(|only| only == s.0))
                 .map(|(name, tries, install)| {
                     obj! { "server" => *name, "installed" => program(tries).is_some(), "install" => *install }
                 })
@@ -545,5 +547,6 @@ while True:
         assert!(handle("start", &obj! { "root" => "/", "server" => "sh" }).is_err());
         assert!(handle("send", &obj! { "id" => 999_999, "message" => obj! {} }).is_err());
         assert_eq!(handle("available", &Json::Null).unwrap().as_arr().unwrap().len(), SERVERS.len());
+        assert_eq!(handle("available", &obj! { "server" => "gopls" }).unwrap().as_arr().unwrap().len(), 1);
     }
 }

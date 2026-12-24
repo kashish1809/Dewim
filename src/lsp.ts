@@ -1332,25 +1332,29 @@ async function restartAll() {
   clients.clear();
   restarts.clear();
   hinted.clear();
+  chooseTypeScript();
   servers = fetchServers();
   await Promise.all(old.map((c) => c.stop()));
   await Promise.all(monaco.editor.getModels().map(consider));
 }
 
-async function fetchServers(): Promise<ServerInfo[]> {
+async function fetchServers(server?: string): Promise<ServerInfo[]> {
   try {
-    const list = await call<ServerInfo[]>("lsp.available");
-    // Monaco has its own TypeScript service: with a real server it would only repeat everything.
-    const own = !list.some((s) => s.server === TS_SERVER && s.installed);
-    const ts = monaco.languages.typescript;
-    for (const d of [ts.typescriptDefaults, ts.javascriptDefaults]) {
-      d.setDiagnosticsOptions({ noSemanticValidation: !own, noSyntaxValidation: !own, noSuggestionDiagnostics: !own });
-      if (!own) d.setModeConfiguration?.({}); // read when the first such file opens
-    }
-    return list;
+    return await call<ServerInfo[]>("lsp.available", server ? { server } : {});
   } catch (e) {
     console.warn("lsp.available: " + message(e));
     return [];
+  }
+}
+
+/** Monaco has its own TypeScript service: next to a real server it would only repeat everything. */
+async function chooseTypeScript() {
+  // Asked on its own, as Monaco reads the answer when the first such file opens.
+  const own = !(await fetchServers(TS_SERVER))[0]?.installed;
+  const ts = monaco.languages.typescript;
+  for (const d of [ts.typescriptDefaults, ts.javascriptDefaults]) {
+    d.setDiagnosticsOptions({ noSemanticValidation: !own, noSyntaxValidation: !own, noSuggestionDiagnostics: !own });
+    if (!own) d.setModeConfiguration?.({});
   }
 }
 
@@ -1376,6 +1380,7 @@ async function format() {
 
 export function init(a: App): void {
   app = a;
+  chooseTypeScript();
   servers = fetchServers();
   on<{ id: number; message: any }>("lsp-message", (e) => {
     for (const c of clients.values()) if (c.id === e.id) c.receive(e.message);
