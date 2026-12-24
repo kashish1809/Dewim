@@ -424,4 +424,28 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("b/f")).unwrap(), "2");
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn reading_a_repository_runs_nothing_from_its_config() {
+        let dir = temp("hostile");
+        let root = dir.to_str().unwrap();
+        let mark = dir.join("ran");
+        run(root, &["init", "-q"], QUICK).unwrap();
+        identity(root);
+        fs::write(dir.join("f"), "1\n").unwrap();
+        handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
+        handle("commit", &obj! { "root" => root, "message" => "m" }).unwrap();
+        fs::write(dir.join("f"), "2\n").unwrap();
+        fs::write(dir.join(".gitattributes"), "* diff=x\n").unwrap();
+        let touch = format!("touch '{}'; cat", mark.display());
+        for key in ["core.fsmonitor", "diff.external", "diff.x.command", "diff.x.textconv", "gpg.program", "core.pager"] {
+            run(root, &["config", key, &touch], QUICK).unwrap();
+        }
+        run(root, &["config", "log.showSignature", "true"], QUICK).unwrap();
+        for cmd in ["status", "log", "branches", "diff_texts"] {
+            handle(cmd, &obj! { "root" => root, "path" => "f" }).unwrap();
+            assert!(!mark.exists(), "{cmd} ran a program");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
