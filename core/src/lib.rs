@@ -10,6 +10,7 @@ pub mod latex;
 pub mod lsp;
 pub mod nvim;
 pub mod office;
+pub mod onlyoffice;
 pub mod pty;
 pub mod search;
 pub mod settings;
@@ -45,6 +46,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "lsp" => lsp::handle(name, args),
         "nvim" => nvim::handle(name, args),
         "office" => office::handle(name, args),
+        "onlyoffice" => onlyoffice::handle(name, args),
         "pty" => pty::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
