@@ -89,7 +89,8 @@ function imagePane(name: string) {
     e.preventDefault();
     zoom(scale * Math.exp(-Math.max(-100, Math.min(100, e.deltaY)) / 400), e.clientX, e.clientY);
   }, { passive: false });
-  stage.onkeydown = (e) => {
+  const el = h("div", { class: "viewers" });
+  el.onkeydown = (e) => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.key === "+" || e.key === "=") zoom(scale * 1.25);
     else if (e.key === "-") zoom(scale / 1.25);
@@ -107,7 +108,8 @@ function imagePane(name: string) {
     label,
     button("+", "Zoom in (+)", () => zoom(scale * 1.25)),
     info);
-  return { el: h("div", { class: "viewers" }, bar, stage, note), img, stage, dispose: () => resize.disconnect() };
+  el.append(bar, stage, note);
+  return { el, img, stage, dispose: () => resize.disconnect() };
 }
 
 async function createImageView(path: string): Promise<View> {
