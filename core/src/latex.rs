@@ -504,7 +504,7 @@ mod tests {
             return;
         }
         let d = project("build", &[
-            ("my paper.tex", "\\documentclass{article}\n\\begin{document}\nHello world.\n\nSee \\ref{nope}.\n\\input{parts/part one}\n\\end{document}\n"),
+            ("my paper.tex", "\\documentclass{article}\n\\begin{document}\nHello world.\n\nSee \\ref{nope}.\n\n\\input{parts/part one}\n\\end{document}\n"),
             ("parts/part one.tex", "First line.\n\n\\noindent\\rule{900pt}{1pt}\n\nWarn \\cite{gone}.\n"),
         ]);
         let part = d.join("parts/part one.tex");
