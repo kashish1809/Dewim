@@ -60,7 +60,7 @@ mod imp {
         time::{Duration, Instant},
     };
 
-    /// How long changes are collected. Doubles up to MAX_WINDOW while they keep coming.
+    /// How long changes are collected. Doubles up to MAX_WINDOW while they come without a break.
     const WINDOW: Duration = Duration::from_millis(100);
     const MAX_WINDOW: Duration = Duration::from_millis(800);
     /// Pause between reads, so a program that writes all the time doesn't wake us each time.
@@ -347,7 +347,7 @@ mod imp {
             }
             if self.due.is_some_and(|t| t <= now) {
                 self.due = None;
-                self.busy_until = now + self.window;
+                self.busy_until = now + WINDOW / 2;
                 let paths: Vec<_> = std::mem::take(&mut self.paths).iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 (self.sink)("files-watch", &obj! { "paths" => paths, "git" => self.git, "all" => self.all });
                 (self.git, self.all) = (false, false);
