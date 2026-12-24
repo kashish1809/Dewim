@@ -1,4 +1,5 @@
-// Git side panel: branch, commit, staged and changed files, recent commits.
+// Git side panel: branch, commit, conflicts, staged and changed files, recent
+// commits. A file opens beside the editor as a diff, or as hunks to pick lines from.
 
 import "./git.css";
 import * as monaco from "monaco-editor";
@@ -7,8 +8,11 @@ import { ask, askText } from "./dialog";
 import { h, type App } from "./types";
 
 interface FileState { path: string; index: string; work: string; from?: string }
+type Operation = "am" | "rebase" | "merge" | "cherry-pick" | "revert";
 interface Status {
   repo: boolean;
+  /** What git is in the middle of. */
+  operation: Operation | null;
   top: string;
   branch: string | null;
   upstream: string | null;
@@ -20,15 +24,34 @@ interface Commit { hash: string; short: string; author: string; time: number; su
 interface Stash { hash: string; time: number; subject: string }
 interface CommitInfo { message: string; files: { status: string; path: string; from?: string }[] }
 interface Branch { name: string; current: boolean }
+interface Blame { hash: string; committed: boolean; author: string; time: number; summary: string }
+interface Line { kind: " " | "-" | "+"; text: string; no_newline: boolean }
+interface Hunk { old_start: number; old_count: number; new_start: number; new_count: number; section: string; lines: Line[] }
+interface Hunks { hash: string; created: boolean; hunks: Hunk[] }
 
 const isConflict = (f: FileState) => f.index === "U" || f.work === "U" || ["AA", "DD"].includes(f.index + f.work);
 const isStaged = (f: FileState) => !isConflict(f) && !" ?".includes(f.index);
-const isChanged = (f: FileState) => isConflict(f) || f.work !== " ";
+const isChanged = (f: FileState) => !isConflict(f) && f.work !== " ";
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 // After a rename, both names belong to the change.
 const pathsOf = (files: FileState[]) => files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path]));
 const NAMES: Record<string, string> = {
   M: "Modified", A: "Added", D: "Deleted", R: "Renamed", C: "Copied", T: "Type changed", "?": "Untracked", "!": "Conflict",
 };
+const CONFLICTS: Record<string, string> = {
+  UU: "Changed on both sides", AA: "Added on both sides", DD: "Deleted on both sides", AU: "Added by ours",
+  UA: "Added by theirs", DU: "Deleted by ours, changed by theirs", UD: "Changed by ours, deleted by theirs",
+};
+const OPERATIONS: Record<Operation, string> = {
+  am: "Applying patches", rebase: "Rebasing", merge: "Merging", "cherry-pick": "Cherry-picking", revert: "Reverting",
+};
+/** What ours and theirs stand for. In a rebase it is the other way round from what one expects. */
+function sideName(side: "ours" | "theirs", s: Status): string {
+  const here = s.branch && s.branch !== "(detached)" ? `your branch ${s.branch}` : "the current branch";
+  if (s.operation === "rebase" || s.operation === "am") return side === "ours" ? "the branch you are rebasing onto" : "your commit that is being moved";
+  return side === "ours" ? here : s.operation === "merge" ? "the branch being merged" : "the changes being applied";
+}
 
 export function init(app: App): void {
   const el = h("div", { class: "git" });
@@ -44,6 +67,8 @@ export function init(app: App): void {
   let branchForm: HTMLElement | null = null;
   // The recent commit whose details are open.
   let shown: { hash: string; el: HTMLElement } | null = null;
+  // Shows again what is open beside the editor, when files or the index changed.
+  let updateView: (() => void) | null = null;
 
   async function refresh() {
     const root = app.root();
@@ -62,6 +87,7 @@ export function init(app: App): void {
     } catch (err) {
       if (mine === turn) note((err as Error).message, button("Try again", refresh));
     }
+    updateView?.();
   }
 
   function note(text: string, action?: HTMLElement) {
@@ -160,7 +186,8 @@ export function init(app: App): void {
     const scroll = el.scrollTop;
     const staged = s.files.filter(isStaged);
     const changed = s.files.filter(isChanged);
-    el.replaceChildren(
+    const conflicts = s.files.filter(isConflict);
+    el.replaceChildren(...[
       branchRow(s, branches),
       h("div", { class: "git-row" },
         button(s.behind ? `Pull ${s.behind}` : "Pull", pull, "Pull (fast-forward only)"),
@@ -168,6 +195,8 @@ export function init(app: App): void {
           : s.upstream ? button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push")
           : log.length ? button("Publish", push, "Push this branch for the first time and track it") : null,
         icon("↻", "Refresh", refresh)),
+      s.operation ? operationRow(s.operation, conflicts.length) : null,
+      ...(conflicts.length ? [h("div", { class: "git-head" }, h("span", {}, `Conflicts (${conflicts.length})`)), ...conflicts.map((f) => conflictRow(f, s))] : []),
       message,
       h("div", { class: "git-row" }, button(amending ? "Amend" : "Commit", commit, amending ? "Amend the last commit (Ctrl+Enter)" : "Commit staged changes (Ctrl+Enter)"),
         log.length ? amendBox(log[0]) : null),
@@ -178,7 +207,7 @@ export function init(app: App): void {
       ...stashes.map(stashRow),
       h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
       ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
-    );
+    ].filter((c) => c !== null));
     el.scrollTop = scroll;
     if (focused && el.contains(focused)) focused.focus();
   }
@@ -272,6 +301,52 @@ export function init(app: App): void {
     return row;
   }
 
+  function operationRow(op: Operation, conflicts: number) {
+    const go = button("Continue", () => act("continue", { operation: op }), conflicts ? "Resolve every conflict first" : `Continue the ${op}`);
+    go.disabled = conflicts > 0;
+    return h("div", { class: "git-row git-operation" }, h("span", { class: "git-name" }, OPERATIONS[op]), go,
+      button("Abort", async () => {
+        if (await ask(`Abort the ${op}? Files go back to how they were before it started, and the conflicts you resolved are lost.`, "Abort")) act("abort", { operation: op });
+      }, `Abort the ${op}`, "git-danger"));
+  }
+
+  function conflictRow(f: FileState, s: Status) {
+    const what = CONFLICTS[f.index + f.work] ?? NAMES["!"];
+    const name = fileButton(f, "!");
+    name.title = `${what}: ${f.path}`;
+    name.onclick = () => openConflict(f.path, s.top);
+    const use = (side: "ours" | "theirs") => button(`Use ${side}`, async () => {
+      const deletes = (side === "ours" ? f.index : f.work) === "D" || f.index + f.work === (side === "ours" ? "UA" : "AU");
+      const question = deletes ? `Delete ${f.path}, as ${sideName(side, s)} does?` : `Replace ${f.path} with the version from ${sideName(side, s)}?`;
+      if (await ask(`${question} Changes you made in this file since are lost.`, deletes ? "Delete" : "Replace")) act("conflict_use", { path: f.path, side });
+    }, `Use ${side} for ${f.path}: the version from ${sideName(side, s)}`, "git-small");
+    return h("div", { class: "git-conflict-file" }, h("div", { class: "git-file" }, name),
+      h("div", { class: "git-what" }, what),
+      h("div", { class: "git-row" }, use("ours"), use("theirs"),
+        button("Mark as resolved", () => resolve(f.path), `Mark ${f.path} as resolved, as it is on disk`, "git-small")));
+  }
+
+  async function openConflict(path: string, top: string) {
+    const root = app.root();
+    if (!root) return;
+    const at = await call<{ line: number | null }>("git.conflict_line", { root, path }).catch(() => null);
+    app.openFile(`${top}/${path}`, at?.line ?? undefined);
+  }
+
+  async function resolve(path: string) {
+    const root = app.root();
+    if (!root || busy) return;
+    try {
+      const r = await call<{ resolved: boolean; line?: number | null; missing?: boolean }>("git.conflict_resolve", { root, path });
+      if (r.resolved) return refresh();
+      const problem = r.missing ? `${path} is not on disk, so this records it as deleted.` : `${path} still has a conflict marker in line ${r.line}.`;
+      if (await ask(`${problem} Mark it as resolved anyway?`, "Mark as resolved")) act("conflict_resolve", { path, force: true });
+    } catch (err) {
+      app.toast((err as Error).message, "error");
+      refresh();
+    }
+  }
+
   function section(title: string, files: FileState[], staged: boolean) {
     const all = staged ? icon("−", "Unstage all", () => act("unstage", { paths: pathsOf(files) }))
       : icon("+", "Stage all", () => act("stage", { paths: files.map((f) => f.path) }));
@@ -289,20 +364,20 @@ export function init(app: App): void {
   }
 
   function fileRow(f: FileState, staged: boolean): HTMLElement {
-    const letter = isConflict(f) ? "!" : staged ? f.index : f.work;
+    const letter = staged ? f.index : f.work;
     const row = h("div", { class: "git-file" });
     const name = fileButton(f, letter);
     name.onclick = () => openDiff({ path: f.path, from: staged ? f.from : undefined }, staged ? "staged" : "changes", { staged });
     const normal = () => row.replaceChildren(name,
       ...(staged ? [icon("−", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
         // Git can't bring back an untracked file, so there is no discard for it.
-        ...(letter === "?" || letter === "!" ? [] : [icon("↶", `Discard changes in ${f.path}`, confirm)]),
+        ...(letter === "?" ? [] : [icon("↶", `Discard changes in ${f.path}`, confirm)]),
         icon("+", `Stage ${f.path}`, () => act("stage", { paths: [f.path] })),
       ]));
     // Asked in the row itself: discarding can't be undone.
     const confirm = () => {
       const no = button("Keep", normal, `Keep changes in ${f.path}`);
-      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(f.path.lastIndexOf("/") + 1)}?`),
+      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${baseName(f.path)}?`),
         button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "git-danger"), no);
       no.focus();
     };
@@ -310,16 +385,44 @@ export function init(app: App): void {
     return row;
   }
 
-  async function openDiff(f: { path: string; from?: string }, label: string, side: { staged?: boolean; commit?: string }) {
+  type Shown = { path: string; from?: string };
+  type Side = { staged?: boolean; commit?: string };
+
+  /** Open the changes of a file beside the editor: Monaco's diff, and for files that are not committed yet also the hunks. */
+  async function openDiff(f: Shown, label: string, side: Side) {
+    const body = h("div", { class: "git-body" });
+    let close = await showDiff(f, side, body);
+    if (!close) return;
+    const show = async (hunks: boolean) => {
+      close?.();
+      updateView = close = null;
+      tabs.forEach((t, i) => t.setAttribute("aria-pressed", String(hunks === (i === 1))));
+      if (hunks) updateView = showHunks(f, !!side.staged, body);
+      else close = await showDiff(f, side, body);
+    };
+    const tabs = [["Diff", "Show the file side by side"], ["Hunks", "Show the changes as a list, to pick single lines"]].map(([text, title], i) =>
+      button(text, () => show(i === 1), title, "flat"));
+    tabs[0].setAttribute("aria-pressed", "true");
+    tabs[1].setAttribute("aria-pressed", "false");
+    app.setPreview(`${f.path} (${label})`, h("div", { class: "git-view" }, side.commit ? null : h("div", { class: "git-tabs" }, ...tabs), body), () => {
+      close?.();
+      updateView = null;
+    });
+  }
+
+  /** Returns what to call when it goes away, or null when there is nothing to show. */
+  async function showDiff(f: Shown, side: Side, body: HTMLElement): Promise<(() => void) | null> {
     const root = app.root();
-    if (!root) return;
+    if (!root) return null;
     let texts: { before: string; after: string };
     try {
       texts = await call("git.diff_texts", { root, path: f.path, from: f.from, ...side });
     } catch (err) {
-      return app.toast((err as Error).message, "error");
+      app.toast((err as Error).message, "error");
+      return null;
     }
     const box = h("div", { class: "git-diff" });
+    body.replaceChildren(box);
     // The file name in the address gives Monaco the language.
     const uri = (side: string) =>
       monaco.Uri.from({ scheme: "git-diff", authority: side, path: `/${f.path}`, query: String(++diffs) });
@@ -329,11 +432,117 @@ export function init(app: App): void {
       readOnly: true, originalEditable: false, automaticLayout: true, minimap: { enabled: false },
     });
     editor.setModel({ original, modified });
-    app.setPreview(`${f.path} (${label})`, box, () => {
+    return () => {
       editor.dispose();
       original.dispose();
       modified.dispose();
+    };
+  }
+
+  /** The changes as a list to pick lines from. Returns a function that brings it up to date. */
+  function showHunks(f: Shown, staged: boolean, body: HTMLElement): () => void {
+    const list = h("div", { class: "git-hunks" });
+    body.replaceChildren(list);
+    let current = "";
+    let turn = 0;
+    const update = async () => {
+      const root = app.root();
+      const mine = ++turn;
+      if (!root) return;
+      let d: Hunks;
+      try {
+        d = await call<Hunks>("git.hunks", { root, path: f.path, from: f.from, staged });
+      } catch (err) {
+        if (mine !== turn) return;
+        current = "";
+        return list.replaceChildren(h("p", { class: "git-note" }, (err as Error).message));
+      }
+      // The same change as before: keep what is picked.
+      if (mine !== turn || (current && current === d.hash)) return;
+      current = d.hash;
+      const focused = [...list.children].findIndex((c) => c.contains(document.activeElement));
+      const scroll = list.scrollTop;
+      list.replaceChildren(...(d.hunks.length ? d.hunks.map((hunk, i) => hunkBox(f, staged, d, hunk, i))
+        : [h("p", { class: "git-note" }, `No ${staged ? "staged" : "unstaged"} lines in this file.`)]));
+      list.scrollTop = scroll;
+      // After an action by keyboard, go on with the hunk that took its place.
+      if (focused >= 0) (list.children[Math.min(focused, list.children.length - 1)].querySelector("button") ?? list).focus();
+    };
+    list.tabIndex = -1;
+    update();
+    return update;
+  }
+
+  function hunkBox(f: Shown, staged: boolean, d: Hunks, hunk: Hunk, at: number) {
+    const boxes: HTMLInputElement[] = [];
+    const lineOf = new Map<HTMLInputElement, number>();
+    let last = 0;
+    let [o, n] = [hunk.old_start, hunk.new_start];
+    const rows = hunk.lines.map((line, i) => {
+      const [old, now] = [line.kind === "+" ? "" : String(o++), line.kind === "-" ? "" : String(n++)];
+      const cells = [h("span", { class: "git-number" }, old), h("span", { class: "git-number" }, now),
+        h("code", {}, line.kind + line.text.replace(/\r$/, ""), line.text.endsWith("\r") ? h("span", { class: "git-mark", title: "Windows line ending" }, "␍") : null,
+          line.no_newline ? h("span", { class: "git-mark" }, " no newline at end") : null)];
+      if (line.kind === " ") return h("div", { class: "git-line" }, h("span"), ...cells);
+      const box = h("input", { type: "checkbox" });
+      box.setAttribute("aria-label", `${line.kind === "+" ? `Added line ${now}` : `Removed line ${old}`}: ${line.text}`);
+      const me = boxes.push(box) - 1;
+      lineOf.set(box, i);
+      // One stop for the Tab key per hunk; arrows move between its lines.
+      box.tabIndex = me ? -1 : 0;
+      box.onfocus = () => boxes.forEach((b) => (b.tabIndex = b === box ? 0 : -1));
+      box.onclick = (e) => {
+        if (e.shiftKey) for (let k = Math.min(last, me); k <= Math.max(last, me); k++) boxes[k].checked = box.checked;
+        last = me;
+        sync();
+      };
+      box.onkeydown = (e) => {
+        const to = { ArrowDown: me + 1, ArrowUp: me - 1, Home: 0, End: boxes.length - 1 }[e.key];
+        if (to === undefined || e.ctrlKey || e.altKey || e.metaKey) return;
+        e.preventDefault();
+        const next = boxes[to];
+        if (!next) return;
+        if (e.shiftKey) next.checked = box.checked;
+        next.focus();
+        sync();
+      };
+      // Shift+click picks a range here, and must not select text instead.
+      const onmousedown = (e: MouseEvent) => void (e.shiftKey && e.preventDefault());
+      return h("label", { class: `git-line ${line.kind === "+" ? "git-added" : "git-removed"}`, onmousedown }, box, ...cells);
     });
+
+    const picked = () => boxes.filter((b) => b.checked);
+    const run = async (action: "stage" | "unstage" | "discard") => {
+      // With nothing picked, a button means the whole hunk.
+      const lines = (picked().length ? picked() : boxes).map((b) => lineOf.get(b)!);
+      if (action === "discard" && !(await ask(`Discard ${count(lines.length, "changed line")} in ${f.path}? This can't be undone.`, "Discard"))) return;
+      act("apply_lines", { path: f.path, from: f.from, staged, action, hash: d.hash, hunk: at, lines });
+    };
+    const buttons = (staged ? ["unstage"] as const : d.created ? ["stage"] as const : ["stage", "discard"] as const).map((action) => {
+      const b = button("", () => run(action), "", action === "discard" ? "git-danger" : "");
+      return { b, name: action[0].toUpperCase() + action.slice(1) };
+    });
+    const all = h("input", { type: "checkbox" });
+    all.setAttribute("aria-label", "Pick every changed line of this hunk");
+    all.onchange = () => {
+      boxes.forEach((b) => (b.checked = all.checked));
+      sync();
+    };
+    const sync = () => {
+      const some = picked().length;
+      all.checked = some === boxes.length;
+      all.indeterminate = some > 0 && some < boxes.length;
+      for (const { b, name } of buttons) {
+        b.textContent = some ? `${name} ${count(some, "line")}` : `${name} hunk`;
+        b.title = b.textContent;
+        b.setAttribute("aria-label", `${b.textContent}, ${place}`);
+      }
+    };
+    const place = staged ? `line ${hunk.old_start}` : `line ${hunk.new_start}`;
+    sync();
+    return h("section", { class: "git-hunk" },
+      h("header", {}, all, h("span", { class: "git-name" }, `${place[0].toUpperCase()}${place.slice(1)}  ${hunk.section}`), ...buttons.map(({ b }) => b)),
+      ...rows);
   }
   let diffs = 0;
 
@@ -349,5 +558,84 @@ export function init(app: App): void {
   app.addCommand({ id: "git.show", title: "Show Git", keys: "Ctrl+Shift+G", run: () => app.showPanel("git") });
   app.addCommand({ id: "git.pull", title: "Git: pull", run: pull });
   app.addCommand({ id: "git.push", title: "Git: push", run: push });
+  initBlame(app);
   refresh();
+}
+
+function ago(time: number): string {
+  const seconds = Math.max(0, Date.now() / 1000 - time);
+  const units: [string, number][] = [["year", 31557600], ["month", 2629800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+  const unit = units.find(([, size]) => seconds >= size);
+  return unit ? `${count(Math.floor(seconds / unit[1]), unit[0])} ago` : "just now";
+}
+
+/** Who last changed the line with the cursor, in the status bar. Off until asked for. */
+function initBlame(app: App) {
+  const KEY = "gitBlame";
+  const out = h("span", { class: "git-blame" });
+  document.getElementById("status")?.insertBefore(out, document.getElementById("status-lang"));
+  let on = false;
+  try { on = localStorage.getItem(KEY) === "on"; } catch { /* storage is only a convenience */ }
+  let timer = 0;
+  let running = false;
+  // The file whose text was found to be the same as on disk.
+  let saved: string | null = null;
+
+  const clear = () => {
+    out.textContent = out.title = "";
+  };
+  const later = () => {
+    clearTimeout(timer);
+    clear();
+    if (on) timer = window.setTimeout(show, 300);
+  };
+  const reset = () => {
+    saved = null;
+    later();
+  };
+
+  async function show() {
+    // One at a time: a long history can take a while.
+    if (running) return void (timer = window.setTimeout(show, 300));
+    const [path, at] = [app.activePath(), app.cursor()];
+    if (!path || !at) return;
+    const stale = () => !on || app.activePath() !== path || app.cursor()?.line !== at.line;
+    running = true;
+    try {
+      // Unsaved edits move lines, so git's answer would be about another one.
+      if (saved !== path) {
+        const disk = await call<string>("files.read", { path });
+        const same = (text: string | null) => text?.replace(/\r\n?/g, "\n");
+        if (stale() || same(disk) !== same(app.activeText())) return;
+        saved = path;
+      }
+      const b = await call<Blame>("git.blame", { root: path.slice(0, path.lastIndexOf("/")) || "/", path, line: at.line });
+      if (stale() || saved !== path) return;
+      out.textContent = b.committed ? `${b.author}, ${ago(b.time)}: ${b.summary}` : "Not committed yet";
+      out.title = b.committed ? `${b.hash.slice(0, 8)} · ${b.author} · ${new Date(b.time * 1000).toLocaleString()}\n${b.summary}` : "";
+    } catch {
+      // Not a file git knows, or an empty last line: nothing to show.
+    } finally {
+      running = false;
+    }
+  }
+
+  const watch = (e: monaco.editor.ICodeEditor) => void e.onDidChangeCursorPosition(later);
+  monaco.editor.getEditors().forEach(watch);
+  monaco.editor.onDidCreateEditor(watch);
+  app.on("active", later);
+  app.on("change", reset);
+  app.on("save", reset);
+  window.addEventListener("focus", reset);
+  window.addEventListener("files-changed", reset);
+  app.addCommand({
+    id: "git.toggle_blame",
+    title: "Git: show or hide who last changed the current line",
+    run() {
+      on = !on;
+      try { localStorage.setItem(KEY, on ? "on" : "off"); } catch { /* not remembered */ }
+      app.toast(on ? "The status bar now shows who last changed the current line." : "Line history is off.");
+      later();
+    },
+  });
 }

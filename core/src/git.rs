@@ -4,7 +4,8 @@
 use crate::{Json, Res};
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
+    hash::{DefaultHasher, Hasher},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::{Component, Path},
     process::{Command, Stdio},
     thread,
@@ -15,6 +16,8 @@ const QUICK: Duration = Duration::from_secs(30);
 /// Network commands and commits (hooks can take a while).
 const SLOW: Duration = Duration::from_secs(300);
 const MAX_DIFF: u64 = 10 * 1024 * 1024;
+/// More changed lines than this are too many to pick from.
+const MAX_LINES: usize = 10_000;
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     let root = a.str_arg("root")?;
@@ -29,6 +32,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
     let done = |r: Result<Vec<u8>, String>| r.map(|out| Json::from(text(&out).trim()));
     match cmd {
         "diff_texts" => diff_texts(top, a),
+        "hunks" => file_diff(top, a).map(|d| d.json()),
+        "apply_lines" => done(apply_lines(top, a)),
+        "conflict_line" => Ok(obj! { "line" => marker_line(top, file(a, "path")?)? }),
+        "conflict_use" => done(conflict_use(top, a)),
+        "conflict_resolve" => conflict_resolve(top, a),
+        "continue" | "abort" => done(carry_on(top, a, cmd)),
+        "blame" => blame(top, a),
         "stage" => done(with_paths(top, &["add", "-A"], a)),
         "unstage" => done(with_paths(top, &["reset", "-q"], a)),
         "discard" => {
@@ -227,6 +237,11 @@ fn with_paths(top: &str, args: &[&str], a: &Json) -> Result<Vec<u8>, String> {
     run(top, &all, QUICK)
 }
 
+/// A path inside the repository.
+fn file<'a>(a: &'a Json, key: &str) -> Result<&'a str, String> {
+    Some(a.str_arg(key)?).filter(|p| is_inside(p)).ok_or_else(|| "That file is outside the repository.".into())
+}
+
 fn is_inside(path: &str) -> bool {
     !path.is_empty() && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
@@ -277,16 +292,13 @@ fn status(root: &str) -> Res {
         files.push(f);
     }
     Ok(obj! {
-        "repo" => true, "top" => top, "branch" => branch, "upstream" => upstream,
+        "repo" => true, "operation" => operation(&top)?, "top" => top, "branch" => branch, "upstream" => upstream,
         "ahead" => ahead, "behind" => behind, "files" => files,
     })
 }
 
 fn diff_texts(top: &str, a: &Json) -> Res {
-    let path = a.str_arg("path")?;
-    if !is_inside(path) {
-        return Err("That file is outside the repository.".into());
-    }
+    let path = file(a, "path")?;
     let from = a.get("from").as_str().unwrap_or(path);
     let staged = a.get("staged").as_bool().unwrap_or(false);
     let (before, after) = if !a.get("commit").is_null() {
@@ -412,6 +424,464 @@ fn push(top: &str) -> Res {
         run(top, &["push"], SLOW)?;
     }
     Ok(Json::Null)
+}
+
+// ---------- Parts of a file ----------
+
+struct Line {
+    /// ' ', '-' or '+', as in a diff.
+    kind: u8,
+    text: String,
+    /// The last line of a file that doesn't end with a newline.
+    no_newline: bool,
+}
+
+struct Hunk {
+    /// First line and number of lines on each side.
+    old: (usize, usize),
+    new: (usize, usize),
+    /// What git shows after the line numbers, such as the function name.
+    section: String,
+    lines: Vec<Line>,
+}
+
+#[derive(Default)]
+struct Diff {
+    /// Stands for the exact change that was shown.
+    hash: String,
+    /// The file mode, when the change adds or deletes the whole file.
+    created: Option<String>,
+    deleted: Option<String>,
+    hunks: Vec<Hunk>,
+}
+
+impl Diff {
+    fn json(&self) -> Json {
+        let line = |l: &Line| obj! { "kind" => (l.kind as char).to_string(), "text" => &l.text, "no_newline" => l.no_newline };
+        let hunk = |h: &Hunk| {
+            obj! {
+                "old_start" => h.old.0, "old_count" => h.old.1, "new_start" => h.new.0, "new_count" => h.new.1,
+                "section" => &h.section, "lines" => h.lines.iter().map(line).collect::<Vec<_>>(),
+            }
+        };
+        obj! {
+            "hash" => &self.hash, "created" => self.created.is_some(), "deleted" => self.deleted.is_some(),
+            "hunks" => self.hunks.iter().map(hunk).collect::<Vec<_>>(),
+        }
+    }
+}
+
+/// The staged or unstaged changes of one file.
+fn file_diff(top: &str, a: &Json) -> Result<Diff, String> {
+    let path = file(a, "path")?;
+    let staged = a.get("staged").as_bool().unwrap_or(false);
+    // Spelled out, because the user's config may change any of these.
+    let mut args = vec![
+        "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--no-relative", "--submodule=short",
+        "--full-index", "-U3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/",
+    ];
+    let sides;
+    match a.get("from").as_str() {
+        Some(_) if staged => {
+            // A renamed file is compared with what it was, under its old name.
+            sides = [format!("HEAD:{}", file(a, "from")?), format!(":0:{path}")];
+            args.extend([&sides[0], &sides[1], "--"]);
+        }
+        _ if staged => args.extend(["--cached", "--", path]),
+        _ => {
+            refuse_filter(top, path)?;
+            if run(top, &["ls-files", "--error-unmatch", "--", path], QUICK).is_err() {
+                return untracked_diff(top, path);
+            }
+            args.extend(["--", path]);
+        }
+    }
+    let raw = run(top, &args, QUICK)?;
+    if raw.len() as u64 > MAX_DIFF {
+        return Err("This change is too large to show line by line.".into());
+    }
+    let mut hasher = DefaultHasher::new();
+    hasher.write(&raw);
+    Ok(Diff { hash: format!("{:016x}", hasher.finish()), ..parse_diff(&raw)? })
+}
+
+/// Git has no diff for a file it doesn't know yet, so every line counts as added.
+fn untracked_diff(top: &str, path: &str) -> Result<Diff, String> {
+    let full = Path::new(top).join(path);
+    let Ok(m) = fs::symlink_metadata(&full) else { return Ok(Diff::default()) };
+    if !m.is_file() {
+        return Err("This is not a regular file, so it has no lines to pick from.".into());
+    }
+    if m.len() > MAX_DIFF {
+        return Err("This file is too large to show line by line.".into());
+    }
+    // Stored the way `git add` would, with line endings converted.
+    let id = text(&run(top, &["hash-object", "-w", "--", path], QUICK)?).trim().to_owned();
+    let data = blob(top, &id)?.unwrap_or_default();
+    if data.contains(&0) {
+        return Err(BINARY.into());
+    }
+    let mut lines = Vec::new();
+    for l in data.split_inclusive(|b| *b == b'\n') {
+        let end = l.strip_suffix(b"\n");
+        lines.push(Line { kind: b'+', text: utf8(end.unwrap_or(l))?, no_newline: end.is_none() });
+    }
+    if lines.len() > MAX_LINES {
+        return Err(TOO_MANY.into());
+    }
+    let hunk = Hunk { old: (0, 0), new: (1, lines.len()), section: String::new(), lines };
+    let mode = if executable(top, &m) { "100755" } else { "100644" };
+    let hunks = if hunk.lines.is_empty() { vec![] } else { vec![hunk] };
+    Ok(Diff { hash: format!("{id}-{mode}"), created: Some(mode.into()), deleted: None, hunks })
+}
+
+#[cfg(unix)]
+fn executable(top: &str, m: &fs::Metadata) -> bool {
+    // On some file systems every file looks executable, and git is told to ignore that.
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o100 != 0
+        && !run(top, &["config", "--type=bool", "--get", "core.filemode"], QUICK).is_ok_and(|v| v.starts_with(b"false"))
+}
+#[cfg(not(unix))]
+fn executable(_top: &str, _m: &fs::Metadata) -> bool {
+    false
+}
+
+const BINARY: &str = "This is a binary file, so it has no lines to pick from.";
+const TOO_MANY: &str = "This change has too many lines to pick from. Use the whole file instead.";
+
+fn utf8(b: &[u8]) -> Result<String, String> {
+    String::from_utf8(b.to_vec()).map_err(|_| "This file is not UTF-8 text, so only the whole file can be staged or discarded.".into())
+}
+
+fn parse_diff(raw: &[u8]) -> Result<Diff, String> {
+    let bad = || "Git's description of this change could not be read.".to_string();
+    let mut d = Diff::default();
+    let mut lines = raw.split(|b| *b == b'\n').peekable();
+    let (mut files, mut total) = (0, 0);
+    while let Some(l) = lines.next() {
+        if !l.starts_with(b"@@ ") {
+            // Names are quoted if they hold a newline, so these can't come from one.
+            let head = text(l);
+            if head.starts_with("diff --cc ") || head.starts_with("* Unmerged path ") {
+                return Err("This file is in conflict. Resolve that first.".into());
+            }
+            files += usize::from(head.starts_with("diff --git "));
+            if files > 1 {
+                return Err("This change replaces the file with one of another kind, so only the whole file can be staged or discarded.".into());
+            }
+            if head.starts_with("Binary files ") {
+                return Err(BINARY.into());
+            }
+            if let Some(mode) = head.strip_prefix("new file mode ") {
+                d.created = Some(mode.into());
+            } else if let Some(mode) = head.strip_prefix("deleted file mode ") {
+                d.deleted = Some(mode.into());
+            }
+            // The type of file is in one of the mode lines, or at the end of the index line.
+            let mode_line = ["new file mode ", "deleted file mode ", "index "].iter().any(|p| head.starts_with(p));
+            if mode_line && (head.ends_with(" 120000") || head.ends_with(" 160000")) {
+                return Err("This is a link or a submodule, so it has no lines to pick from.".into());
+            }
+            continue;
+        }
+        let head = text(l);
+        let mut parts = head.splitn(5, ' ');
+        let mut range = |sign| {
+            let r = parts.nth(usize::from(sign == '-'))?.strip_prefix(sign)?;
+            let (start, count) = r.split_once(',').unwrap_or((r, "1"));
+            Some((start.parse::<usize>().ok()?, count.parse::<usize>().ok()?))
+        };
+        let (old, new) = (range('-').ok_or_else(bad)?, range('+').ok_or_else(bad)?);
+        let mut h = Hunk { old, new, section: parts.nth(1).unwrap_or("").into(), lines: vec![] };
+        let (mut o, mut n) = (old.1, new.1);
+        while o > 0 || n > 0 || lines.peek().is_some_and(|l| l.starts_with(b"\\")) {
+            let l = lines.next().ok_or_else(bad)?;
+            // With diff.suppressBlankEmpty an empty context line has no space in front.
+            let (kind, rest) = l.split_first().map_or((b' ', l), |(k, rest)| (*k, rest));
+            if kind == b'\\' {
+                h.lines.last_mut().ok_or_else(bad)?.no_newline = true;
+                continue;
+            }
+            if !b" -+".contains(&kind) {
+                return Err(bad());
+            }
+            o = o.checked_sub(usize::from(kind != b'+')).ok_or_else(bad)?;
+            n = n.checked_sub(usize::from(kind != b'-')).ok_or_else(bad)?;
+            h.lines.push(Line { kind, text: utf8(rest)?, no_newline: false });
+        }
+        total += h.lines.len();
+        if total > MAX_LINES {
+            return Err(TOO_MANY.into());
+        }
+        d.hunks.push(h);
+    }
+    Ok(d)
+}
+
+/// Stage, unstage or discard some changed lines of one hunk.
+fn apply_lines(top: &str, a: &Json) -> Result<Vec<u8>, String> {
+    let staged = a.get("staged").as_bool().unwrap_or(false);
+    // Undoing works backwards from the side that has the change.
+    let mut args = vec!["apply", "--whitespace=nowarn", "--no-ignore-whitespace"];
+    let reverse = match (a.str_arg("action")?, staged) {
+        ("stage", false) => false,
+        ("unstage", true) | ("discard", false) => true,
+        _ => return Err("That can't be done with these lines.".into()),
+    };
+    let index = staged || !reverse;
+    args.extend(index.then_some("--cached"));
+    args.extend(reverse.then_some("--reverse"));
+    args.push("-");
+
+    let path = file(a, "path")?;
+    let d = file_diff(top, a)?;
+    if a.str_arg("hash")? != d.hash {
+        return Err("The file has changed since its lines were shown. Look at them again.".into());
+    }
+    let at = usize::try_from(a.int_arg("hunk")?).ok().filter(|i| *i < d.hunks.len()).ok_or("There is no such change.")?;
+    let lines = &d.hunks[at].lines;
+    let mut picked = vec![false; lines.len()];
+    for i in a.get("lines").as_arr().unwrap_or(&[]) {
+        let i = i.as_i64().and_then(|i| usize::try_from(i).ok()).filter(|i| lines.get(*i).is_some_and(|l| l.kind != b' '));
+        picked[i.ok_or("That line has no change.")?] = true;
+    }
+    if !picked.contains(&true) {
+        return Err("Pick at least one changed line.".into());
+    }
+    if !index {
+        if d.created.is_some() {
+            return Err("Git has no earlier version of this file, so nothing in it can be discarded.".into());
+        }
+        if d.deleted.is_none() {
+            refuse_rewrite(top, path)?;
+        }
+    }
+    run_in(top, &args, &patch(&d, path, at, &picked, reverse), QUICK)
+}
+
+/// A patch with only the picked lines of one hunk.
+fn patch(d: &Diff, path: &str, at: usize, picked: &[bool], reverse: bool) -> Vec<u8> {
+    let h = &d.hunks[at];
+    // The patch must fit the file as it is now. There, changes that are not picked are ordinary
+    // lines; those of the other side are left out.
+    let (here, other, start) = if reverse { (b'+', b'-', h.new.0) } else { (b'-', b'+', h.old.0) };
+    let mut lines: Vec<(u8, &str, bool)> = Vec::new();
+    for i in in_pairs(&h.lines) {
+        let l = &h.lines[i];
+        let kind = if picked[i] { l.kind } else if l.kind == other { continue } else { b' ' };
+        lines.push((kind, &l.text, l.no_newline));
+    }
+    // A line without a newline that is no longer the last one gets one.
+    let last = lines.iter().rposition(|l| l.0 != here).unwrap_or(0);
+    for i in (0..last).rev().filter(|i| lines[*i].2).collect::<Vec<_>>() {
+        if lines[i].0 == other {
+            lines[i].2 = false;
+        } else if lines[i].0 == b' ' {
+            lines[i].0 = here;
+            lines.insert(i + 1, (other, lines[i].1, false));
+        }
+    }
+    let n_here = lines.iter().filter(|l| l.0 != other).count();
+    let n_after = lines.iter().filter(|l| l.0 != here).count();
+    let now = (start, n_here);
+    let after = (if n_after == 0 { 0 } else { start.max(1) }, n_after);
+    let (old, new) = if reverse { (after, now) } else { (now, after) };
+
+    let (a, b) = (quote("a/", path), quote("b/", path));
+    let mut out = format!("diff --git {a} {b}\n");
+    // Part of a new or deleted file is a change to a file that exists, unless nothing is left of it.
+    let created = d.created.as_ref().filter(|_| !reverse || n_after == 0);
+    let deleted = d.deleted.as_ref().filter(|_| reverse || n_after == 0);
+    if let Some(mode) = created {
+        out += &format!("new file mode {mode}\n--- /dev/null\n+++ {b}\n");
+    } else if let Some(mode) = deleted {
+        out += &format!("deleted file mode {mode}\n--- {a}\n+++ /dev/null\n");
+    } else {
+        out += &format!("--- {a}\n+++ {b}\n");
+    }
+    out += &format!("@@ -{},{} +{},{} @@\n", old.0, old.1, new.0, new.1);
+    for (kind, text, no_newline) in lines {
+        out.push(kind as char);
+        out += text;
+        out += if no_newline { "\n\\ No newline at end of file\n" } else { "\n" };
+    }
+    out.into_bytes()
+}
+
+/// The order of a hunk's lines in a patch. Where lines are replaced, the first new line is taken to
+/// replace the first old one and so on, so that a picked pair stays in its place among the others.
+fn in_pairs(lines: &[Line]) -> Vec<usize> {
+    let run = |from: usize, kind: u8| lines[from..].iter().take_while(|l| l.kind == kind).count();
+    let mut out = Vec::with_capacity(lines.len());
+    while out.len() < lines.len() {
+        let i = out.len();
+        let old = run(i, b'-');
+        let new = run(i + old, b'+');
+        if old + new == 0 {
+            out.push(i);
+        }
+        for k in 0..old.max(new) {
+            out.extend((k < old).then_some(i + k));
+            out.extend((k < new).then_some(i + old + k));
+        }
+    }
+    out
+}
+
+/// A name in a patch, quoted the way git reads it, so any name is safe.
+fn quote(prefix: &str, path: &str) -> String {
+    let mut out = format!("\"{prefix}");
+    for c in path.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_ascii_control() => out += &format!("\\{:03o}", c as u32),
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+fn attribute(top: &str, name: &str, path: &str) -> Result<Option<String>, String> {
+    let out = text(&run(top, &["check-attr", "-z", name, "--", path], QUICK)?);
+    let value = out.split('\0').nth(2).unwrap_or("");
+    Ok(Some(value.to_owned()).filter(|v| !["", "unspecified", "unset", "set"].contains(&v.as_str())))
+}
+
+/// A filter (such as LFS) is a program named in the config, and works on whole files.
+fn refuse_filter(top: &str, path: &str) -> Result<(), String> {
+    let Some(name) = attribute(top, "filter", path)? else { return Ok(()) };
+    let has = |k: &str| run(top, &["config", "--get", &format!("filter.{name}.{k}")], QUICK).is_ok();
+    if ["clean", "smudge", "process"].into_iter().any(has) {
+        return Err(format!("This file goes through the Git filter \"{name}\", so only the whole file can be staged or discarded."));
+    }
+    Ok(())
+}
+
+/// Git writes the whole file again when it changes a part, with the line endings from its settings.
+/// Refuse if that would touch other lines.
+fn refuse_rewrite(top: &str, path: &str) -> Result<(), String> {
+    let id = text(&run(top, &["hash-object", "-w", "--", path], QUICK)?);
+    let again = run(top, &["cat-file", "--filters", &format!("--path={path}"), id.trim()], QUICK)?;
+    if work_file(&Path::new(top).join(path))?.unwrap_or_default() != again {
+        return Err("The line endings in this file are not the ones Git is set to write here (core.autocrlf or .gitattributes), \
+            so discarding a part would change every line. Discard the whole file, or edit it."
+            .into());
+    }
+    Ok(())
+}
+
+// ---------- Conflicts ----------
+
+/// What git is in the middle of; also the name of the command that continues it.
+fn operation(top: &str) -> Result<Option<&'static str>, String> {
+    let dir = text(&run(top, &["rev-parse", "--absolute-git-dir"], QUICK)?);
+    let dir = Path::new(dir.trim_end_matches('\n'));
+    // A rebase picks commits, so it comes first.
+    let marks = [
+        ("rebase-apply/applying", "am"), ("rebase-apply", "rebase"), ("rebase-merge", "rebase"),
+        ("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
+    ];
+    Ok(marks.iter().find(|(name, _)| dir.join(name).exists()).map(|(_, op)| *op))
+}
+
+/// Entries of files in conflict: mode, id and stage, then the name. Stage 2 is ours, 3 is theirs.
+fn unmerged(top: &str, paths: &[&str]) -> Result<Vec<String>, String> {
+    let args: Vec<&str> = ["ls-files", "-u", "-z", "--"].iter().chain(paths).copied().collect();
+    Ok(text(&run(top, &args, QUICK)?).split_terminator('\0').map(str::to_owned).collect())
+}
+
+fn conflict_of(top: &str, path: &str) -> Result<Vec<String>, String> {
+    let entries = unmerged(top, &[path])?;
+    if entries.is_empty() {
+        return Err("This file is not in conflict any more.".into());
+    }
+    if entries.iter().any(|e| e.starts_with("160000 ")) {
+        return Err("This is a submodule. Resolve it in a terminal.".into());
+    }
+    Ok(entries)
+}
+
+/// Take one side as a whole. If that side deleted the file, so do we.
+fn conflict_use(top: &str, a: &Json) -> Result<Vec<u8>, String> {
+    let path = file(a, "path")?;
+    let (stage, option) = match a.str_arg("side")? {
+        "ours" => (" 2\t", "--ours"),
+        "theirs" => (" 3\t", "--theirs"),
+        _ => return Err("Choose ours or theirs.".into()),
+    };
+    if !conflict_of(top, path)?.iter().any(|e| e.contains(stage)) {
+        return run(top, &["rm", "-q", "--", path], QUICK);
+    }
+    run(top, &["checkout", "-q", option, "--", path], QUICK)?;
+    run(top, &["add", "--", path], QUICK)
+}
+
+/// Accept the file as it is on disk. Without "force", first says what looks unfinished.
+fn conflict_resolve(top: &str, a: &Json) -> Res {
+    let path = file(a, "path")?;
+    conflict_of(top, path)?;
+    if !a.get("force").as_bool().unwrap_or(false) {
+        let line = marker_line(top, path)?;
+        let missing = fs::symlink_metadata(Path::new(top).join(path)).is_err();
+        if missing || line.is_some() {
+            return Ok(obj! { "resolved" => false, "line" => line, "missing" => missing });
+        }
+    }
+    run(top, &["add", "-A", "--", path], QUICK)?;
+    Ok(obj! { "resolved" => true })
+}
+
+/// The first line with a conflict marker. "=======" alone is common in ordinary text.
+fn marker_line(top: &str, path: &str) -> Result<Option<usize>, String> {
+    let full = Path::new(top).join(path);
+    if !fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    let size = attribute(top, "conflict-marker-size", path)?.and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(7usize);
+    let marks = [vec![b'<'; size], vec![b'>'; size]];
+    let is_marker = |l: &[u8]| marks.iter().any(|m| l.strip_prefix(&m[..]).is_some_and(|r| matches!(r.first(), None | Some(b' ' | b'\r'))));
+    let reader = BufReader::new(fs::File::open(&full).map_err(|e| e.to_string())?);
+    for (i, line) in reader.split(b'\n').enumerate() {
+        if is_marker(&line.map_err(|e| e.to_string())?) {
+            return Ok(Some(i + 1));
+        }
+    }
+    Ok(None)
+}
+
+/// Continue or abort what git is in the middle of.
+fn carry_on(top: &str, a: &Json, how: &str) -> Result<Vec<u8>, String> {
+    let op = operation(top)?.filter(|op| a.get("operation").as_str() == Some(op));
+    let op = op.ok_or("That is not in progress any more.")?;
+    if how == "abort" {
+        return run(top, &[op, "--abort"], SLOW);
+    }
+    if !unmerged(top, &[])?.is_empty() {
+        return Err("Some files are still in conflict. Resolve them first.".into());
+    }
+    // These two refuse to go on when nothing of the commit is left; rebase does it by itself.
+    let nothing_left = || run(top, &["diff", "--cached", "--quiet", "--no-ext-diff"], QUICK).is_ok();
+    let how = if matches!(op, "cherry-pick" | "revert") && nothing_left() { "--skip" } else { "--continue" };
+    run(top, &[op, how], SLOW).map_err(|e| match unmerged(top, &[]) {
+        Ok(files) if !files.is_empty() => "The next commit has conflicts too. Resolve them, then continue.".into(),
+        _ => e,
+    })
+}
+
+// ---------- Blame ----------
+
+/// Who last changed a line of the saved file. The path may be absolute here.
+fn blame(top: &str, a: &Json) -> Res {
+    let path = a.str_arg("path")?;
+    let line = a.int_arg("line")?.max(1);
+    refuse_filter(top, path)?;
+    let out = text(&run(top, &["blame", "--porcelain", "--no-textconv", "-L", &format!("{line},{line}"), "--", path], QUICK)?);
+    let get = |key: &str| out.lines().take_while(|l| !l.starts_with('\t')).find_map(|l| l.strip_prefix(key)).unwrap_or("");
+    let hash = out.split(' ').next().unwrap_or("");
+    Ok(obj! {
+        "hash" => hash, "committed" => hash.bytes().any(|b| b != b'0'),
+        "author" => get("author "), "time" => get("author-time ").parse::<i64>().unwrap_or(0), "summary" => get("summary "),
+    })
 }
 
 #[cfg(test)]
@@ -701,10 +1171,497 @@ mod tests {
         }
         run(root, &["config", "log.showSignature", "true"], QUICK).unwrap();
         let head = text(&run(root, &["rev-parse", "HEAD"], QUICK).unwrap());
-        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes", "remotes"] {
-            handle(cmd, &obj! { "root" => root, "path" => "f", "hash" => head.trim() }).unwrap();
+        let args = obj! { "root" => root, "path" => "f", "hash" => head.trim(), "line" => 1 };
+        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes", "remotes", "hunks", "blame"] {
+            handle(cmd, &args).unwrap();
             assert!(!mark.exists(), "{cmd} ran a program");
         }
+        fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
+        run(root, &["config", "filter.x.clean", &touch], QUICK).unwrap();
+        for cmd in ["hunks", "blame"] {
+            assert!(handle(cmd, &args).unwrap_err().contains("filter \"x\""));
+            assert!(!mark.exists(), "{cmd} ran a filter");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- Parts of a file ----------
+
+    fn repo(name: &str) -> (PathBuf, String) {
+        let dir = temp(name);
+        let root = dir.to_str().unwrap().to_owned();
+        run(&root, &["init", "-q", "-b", "main"], QUICK).unwrap();
+        identity(&root);
+        (dir, root)
+    }
+    fn commit_all(root: &str) {
+        run(root, &["add", "-A"], QUICK).unwrap();
+        run(root, &["commit", "-q", "--allow-empty", "-m", "m"], QUICK).unwrap();
+    }
+    fn index(root: &str, path: &str) -> Option<String> {
+        blob(root, &format!(":0:{path}")).unwrap().map(|b| String::from_utf8(b).unwrap())
+    }
+    fn hunks(root: &str, path: &str, staged: bool) -> Result<Json, String> {
+        handle("hunks", &obj! { "root" => root, "path" => path, "staged" => staged })
+    }
+    /// The changed lines of a hunk, by number.
+    fn changed(h: &Json) -> Vec<usize> {
+        let lines = h.get("lines").as_arr().unwrap();
+        (0..lines.len()).filter(|i| lines[*i].get("kind").as_str() != Some(" ")).collect()
+    }
+    fn apply(root: &str, path: &str, action: &str, d: &Json, hunk: usize, lines: Vec<usize>) -> Result<Json, String> {
+        handle("apply_lines", &obj! {
+            "root" => root, "path" => path, "staged" => action == "unstage", "action" => action,
+            "hash" => d.get("hash").as_str(), "hunk" => hunk, "lines" => lines,
+        })
+    }
+    /// Apply the changed lines of the first hunk that are given by their text, such as "+x".
+    fn pick(root: &str, path: &str, action: &str, want: &[&str]) -> Result<Json, String> {
+        let d = hunks(root, path, action == "unstage")?;
+        let h = &d.get("hunks").as_arr().unwrap()[0];
+        let lines = h.get("lines").as_arr().unwrap();
+        let name = |i: usize| format!("{}{}", lines[i].get("kind").as_str().unwrap(), lines[i].get("text").as_str().unwrap());
+        apply(root, path, action, &d, 0, changed(h).into_iter().filter(|i| want.is_empty() || want.contains(&&*name(*i))).collect())
+    }
+
+    /// xorshift: the same edits on every run.
+    struct Random(u64, usize);
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 20) as usize % n
+        }
+        fn line(&mut self) -> String {
+            ["a", "b", "c", "", " x", "@@ -1 +1 @@", "-- z", "\\ No newline at end of file", "é日"][self.below(self.1)].to_owned()
+        }
+        fn file(&mut self) -> Vec<String> {
+            let n = self.below(40);
+            (0..n).map(|_| self.line()).collect()
+        }
+        fn edit(&mut self, old: &[String]) -> Vec<String> {
+            let mut out = old.to_vec();
+            for _ in 0..1 + self.below(5) {
+                let at = self.below(out.len() + 1);
+                let end = (at + self.below(4)).min(out.len());
+                let n = self.below(4);
+                let new: Vec<_> = (0..n).map(|_| self.line()).collect();
+                out.splice(at..end, new);
+            }
+            out
+        }
+        fn join(&mut self, lines: &[String], eol: &str) -> String {
+            let text = lines.join(eol);
+            // An empty last line without a newline is not a line at all.
+            if lines.last().is_some_and(|l| l.is_empty()) || (!lines.is_empty() && self.below(3) > 0) { text + eol } else { text }
+        }
+    }
+
+    /// What picking lines must lead to, worked out on whole files instead of patches.
+    fn expected(old: &str, new: &str, hunk: &Json, picked: &[usize], undo: bool) -> String {
+        let split = |t: &str| t.split_inclusive('\n').map(str::to_owned).collect::<Vec<String>>();
+        let (old, new) = (split(old), split(new));
+        let start = |k: &str| (hunk.get(k).as_i64().unwrap() as usize).max(1) - 1;
+        let (mut o, mut n) = (start("old_start"), start("new_start"));
+        let (mut out, from) = if undo { (new[..n].to_vec(), &new) } else { (old[..o].to_vec(), &old) };
+        let lines = hunk.get("lines").as_arr().unwrap();
+        let kind = |i: usize| lines.get(i).and_then(|l| l.get("kind").as_str()).unwrap_or(" ");
+        let mut i = 0;
+        while i < lines.len() {
+            if kind(i) == " " {
+                assert_eq!(old[o], new[n]);
+                out.push(old[o].clone());
+                (i, o, n) = (i + 1, o + 1, n + 1);
+                continue;
+            }
+            let olds = (i..).take_while(|i| kind(*i) == "-").count();
+            let news = (i + olds..).take_while(|i| kind(*i) == "+").count();
+            for k in 0..olds.max(news) {
+                // An old line is there unless its removal counts; a new line only if its addition does.
+                if k < olds && picked.contains(&(i + k)) == undo { out.push(old[o + k].clone()) }
+                if k < news && picked.contains(&(i + olds + k)) != undo { out.push(new[n + k].clone()) }
+            }
+            (i, o, n) = (i + olds + news, o + olds, n + news);
+        }
+        out.extend_from_slice(&from[if undo { n } else { o }..]);
+        let last = out.len().saturating_sub(1);
+        out[..last].iter_mut().filter(|l| !l.ends_with('\n')).for_each(|l| l.push('\n'));
+        out.concat()
+    }
+
+    #[test]
+    fn random_picks_give_exactly_those_lines() {
+        let (dir, root) = repo("random");
+        let root = &root[..];
+        let mut r = Random(0x9e37_79b9_7f4a_7c15, 9);
+        let (mut done, mut parts) = ([0; 3], 0);
+        for round in 0..45 {
+            // With only two different lines, a patch would also fit in wrong places.
+            r.1 = [9, 2][round % 2];
+            let path = ["f", "a b", "q\"\\\t.txt"][round % 3];
+            let work = || fs::read_to_string(dir.join(path)).ok();
+            let eol = if round % 4 == 3 { "\r\n" } else { "\n" };
+            let base = r.file();
+            let next = r.edit(&base);
+            let last = r.edit(&next);
+            let head = r.join(&base, eol);
+            fs::write(dir.join(path), &head).unwrap();
+            commit_all(root);
+            fs::write(dir.join(path), r.join(&next, eol)).unwrap();
+            run(root, &["add", "-A"], QUICK).unwrap();
+            fs::write(dir.join(path), r.join(&last, eol)).unwrap();
+            for _ in 0..6 {
+                let what = r.below(3);
+                let action = ["stage", "unstage", "discard"][what];
+                let d = hunks(root, path, action == "unstage").unwrap();
+                let list = d.get("hunks").as_arr().unwrap();
+                if list.is_empty() {
+                    continue;
+                }
+                let at = r.below(list.len());
+                let all = changed(&list[at]);
+                let mut lines: Vec<usize> = all.iter().copied().filter(|_| r.below(2) == 0).collect();
+                if lines.is_empty() {
+                    lines.clone_from(&all);
+                }
+                parts += usize::from(lines.len() < all.len());
+                done[what] += 1;
+                let (staged, on_disk) = (index(root, path).unwrap(), work().unwrap());
+                let want = match action {
+                    "stage" => (expected(&staged, &on_disk, &list[at], &lines, false), on_disk.clone()),
+                    "unstage" => (expected(&head, &staged, &list[at], &lines, true), on_disk.clone()),
+                    _ => (staged.clone(), expected(&staged, &on_disk, &list[at], &lines, true)),
+                };
+                apply(root, path, action, &d, at, lines.clone()).unwrap_or_else(|e| panic!("round {round}: {action} {lines:?} of {}: {e}", list[at]));
+                assert_eq!((index(root, path).unwrap(), work().unwrap()), want, "round {round}: {action} {lines:?} of {}", list[at]);
+            }
+            // Staging what is left hunk by hunk leaves nothing for git diff.
+            while let Some(h) = hunks(root, path, false).unwrap().get("hunks").as_arr().unwrap().first() {
+                apply(root, path, "stage", &hunks(root, path, false).unwrap(), 0, changed(h)).unwrap();
+            }
+            assert_eq!(run(root, &["diff"], QUICK).unwrap(), b"");
+        }
+        assert!(done.iter().all(|n| *n > 40) && parts > 120, "{done:?} {parts}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lines_of_new_deleted_and_renamed_files() {
+        let (dir, root) = repo("kinds");
+        let root = &root[..];
+        let put = |n: &str, t: &str| fs::write(dir.join(n), t).unwrap();
+        let get = |n: &str| fs::read_to_string(dir.join(n)).ok();
+        put("keep", "");
+        commit_all(root);
+
+        // Untracked, with a name that needs care, and one git was only told about
+        for name in ["-new \"a\"\n é.txt", "told"] {
+            put(name, "1\n2\n3");
+            if name == "told" {
+                run(root, &["add", "-N", name], QUICK).unwrap();
+            }
+            assert!(hunks(root, name, false).unwrap().get("created").as_bool().unwrap());
+            assert!(pick(root, name, "discard", &["+1"]).unwrap_err().contains("no earlier version"));
+            pick(root, name, "stage", &["+2"]).unwrap();
+            assert_eq!(index(root, name).as_deref(), Some("2\n"));
+            pick(root, name, "stage", &["+3"]).unwrap();
+            assert_eq!(index(root, name).as_deref(), Some("2\n3"));
+            pick(root, name, "unstage", &["+2"]).unwrap();
+            assert_eq!(index(root, name).as_deref(), Some("3"));
+            pick(root, name, "unstage", &[]).unwrap();
+            assert_eq!((index(root, name), get(name).as_deref()), (None, Some("1\n2\n3")));
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+
+        // Deleted on disk
+        put("d", "1\n2\n3\n");
+        commit_all(root);
+        fs::remove_file(dir.join("d")).unwrap();
+        pick(root, "d", "stage", &["-2"]).unwrap();
+        assert_eq!(index(root, "d").as_deref(), Some("1\n3\n"));
+        pick(root, "d", "discard", &["-3"]).unwrap();
+        assert_eq!(get("d").as_deref(), Some("3\n"));
+        pick(root, "d", "stage", &[]).unwrap();
+        assert_eq!(index(root, "d").as_deref(), Some("3\n"));
+        run(root, &["rm", "-q", "-f", "d"], QUICK).unwrap();
+        pick(root, "d", "unstage", &["-1", "-2"]).unwrap();
+        assert_eq!((index(root, "d").as_deref(), get("d")), (Some("1\n2\n"), None));
+        pick(root, "d", "stage", &[]).unwrap();
+        assert_eq!((index(root, "d"), files(root)), (None, vec!["D  d".to_owned()]));
+        pick(root, "d", "unstage", &[]).unwrap();
+        pick(root, "d", "discard", &[]).unwrap();
+        assert_eq!((files(root), get("d").as_deref()), (vec![], Some("1\n2\n3\n")));
+
+        // Renamed and changed: the new name stays
+        put("old", "1\n2\n3\n4\n5\n6\n");
+        commit_all(root);
+        run(root, &["mv", "old", "now"], QUICK).unwrap();
+        put("now", "1\n2\nX\n4\n5\nY\n");
+        run(root, &["add", "-A"], QUICK).unwrap();
+        let a = |more: Json| {
+            let mut m = obj! { "root" => root, "path" => "now", "from" => "old", "staged" => true, "action" => "unstage" };
+            if let (Json::Obj(m), Json::Obj(more)) = (&mut m, more) { m.extend(more) }
+            m
+        };
+        let d = handle("hunks", &a(obj! {})).unwrap();
+        let list = changed(&d.get("hunks").as_arr().unwrap()[0]);
+        assert_eq!(list.len(), 4);
+        handle("apply_lines", &a(obj! { "hash" => d.get("hash").as_str(), "hunk" => 0, "lines" => list[..2].to_vec() })).unwrap();
+        assert_eq!(index(root, "now").as_deref(), Some("1\n2\n3\n4\n5\nY\n"));
+        assert_eq!(index(root, "old"), None);
+        assert!(handle("hunks", &a(obj! { "from" => "../x" })).is_err());
+
+        // A file on disk that became executable stays so
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            put("run", "1\n");
+            fs::set_permissions(dir.join("run"), PermissionsExt::from_mode(0o755)).unwrap();
+            pick(root, "run", "stage", &[]).unwrap();
+            assert!(text(&run(root, &["ls-files", "-s", "run"], QUICK).unwrap()).starts_with("100755 "));
+            put("run", "1\n2\n");
+            pick(root, "run", "discard", &[]).unwrap();
+            assert_eq!(fs::metadata(dir.join("run")).unwrap().permissions().mode() & 0o111, 0o111);
+            std::os::unix::fs::symlink("keep", dir.join("link")).unwrap();
+            assert!(hunks(root, "link", false).is_err());
+            run(root, &["add", "link"], QUICK).unwrap();
+            assert!(hunks(root, "link", true).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_line_keeps_its_place() {
+        let (dir, root) = repo("place");
+        let root = &root[..];
+        let put = |t: &str| fs::write(dir.join("f"), t).unwrap();
+        put("1\na\nb\nc");
+        commit_all(root);
+        put("1\nA\nB\nC\n");
+        pick(root, "f", "stage", &["-a", "+A"]).unwrap();
+        assert_eq!(index(root, "f").as_deref(), Some("1\nA\nb\nc"));
+        pick(root, "f", "discard", &["-c", "+C"]).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("f")).unwrap(), "1\nA\nB\nc");
+        // The last line had no newline, and now something follows it.
+        put("1\nA\nb\nc\nd");
+        pick(root, "f", "stage", &["+d"]).unwrap();
+        assert_eq!(index(root, "f").as_deref(), Some("1\nA\nb\nc\nd"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_what_it_can_not_do_exactly() {
+        let (dir, root) = repo("refuse");
+        let root = &root[..];
+        let put = |n: &str, t: &[u8]| fs::write(dir.join(n), t).unwrap();
+        let get = |n: &str| fs::read(dir.join(n)).unwrap();
+        put("f", b"1\n2\n");
+        put("latin", b"caf\xe9\n");
+        put("bin", b"1\0");
+        commit_all(root);
+        // Config that changes how diffs look or how loosely patches fit
+        for (k, v) in [
+            ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.context", "0"), ("diff.suppressBlankEmpty", "true"),
+            ("diff.renames", "copies"), ("color.ui", "always"), ("apply.whitespace", "fix"), ("apply.ignoreWhitespace", "change"), ("core.quotePath", "true"),
+        ] {
+            run(root, &["config", k, v], QUICK).unwrap();
+        }
+        put("f", b"1\n2 \t\n\n3\n");
+        let d = hunks(root, "f", false).unwrap();
+        for lines in [vec![], vec![0], vec![99]] {
+            assert!(apply(root, "f", "stage", &d, 0, lines).is_err());
+        }
+        assert!(apply(root, "f", "stage", &d, 1, vec![1]).is_err());
+        assert!(apply(root, "f", "commit", &d, 0, vec![1]).is_err());
+        // Changed since it was shown, even if only next to the picked line
+        put("f", b"0\n1\n2 \t\n\n3\n");
+        for action in ["stage", "discard"] {
+            assert!(apply(root, "f", action, &d, 0, vec![1]).unwrap_err().contains("changed since"));
+        }
+        assert_eq!((index(root, "f").as_deref(), &get("f")[..]), (Some("1\n2\n"), &b"0\n1\n2 \t\n\n3\n"[..]));
+        // White space is kept as it is
+        pick(root, "f", "stage", &["-2", "+2 \t"]).unwrap();
+        assert_eq!(index(root, "f").as_deref(), Some("1\n2 \t\n"));
+
+        put("latin", b"caf\xe9\nx\n");
+        assert!(hunks(root, "latin", false).unwrap_err().contains("not UTF-8"));
+        put("latin2", b"caf\xe9\n");
+        assert!(hunks(root, "latin2", false).unwrap_err().contains("not UTF-8"));
+        put("bin", b"2\0");
+        put("bin2", b"2\0");
+        for name in ["bin", "bin2"] {
+            assert!(hunks(root, name, false).unwrap_err().contains("binary"));
+        }
+        assert!(hunks(root, "../x", false).is_err());
+        assert_eq!(hunks(root, "gone", false).unwrap().get("hunks"), &Json::Arr(vec![]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn line_endings() {
+        let (dir, root) = repo("eol");
+        let root = &root[..];
+        let put = |t: &str| fs::write(dir.join("f"), t).unwrap();
+        let get = || fs::read_to_string(dir.join("f")).unwrap();
+        // Windows line endings on disk, plain ones in the repository
+        run(root, &["config", "core.autocrlf", "true"], QUICK).unwrap();
+        put("1\r\n2\r\n3\r\n");
+        commit_all(root);
+        assert_eq!(index(root, "f").as_deref(), Some("1\n2\n3\n"));
+        put("1\r\nX\r\n3\r\nY\r\n");
+        pick(root, "f", "stage", &["+Y"]).unwrap();
+        assert_eq!(index(root, "f").as_deref(), Some("1\n2\n3\nY\n"));
+        pick(root, "f", "discard", &[]).unwrap();
+        assert_eq!(get(), "1\r\n2\r\n3\r\nY\r\n");
+        // Git would write other line endings than the file has.
+        put("1\nX\r\n3\r\nY\r\n");
+        assert!(pick(root, "f", "discard", &[]).unwrap_err().contains("line endings"));
+        assert_eq!(get(), "1\nX\r\n3\r\nY\r\n");
+        fs::write(dir.join("new"), "1\r\n2\r\n").unwrap();
+        pick(root, "new", "stage", &["+1"]).unwrap();
+        assert_eq!(index(root, "new").as_deref(), Some("1\n"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---------- Conflicts ----------
+
+    /// Two branches that disagree about f (both changed), del (main deletes) and gone (side deletes).
+    fn two_sides(root: &str, dir: &Path) {
+        let put = |n: &str, t: &str| fs::write(dir.join(n), t).unwrap();
+        for n in ["f", "del", "gone"] {
+            put(n, "1\n2\n3\n");
+        }
+        commit_all(root);
+        run(root, &["switch", "-q", "-c", "side"], QUICK).unwrap();
+        put("f", "1\nside\n3\n");
+        put("del", "1\nside\n3\n");
+        fs::remove_file(dir.join("gone")).unwrap();
+        commit_all(root);
+        run(root, &["switch", "-q", "main"], QUICK).unwrap();
+        put("f", "1\nmain\n3\n");
+        put("gone", "1\nmain\n3\n");
+        fs::remove_file(dir.join("del")).unwrap();
+        commit_all(root);
+    }
+
+    #[test]
+    fn merge_conflicts() {
+        let (dir, root) = repo("merge");
+        let root = &root[..];
+        two_sides(root, &dir);
+        let get = |n: &str| fs::read_to_string(dir.join(n)).ok();
+        let go = |cmd: &str, path: &str, more: Json| {
+            let mut a = obj! { "root" => root, "path" => path, "operation" => "merge", "side" => "ours" };
+            if let (Json::Obj(a), Json::Obj(more)) = (&mut a, more) { a.extend(more) }
+            handle(cmd, &a)
+        };
+        let doing = || handle("status", &obj! { "root" => root }).unwrap().get("operation").clone();
+        assert_eq!(doing(), Json::Null);
+        assert!(go("abort", "", obj! {}).is_err());
+        let before = run(root, &["rev-parse", "HEAD"], QUICK).unwrap();
+        run(root, &["merge", "side"], QUICK).unwrap_err();
+        assert_eq!((doing(), files(root)), ("merge".into(), vec!["DU del".to_owned(), "UU f".into(), "UD gone".into()]));
+
+        assert!(go("hunks", "f", obj! {}).unwrap_err().contains("in conflict"));
+        assert!(go("hunks", "del", obj! {}).unwrap_err().contains("in conflict"));
+        assert!(go("continue", "", obj! {}).unwrap_err().contains("still in conflict"));
+        assert!(go("continue", "", obj! { "operation" => "rebase" }).unwrap_err().contains("not in progress"));
+        assert_eq!(go("conflict_line", "f", obj! {}).unwrap(), obj! { "line" => 2 });
+        assert!(go("conflict_use", "f", obj! { "side" => "both" }).is_err());
+
+        // Markers left: nothing happens until told to.
+        assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap(), obj! { "resolved" => false, "line" => 2, "missing" => false });
+        assert_eq!(files(root).len(), 3);
+        fs::write(dir.join("f"), "1\nboth\n=======\n3\n").unwrap();
+        assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap().get("resolved"), &Json::Bool(true));
+        assert!(go("conflict_resolve", "f", obj! {}).unwrap_err().contains("not in conflict"));
+        assert!(go("conflict_use", "f", obj! {}).is_err());
+
+        // Ours deleted del; theirs deleted gone.
+        go("conflict_use", "del", obj! {}).unwrap();
+        assert_eq!((get("del"), index(root, "del")), (None, None));
+        go("conflict_use", "gone", obj! { "side" => "theirs" }).unwrap();
+        assert_eq!((get("gone"), index(root, "gone")), (None, None));
+        go("continue", "", obj! {}).unwrap();
+        assert_eq!((doing(), files(root)), (Json::Null, vec![]));
+        assert!(run(root, &["rev-parse", "--verify", "HEAD^2"], QUICK).is_ok(), "a merge commit");
+        assert_eq!(get("f").as_deref(), Some("1\nboth\n=======\n3\n"));
+
+        // Again, the other way round
+        run(root, &["reset", "-q", "--hard", text(&before).trim()], QUICK).unwrap();
+        run(root, &["merge", "side"], QUICK).unwrap_err();
+        go("conflict_use", "f", obj! { "side" => "theirs" }).unwrap();
+        go("conflict_use", "del", obj! { "side" => "theirs" }).unwrap();
+        go("conflict_use", "gone", obj! {}).unwrap();
+        assert_eq!(get("f").as_deref(), Some("1\nside\n3\n"));
+        assert_eq!(index(root, "del").as_deref(), Some("1\nside\n3\n"));
+        assert_eq!(index(root, "gone").as_deref(), Some("1\nmain\n3\n"));
+        go("abort", "", obj! {}).unwrap();
+        assert_eq!((doing(), files(root)), (Json::Null, vec![]));
+        assert_eq!(run(root, &["rev-parse", "HEAD"], QUICK).unwrap(), before);
+
+        // A file missing from disk is only recorded as deleted when that is what's wanted.
+        run(root, &["merge", "side"], QUICK).unwrap_err();
+        fs::remove_file(dir.join("f")).unwrap();
+        assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap().get("missing"), &Json::Bool(true));
+        go("conflict_resolve", "f", obj! { "force" => true }).unwrap();
+        assert!(files(root).contains(&"D  f".to_owned()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rebase_and_cherry_pick_conflicts() {
+        let (dir, root) = repo("rebase");
+        let root = &root[..];
+        two_sides(root, &dir);
+        let go = |cmd: &str, op: &str, path: &str| handle(cmd, &obj! { "root" => root, "path" => path, "operation" => op, "side" => "ours" });
+        let doing = || handle("status", &obj! { "root" => root }).unwrap().get("operation").clone();
+        run(root, &["switch", "-q", "side"], QUICK).unwrap();
+        fs::write(dir.join("f"), "1\nside two\n3\n").unwrap();
+        commit_all(root);
+        run(root, &["rebase", "main"], QUICK).unwrap_err();
+        assert_eq!(doing(), "rebase".into());
+        // In a rebase, "ours" is the branch being rebased onto, and nothing of the first commit is left.
+        for f in ["f", "del", "gone"] {
+            go("conflict_use", "rebase", f).unwrap();
+        }
+        assert!(go("continue", "rebase", "").unwrap_err().contains("next commit"));
+        assert_eq!(files(root), ["UU f"]);
+        handle("conflict_use", &obj! { "root" => root, "path" => "f", "side" => "theirs" }).unwrap();
+        go("continue", "rebase", "").unwrap();
+        assert_eq!((doing(), fs::read_to_string(dir.join("f")).unwrap().as_str()), (Json::Null, "1\nside two\n3\n"));
+
+        run(root, &["switch", "-q", "main"], QUICK).unwrap();
+        run(root, &["switch", "-q", "-c", "pick"], QUICK).unwrap();
+        fs::write(dir.join("f"), "other\n").unwrap();
+        commit_all(root);
+        run(root, &["cherry-pick", "side"], QUICK).unwrap_err();
+        assert_eq!(doing(), "cherry-pick".into());
+        go("conflict_use", "cherry-pick", "f").unwrap();
+        go("continue", "cherry-pick", "").unwrap();
+        assert_eq!((doing(), files(root)), (Json::Null, vec![]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn blame_of_one_line() {
+        let (dir, root) = repo("blame");
+        let root = &root[..];
+        fs::write(dir.join("a b"), "1\n2\n").unwrap();
+        run(root, &["add", "-A"], QUICK).unwrap();
+        run(root, &["commit", "-q", "-m", "author fake"], QUICK).unwrap();
+        fs::write(dir.join("a b"), "1\nauthor x\n").unwrap();
+        // An absolute path works too, since the editor knows files by those.
+        let full = dir.join("a b");
+        let at = |path: &str, line: i32| handle("blame", &obj! { "root" => root, "path" => path, "line" => line });
+        let b = at(full.to_str().unwrap(), 1).unwrap();
+        assert_eq!((b.get("author").as_str(), b.get("summary").as_str()), (Some("Test"), Some("author fake")));
+        assert!(b.get("committed").as_bool().unwrap() && b.get("time").as_i64().unwrap() > 1_000_000_000);
+        assert_eq!(at("a b", 2).unwrap().get("committed"), &Json::Bool(false));
+        assert!(at("a b", 3).is_err());
+        fs::write(dir.join("new"), "1\n").unwrap();
+        assert!(at("new", 1).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
