@@ -61,6 +61,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
     const [top, left] = [box.scrollTop, box.scrollLeft];
     pages.forEach((p) => p.task?.cancel());
     seen.disconnect();
+    near.clear();
     doc = next;
     pages = sizes.map(({ width, height }) => ({ el: h("div", { class: "pdf-page" }), width, height, drawn: 0, task: null }));
     layout();
