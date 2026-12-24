@@ -1,4 +1,6 @@
-.nvim-view { position: relative; overflow: hidden; outline: none; }
+/* :where, so a layout rule of the app can position it differently. */
+:where(.nvim-view) { position: relative; }
+.nvim-view { overflow: hidden; outline: none; }
 .nvim-view canvas { position: absolute; top: 0; left: 0; display: block; cursor: text; }
 /* Holds the focus, so dead keys, input methods and paste work. */
 .nvim-keys {

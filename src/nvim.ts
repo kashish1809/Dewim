@@ -296,6 +296,7 @@ export class NvimView {
   // ---------- redraw events ----------
 
   private redraw(events: unknown[]) {
+    if (!this.running) return;
     for (const [name, ...calls] of events as [string, ...any[][]][]) {
       for (const args of calls) this.apply(name, args);
     }
