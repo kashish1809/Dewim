@@ -191,7 +191,11 @@ export class NvimView {
       if (e.data) this.send("nvim.input", { keys: e.data.replace(/</g, "<lt>") });
     });
     this.keys.addEventListener("input", (e) => {
-      if (!(e as InputEvent).isComposing) this.keys.value = "";
+      const { isComposing, inputType, data } = e as InputEvent;
+      if (isComposing) return;
+      this.keys.value = "";
+      // Some input methods insert text without composing it first.
+      if (inputType === "insertText" && data) this.send("nvim.input", { keys: data.replace(/</g, "<lt>") });
     });
     this.keys.addEventListener("paste", (e) => {
       e.preventDefault();
