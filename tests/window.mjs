@@ -1,0 +1,107 @@
+// Starts the real desktop app through tauri-driver and checks that WebKitGTK,
+// the security policy, Monaco and the backend work together.
+//   npx tauri build --debug --no-bundle && node tests/window.mjs
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const dir = mkdtempSync(join(tmpdir(), "dewim-window-"));
+writeFileSync(join(dir, "a.py"), "x = 1\n");
+writeFileSync(join(dir, "notes.md"), "# Title\n\nMath $x^2$\n");
+// A tiny PDF without a cross-reference table, which PDF.js rebuilds.
+writeFileSync(join(dir, "p.pdf"), `%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>endobj
+4 0 obj<</Length 40>>stream
+BT /F 24 Tf 20 100 Td (Hello PDF) Tj ET 
+endstream endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+`);
+
+const driver = spawn("tauri-driver", [], {
+  stdio: "inherit",
+  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config") },
+});
+const base = "http://127.0.0.1:4444/session";
+async function send(method, path, body) {
+  const res = await fetch(base + path, { method, body: body && JSON.stringify(body) });
+  const { value } = await res.json();
+  if (value?.error) throw new Error(`${value.error}: ${value.message}`);
+  return value;
+}
+
+let failed = 0;
+let id;
+const js = (script, ...args) => send("POST", `/${id}/execute/sync`, { script, args });
+async function until(what, script, ...args) {
+  for (let i = 0; i < 100; i++) {
+    if (await js(script, ...args)) return;
+    await sleep(150);
+  }
+  throw new Error(`Timed out waiting for ${what}. On screen: ${(await js("return document.body.innerText")).slice(0, 400)}`);
+}
+async function check(name, run) {
+  try {
+    await run();
+    console.log(`ok    ${name}`);
+  } catch (err) {
+    failed++;
+    console.log(`::error title=${name}::${String(err.message ?? err).replace(/\n/g, " | ")}`);
+  }
+}
+const open = (name) => js(`document.querySelector('.files .node[title="' + arguments[0] + '"]').click()`, join(dir, name));
+
+await sleep(2000);
+await check("The window opens", async () => {
+  const caps = { alwaysMatch: { browserName: "wry", "tauri:options": { application: resolve("src-tauri/target/debug/dewim") } } };
+  id = (await send("POST", "", { capabilities: caps })).sessionId;
+  await until("the welcome page", "return !!document.querySelector('#rail button')");
+  await js("localStorage.session = JSON.stringify({ root: arguments[0], files: [] })", dir);
+  await send("POST", `/${id}/refresh`, {});
+});
+if (id) {
+  await check("The backend answers and the tree fills", () => until("a.py", "return !!document.querySelector('.files .node[title$=\"a.py\"]')"));
+  await check("Monaco shows and saves a file", async () => {
+    await open("a.py");
+    await until("the text", "return document.querySelector('#editor .view-lines')?.innerText.includes('x')");
+    await js("document.querySelector('#editor textarea').focus()");
+    const el = await js("return document.querySelector('#editor textarea')");
+    await send("POST", `/${id}/element/${Object.values(el)[0]}/value`, { text: "y" });
+    await until("the change", "return !!document.querySelector('.tab.dirty')");
+    await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true }))");
+    await until("the save", "return !document.querySelector('.tab.dirty')");
+    if (!readFileSync(join(dir, "a.py"), "utf8").includes("y")) throw new Error("the file on disk didn't change");
+  });
+  await check("Closing a changed tab asks first", async () => {
+    const el = await js("return document.querySelector('#editor textarea')");
+    await send("POST", `/${id}/element/${Object.values(el)[0]}/value`, { text: "z" });
+    await until("the change", "return !!document.querySelector('.tab.dirty')");
+    await js("document.querySelector('.tab.dirty .close').click()");
+    await until("the question", "return !!document.querySelector('dialog.ask[open]')");
+    await js("document.querySelector('dialog.ask button[type=button]').click()");
+    await until("the tab to stay", "return !document.querySelector('dialog.ask') && !!document.querySelector('.tab.dirty')");
+  });
+  await check("The PDF viewer draws a page", async () => {
+    await open("p.pdf");
+    await until("a drawn page", `const c = document.querySelector('#content canvas');
+      if (!c || !c.width) return false;
+      return c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 0 && v < 100);`);
+  });
+  await check("Markdown preview shows maths", async () => {
+    await open("notes.md");
+    await until("the file", "return document.querySelector('.tab.active')?.innerText.includes('notes.md')");
+    await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true }))");
+    await until("the preview", "return !!document.querySelector('#preview .katex')");
+  });
+  await check("No feature failed to start", async () => {
+    const text = await js("return [...document.querySelectorAll('.toast.error')].map((t) => t.innerText).join(' | ')");
+    if (text) throw new Error(text);
+  });
+  await send("DELETE", `/${id}`).catch(() => {});
+}
+driver.kill();
+process.exit(failed ? 1 : 0);
