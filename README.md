@@ -56,7 +56,7 @@ sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 
 Open a document and press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
 
-To edit inside Dewim's own window instead, choose **Set up editing inside Dewim**. That needs Docker and a one-time download of 2 to 4 GB, and is still experimental.
+To edit inside Dewim's own window instead, choose **Set up editing inside Dewim**. That needs Docker and a one-time download of 2 to 4 GB, and is still experimental: now and then ONLYOFFICE shows an error when it opens a document. Close the tab and open it again.
 
 ### T3 Code
 
