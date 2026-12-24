@@ -184,6 +184,11 @@ await check("Terminal runs commands", async () => {
 });
 
 if (spawnSync("t3", ["--version"]).status === 0) {
+  await check("The T3 Code button shows its logo", async () => {
+    const logo = page.locator("#rail-apps button[title*='T3 Code'] img");
+    await until("the logo", () => logo.evaluate((i) => i.naturalWidth >= 32, null, { timeout: 1000 }).catch(() => false));
+  });
+
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
     // The first time, it shows its own set-up page before the project.
