@@ -26,7 +26,7 @@ const saved = join(dir, "config/dewim/window.json");
 const driver = spawn("tauri-driver", [], { stdio: "inherit", env });
 const base = "http://127.0.0.1:4444/session";
 async function send(method, path, body) {
-  const res = await fetch(base + path, { method, body: body && JSON.stringify(body) });
+  const res = await fetch(base + path, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
   const { value } = await res.json();
   if (value?.error) throw new Error(`${value.error}: ${value.message}`);
   return value;
