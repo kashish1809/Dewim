@@ -70,6 +70,9 @@ export class NvimView {
   running = false;
   onExit?: () => void;
 
+  /** Ids of our Neovim and of the last one that quit, which may be an older one. */
+  private id: number | null = null;
+  private exited: number | null = null;
   private canvas = h("canvas");
   private keys = h("textarea", { class: "nvim-keys", "aria-label": "Neovim", autocomplete: "off", spellcheck: false });
   private ctx = this.canvas.getContext("2d")!;
@@ -104,11 +107,9 @@ export class NvimView {
     // Also fires when the window moves to a screen with another scale.
     window.addEventListener("resize", () => this.onResize());
     on<unknown[]>("nvim-redraw", (events) => this.redraw(events));
-    on("nvim-exit", () => {
-      if (!this.running) return;
-      this.running = false;
-      this.queue = [];
-      this.onExit?.();
+    on<{ id: number }>("nvim-exit", ({ id }) => {
+      this.exited = id;
+      this.checkExit();
     });
     this.listenKeys();
     this.listenMouse();
@@ -122,13 +123,22 @@ export class NvimView {
     this.busy = false;
     this.setupCanvas();
     this.running = true;
+    this.id = null;
     try {
-      await call("nvim.start", { ...this.fit(), cwd: cwd ?? null });
+      this.id = await call<number>("nvim.start", { ...this.fit(), cwd: cwd ?? null });
     } catch (err) {
       this.running = false;
       throw err;
     }
     this.onResize();
+    this.checkExit();
+  }
+
+  private checkExit() {
+    if (!this.running || this.id === null || this.id !== this.exited) return;
+    this.running = false;
+    this.queue = [];
+    this.onExit?.();
   }
 
   /** Open a file; line and col start at 1. */
