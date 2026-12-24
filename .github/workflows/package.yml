@@ -50,8 +50,8 @@ jobs:
           chown -R builder: .
           cd packaging
           failed=0
-          # onlyoffice-bin is in the AUR. -Sp also finds names that another package provides, such as cargo.
-          names=$(sudo -H -u builder bash -c 'source ./PKGBUILD; printf "%s\n" "${depends[@]}" "${makedepends[@]}" "${optdepends[@]%%:*}"' | grep -vx onlyoffice-bin)
+          # onlyoffice-bin and t3code-bin are in the AUR. -Sp also finds names that another package provides, such as cargo.
+          names=$(sudo -H -u builder bash -c 'source ./PKGBUILD; printf "%s\n" "${depends[@]}" "${makedepends[@]}" "${optdepends[@]%%:*}"' | grep -vxE 'onlyoffice-bin|t3code-bin')
           for name in $names; do
             pacman -Sddp "$name" > /dev/null || { echo "::error title=Unknown package::$name"; failed=1; }
           done
@@ -71,7 +71,8 @@ jobs:
         run: |
           sudo -H -u builder namcap PKGBUILD dewim-*.pkg.tar.zst | tee /tmp/namcap.log
           sed 's/^/::warning title=namcap::/' /tmp/namcap.log
-          ! grep ' E: ' /tmp/namcap.log | sed 's/^/::error title=namcap::/' | grep .
+          # It builds the checkout it lies in, so it has to use $startdir.
+          ! grep ' E: ' /tmp/namcap.log | grep -vF 'File referenced in $startdir' | sed 's/^/::error title=namcap::/' | grep .
 
       - uses: actions/upload-artifact@v4
         with:
