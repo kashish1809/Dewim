@@ -8,30 +8,38 @@
   </head>
   <body>
     <div id="app">
-      <aside id="sidebar">
-        <div class="sidebar-header">
-          <span id="folder-name">No folder</span>
-          <span>
-            <button id="mode" title="Switch editor (Ctrl+Shift+N)">Neovim</button>
-            <button id="open-folder" title="Open folder (Ctrl+O)">Open</button>
-          </span>
-        </div>
-        <div id="tree"></div>
-      </aside>
+      <nav id="rail" aria-label="Side panels"></nav>
+      <aside id="sidebar"><div id="side-body"></div></aside>
+      <div class="grip" data-for="sidebar"></div>
       <main id="main">
-        <div id="tabs"></div>
-        <div id="editor"></div>
-        <div id="nvim" hidden><canvas></canvas></div>
-        <div id="welcome">
-          <h1>Dewim</h1>
-          <p>Press <kbd>Ctrl</kbd>+<kbd>O</kbd> to open a folder.</p>
+        <div id="tabs" role="tablist"></div>
+        <div id="content">
+          <div id="editor" hidden></div>
+          <div id="welcome">
+            <h1>Dewim</h1>
+            <p>Code, LaTeX, notebooks and documents in one place.</p>
+            <button id="welcome-open">Open folder</button>
+            <p class="hint"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>P</kbd> shows every command</p>
+          </div>
         </div>
+        <div class="grip horizontal" data-for="bottom"></div>
+        <section id="bottom" hidden>
+          <header><div id="bottom-tabs" role="tablist"></div><button class="flat" id="bottom-close" title="Close panel">×</button></header>
+          <div id="bottom-body"></div>
+        </section>
       </main>
+      <div class="grip" data-for="preview"></div>
+      <section id="preview" hidden>
+        <header><span id="preview-title"></span><button class="flat" id="preview-close" title="Close preview">×</button></header>
+        <div id="preview-body"></div>
+      </section>
     </div>
     <footer id="status">
       <span id="status-path"></span>
+      <span id="status-text" role="status"></span>
       <span id="status-lang"></span>
     </footer>
+    <div id="toasts" aria-live="polite"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
