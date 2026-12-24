@@ -40,6 +40,8 @@ export function init(app: App): void {
   let state: Status | null = null;
   let turn = 0;
   let busy = false;
+  // The branch row while it asks for a name, so a refresh doesn't close it.
+  let branchForm: HTMLElement | null = null;
   // The recent commit whose details are open.
   let shown: { hash: string; el: HTMLElement } | null = null;
 
@@ -75,6 +77,7 @@ export function init(app: App): void {
     el.classList.add("git-busy");
     try {
       await call(`git.${cmd}`, { root, ...args });
+      branchForm = null;
       if (doneText) app.toast(doneText);
       // Discard, checkout and pull change files that may be open in tabs.
       window.dispatchEvent(new Event("files-changed"));
@@ -153,7 +156,7 @@ export function init(app: App): void {
   function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[], remotes: string[]) {
     // Another commit or branch: the message in the box belongs to a commit that is not the last one.
     if (amending && amending.hash !== log[0]?.hash && !busy) stopAmending();
-    const typing = document.activeElement === message;
+    const focused = document.activeElement as HTMLElement | null;
     const scroll = el.scrollTop;
     const staged = s.files.filter(isStaged);
     const changed = s.files.filter(isChanged);
@@ -177,7 +180,7 @@ export function init(app: App): void {
       ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
     );
     el.scrollTop = scroll;
-    if (typing) message.focus();
+    if (focused && el.contains(focused)) focused.focus();
   }
 
   async function stash() {
@@ -228,6 +231,11 @@ export function init(app: App): void {
   }
 
   function branchRow(s: Status, branches: Branch[]) {
+    if (branchForm) return branchForm;
+    const cancel = () => {
+      branchForm = null;
+      refresh();
+    };
     const names = branches.map((b) => b.name);
     // A new repository's branch, or a detached HEAD, is not in the list.
     if (s.branch && !names.includes(s.branch)) names.unshift(s.branch);
@@ -243,9 +251,10 @@ export function init(app: App): void {
         name.setAttribute("aria-label", "New branch name");
         name.onkeydown = (e) => {
           if (e.key === "Enter" && name.value.trim()) act("create_branch", { branch: name.value.trim() });
-          if (e.key === "Escape") refresh();
+          if (e.key === "Escape") cancel();
         };
-        row.replaceChildren(name, icon("×", "Cancel", refresh));
+        row.replaceChildren(name, icon("×", "Cancel", cancel));
+        branchForm = row;
         name.focus();
       }));
     const others = branches.filter((b) => !b.current).map((b) => b.name);
@@ -256,7 +265,8 @@ export function init(app: App): void {
         if (await ask(`Delete the branch "${which.value}" from this computer? Git refuses if it has commits that are not merged.`, "Delete")) {
           act("delete_branch", { branch: which.value }, "Branch deleted");
         }
-      }, "Delete this branch", "git-danger"), icon("×", "Cancel", refresh));
+      }, "Delete this branch", "git-danger"), icon("×", "Cancel", cancel));
+      branchForm = row;
       which.focus();
     }));
     return row;
@@ -330,8 +340,7 @@ export function init(app: App): void {
   app.addPanel("side", "git", "Git", el, refresh);
   app.on("folder", () => {
     message.value = "";
-    amending = null;
-    shown = null;
+    amending = branchForm = shown = null;
     note("Loading…");
     refresh();
   });
