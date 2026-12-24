@@ -79,6 +79,8 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         }
         "checkout" => done(run(top, &["switch", branch(a)?], QUICK)),
         "create_branch" => done(run(top, &["switch", "-c", branch(a)?], QUICK)),
+        // -d, not -D: git refuses when commits would be lost.
+        "delete_branch" => done(run(top, &["branch", "-d", "--", branch(a)?], QUICK)),
         "pull" => done(run(top, &["pull", "--ff-only"], SLOW)),
         "push" => push(top),
         "remotes" => Ok(Json::Arr(remotes(top)?.into_iter().map(Json::from).collect())),
@@ -524,6 +526,18 @@ mod tests {
         assert_eq!(go("status", obj! {}).unwrap().get("branch").as_str(), Some("new"));
         assert_eq!(go("branches", obj! {}).unwrap().as_arr().unwrap().len(), 2);
         assert!(go("checkout", obj! { "branch" => "-f" }).is_err());
+        let main = go("branches", obj! {}).unwrap().as_arr().unwrap().iter().filter_map(|b| b.get("name").as_str()).find(|b| *b != "new").unwrap().to_owned();
+        go("commit", obj! { "message" => "none" }).unwrap_err();
+        fs::write(dir.join("only-new"), "").unwrap();
+        go("stage", obj! { "paths" => vec!["only-new"] }).unwrap();
+        go("commit", obj! { "message" => "only on new" }).unwrap();
+        assert!(go("delete_branch", obj! { "branch" => "new" }).is_err(), "the current branch");
+        go("checkout", obj! { "branch" => &main[..] }).unwrap();
+        assert!(go("delete_branch", obj! { "branch" => "new" }).is_err(), "not merged");
+        assert!(go("delete_branch", obj! { "branch" => "-D" }).is_err());
+        run(root, &["merge", "-q", "new"], QUICK).unwrap();
+        go("delete_branch", obj! { "branch" => "new" }).unwrap();
+        assert_eq!(go("branches", obj! {}).unwrap().as_arr().unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

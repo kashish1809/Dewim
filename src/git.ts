@@ -248,6 +248,17 @@ export function init(app: App): void {
         row.replaceChildren(name, icon("×", "Cancel", refresh));
         name.focus();
       }));
+    const others = branches.filter((b) => !b.current).map((b) => b.name);
+    if (others.length) row.append(icon("−", "Delete a merged branch", () => {
+      const which = h("select", { class: "git-branch" }, ...others.map((n) => h("option", { value: n }, n)));
+      which.setAttribute("aria-label", "Branch to delete");
+      row.replaceChildren(which, button("Delete", async () => {
+        if (await ask(`Delete the branch "${which.value}" from this computer? Git refuses if it has commits that are not merged.`, "Delete")) {
+          act("delete_branch", { branch: which.value }, "Branch deleted");
+        }
+      }, "Delete this branch", "git-danger"), icon("×", "Cancel", refresh));
+      which.focus();
+    }));
     return row;
   }
 
