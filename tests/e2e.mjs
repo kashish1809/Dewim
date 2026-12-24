@@ -73,6 +73,7 @@ await check("Command palette opens over Monaco", async () => {
 
 await check("Markdown preview is clean", async () => {
   await node("notes.md").click();
+  await page.locator(".tab.active", { hasText: "notes.md" }).waitFor();
   await page.keyboard.press("Control+Shift+v");
   await page.locator("#preview .katex").first().waitFor();
   if ((await page.title()) === "bad") throw new Error("a script in the file ran");
@@ -105,7 +106,11 @@ await check("Neovim edits and saves", async () => {
   await page.keyboard.press("Escape");
   await page.keyboard.type(":w");
   await page.keyboard.press("Enter");
-  await until("the save", () => onDisk("b.txt") === "second\nfrom <nvim> é\n");
+  await until("the save", () => onDisk("b.txt") === "second\nfrom <nvim> é\n").catch(async (err) => {
+    const focus = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120));
+    const toasts = await page.locator("#toasts").innerText();
+    throw new Error(`${err.message}; file ${JSON.stringify(onDisk("b.txt"))}; focus ${focus}; messages ${toasts}`);
+  });
   await page.keyboard.type(":qa!");
   await page.keyboard.press("Enter");
   await page.locator(".tab", { hasText: "Neovim" }).waitFor({ state: "detached" });
