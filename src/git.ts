@@ -68,6 +68,8 @@ export function init(app: App): void {
     try {
       await call(`git.${cmd}`, { root, ...args });
       if (doneText) app.toast(doneText);
+      // Discard, checkout and pull change files that may be open in tabs.
+      window.dispatchEvent(new Event("files-changed"));
       return true;
     } catch (err) {
       app.toast((err as Error).message, "error");

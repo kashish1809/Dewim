@@ -128,4 +128,5 @@ export function init(app: App) {
   app.on("active", mark);
   app.on("save", () => refresh());
   window.addEventListener("focus", () => refresh());
+  window.addEventListener("files-changed", () => refresh());
 }

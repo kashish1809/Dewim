@@ -514,7 +514,7 @@ for (const grip of document.querySelectorAll<HTMLElement>(".grip")) {
 // ---------- Start ----------
 
 function applySettings() {
-  const theme = getSetting("theme", "dark");
+  const theme = getSetting<string>("theme", "dark");
   document.documentElement.dataset.theme = theme;
   monaco.editor.setTheme(theme === "light" ? "vs" : "vs-dark");
   editor.updateOptions({
@@ -541,6 +541,7 @@ async function start() {
   $("bottom-close").onclick = () => ($("bottom").hidden = true);
   $("preview-close").onclick = () => app.setPreview("", null);
   window.addEventListener("focus", checkDisk);
+  window.addEventListener("files-changed", checkDisk);
 
   await loadSettings().catch((err) => app.toast(message(err), "error"));
   applySettings();
