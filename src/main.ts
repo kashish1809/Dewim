@@ -28,6 +28,7 @@ import * as media from "./viewers";
 import * as outline from "./outline";
 import * as templates from "./templates";
 import * as lsp from "./lsp";
+import * as watch from "./watch";
 import * as palette from "./palette";
 import * as settings from "./settings";
 
@@ -770,7 +771,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, pdf, latex, office, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings]) {
+  for (const feature of [files, search, git, terminal, pdf, latex, office, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

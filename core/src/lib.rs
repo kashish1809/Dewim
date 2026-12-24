@@ -16,6 +16,7 @@ pub mod pty;
 pub mod search;
 pub mod settings;
 pub mod trust;
+pub mod watch;
 
 pub use json::Json;
 use std::sync::OnceLock;
@@ -59,6 +60,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
         "trust" => trust::handle(name, args),
+        "watch" => watch::handle(name, args),
         _ => Err(format!("unknown command {cmd}")),
     }
 }
@@ -72,4 +74,5 @@ pub fn shutdown() {
     nvim::shutdown();
     office::shutdown();
     pty::shutdown();
+    watch::shutdown();
 }
