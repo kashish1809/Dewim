@@ -96,9 +96,9 @@ export function registerLatex(): void {
       root: [
         [/%.*$/, "comment"],
         [new RegExp(`(\\\\begin)(\\{)((?:${VERBATIM_ENVS})\\*?)(\\})`),
-          ["keyword", "delimiter.curly", { token: "type", next: "@verbatim.$3" }, "delimiter.curly"]],
+          ["keyword", "delimiter.curly", "type", { token: "delimiter.curly", next: "@verbatim.$3" }]],
         [new RegExp(`(\\\\begin)(\\{)((?:${MATH_ENVS})\\*?)(\\})`),
-          ["keyword", "delimiter.curly", { token: "type", next: "@mathEnv.$3" }, "delimiter.curly"]],
+          ["keyword", "delimiter.curly", "type", { token: "delimiter.curly", next: "@mathEnv.$3" }]],
         [/(\\(?:begin|end))(\s*\{)([^}]*)(\})/, ["keyword", "delimiter.curly", "type", "delimiter.curly"]],
         [/(\\verb\*?)([^A-Za-z\s*])(.*?)(\2)/, ["keyword", "string", "string", "string"]],
         [/(\\(?:label|[a-zA-Z]*ref|[a-zA-Z]*cite[a-zA-Z]*|input|include|includegraphics|usepackage|documentclass|bibliography)\*?)(\s*(?:\[[^\]]*\])?\s*)(\{)([^}%]*)(\})/,

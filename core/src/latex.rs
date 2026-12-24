@@ -321,10 +321,16 @@ fn parse_log(log: &str, root: &Path) -> Vec<Problem> {
     while let Some(line) = lines.next() {
         let current = || open.iter().rev().flatten().next().cloned().unwrap_or_else(|| root.to_path_buf());
         if let Some((file, n, msg)) = file_line_error(line) {
-            out.push(Problem { error: true, file: clean_path(&dir.join(file)), line: n, message: msg.to_string() });
-            skip_context(&mut lines);
+            let mut message = msg.to_string();
+            // The context line stops right after the unknown command, so name it.
+            if let Some((_, at)) = skip_context(&mut lines).filter(|_| msg.starts_with("Undefined control sequence")) {
+                if let Some(i) = at.rfind('\\') {
+                    message = format!("Undefined control sequence: {}", at[i..].trim());
+                }
+            }
+            out.push(Problem { error: true, file: clean_path(&dir.join(file)), line: n, message });
         } else if let Some(msg) = line.strip_prefix("! ") {
-            let n = skip_context(&mut lines).unwrap_or(1);
+            let n = skip_context(&mut lines).map_or(1, |(n, _)| n);
             // "==> Fatal error" only repeats that an earlier error stopped TeX.
             if !msg.trim_start().starts_with("==>") || !out.iter().any(|p| p.error) {
                 out.push(Problem { error: true, file: current(), line: n, message: msg.trim().to_string() });
@@ -371,16 +377,16 @@ fn file_line_error(line: &str) -> Option<(&str, u32, &str)> {
 }
 
 /// Skip the source lines shown after an error, which end at "l.12 …" and one
-/// more line. Returns that line number.
-fn skip_context<'a>(lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str> + Clone>) -> Option<u32> {
+/// more line. Returns that line's number and text.
+fn skip_context<'a>(lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str> + Clone>) -> Option<(u32, &'a str)> {
     let ahead = lines.clone().take(30).position(|l| l.starts_with("l."))?;
     // Another error first: this one had no context.
     if lines.clone().take(ahead).any(|l| l.starts_with("! ") || file_line_error(l).is_some()) {
         return None;
     }
-    let n = number_after(lines.nth(ahead)?, "l.");
+    let at = lines.nth(ahead)?;
     lines.next();
-    n
+    Some((number_after(at, "l.")?, at))
 }
 
 /// Splits "Package foo Warning: text" into ("foo", "text").
@@ -543,7 +549,7 @@ mod tests {
         fs::write(&part, "Fine.\n\n\\undefinedthing (\n").unwrap();
         let r = build(&text(&part), "pdf").unwrap();
         assert_eq!(r.get("ok"), &Json::Bool(false));
-        assert_eq!(find(&r, "Undefined control"), Some((text(&part), 3)), "{r}");
+        assert_eq!(find(&r, "Undefined control sequence: \\undefinedthing"), Some((text(&part), 3)), "{r}");
 
         clean(&text(&part)).unwrap();
         assert!(!d.join("my paper.aux").exists() && d.join("my paper.pdf").exists());
