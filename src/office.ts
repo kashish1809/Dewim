@@ -1,0 +1,223 @@
+// Office documents: ONLYOFFICE in an iframe when the document server runs,
+// otherwise a read-only PDF view.
+
+import "./office.css";
+import { call, on } from "./api";
+import { createPdfView } from "./pdf";
+import { h, type App, type View } from "./types";
+
+interface Status {
+  docker: "ok" | "missing" | "denied" | "stopped" | "error";
+  /** How to fix Docker, when it isn't "ok". */
+  hint: string;
+  image: boolean;
+  container: "missing" | "stopped" | "running";
+  ready: boolean;
+  libreoffice: boolean;
+}
+
+const OFFICE = /\.(docx|xlsx|pptx|odt|ods|odp|doc|xls|ppt|rtf)$/i;
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+export function init(app: App): void {
+  app.addViewer((path) => OFFICE.test(path), (path) => createOfficeView(app, path, true));
+
+  app.addCommand({
+    id: "office.start",
+    title: "Office: start the document server",
+    run: async () => {
+      try {
+        const s = await call<Status>("office.status");
+        if (s.docker !== "ok") return app.toast(s.hint, "error");
+        if (!s.image) return app.toast("Open an office document and choose “Set up editing” first.");
+        app.toast("Starting the document server…");
+        await call("office.start");
+        app.toast("The document server is ready.");
+      } catch (err) {
+        app.toast(message(err), "error");
+      }
+    },
+  });
+  app.addCommand({
+    id: "office.stop",
+    title: "Office: stop the document server",
+    run: async () => {
+      try {
+        await call("office.stop");
+        app.toast("The document server has stopped.");
+      } catch (err) {
+        app.toast(message(err), "error");
+      }
+    },
+  });
+  // CSV files open as text; this shows one as a sheet, on request only.
+  app.addCommand({
+    id: "office.csv",
+    title: "Office: open this CSV as a spreadsheet",
+    run: async () => {
+      const path = app.activePath();
+      if (!path || !/\.csv$/i.test(path)) return app.toast("Open a CSV file first.");
+      const view = await createOfficeView(app, path, false);
+      app.setPreview(baseName(path), view.el, () => view.dispose?.());
+    },
+  });
+}
+
+/** `asks`: closing asks about unsaved changes first, so closing means "don't save". */
+async function createOfficeView(app: App, path: string, asks: boolean): Promise<View> {
+  const text = h("span", { class: "office-text", role: "status" });
+  const actions = h("span");
+  const bar = h("div", { class: "office-bar" }, text, actions);
+  const body = h("div", { class: "office-body" });
+  const el = h("div", { class: "office" }, bar, body);
+
+  let frame: HTMLIFrameElement | null = null;
+  let origin = "";
+  /** The path without symbolic links, as events name it. */
+  let realPath = path;
+  let pdf: (View & { reload(): Promise<void> }) | null = null;
+  let dirty = false;
+  let busy = false;
+  let closed = false;
+
+  const say = (msg: string, error = false) => {
+    text.textContent = msg;
+    text.classList.toggle("office-error", error);
+    bar.hidden = false;
+  };
+  const setDirty = (value: boolean) => {
+    if (dirty === value) return;
+    dirty = value;
+    view.onChange?.();
+  };
+
+  const view: View = {
+    el,
+    kind: "Office",
+    isDirty: () => dirty,
+    save: async () => {
+      if (!frame) return;
+      await call("office.save", { path });
+      setDirty(false);
+    },
+    focus: () => (frame ? frame.focus() : pdf?.focus?.()),
+    dispose: () => {
+      closed = true;
+      if (asks && dirty) void call("office.discard", { path }).catch(() => {});
+      window.removeEventListener("message", onMessage);
+      off.forEach((f) => f());
+      pdf?.dispose?.();
+      el.remove();
+    },
+  };
+
+  // Only messages from our own page in our own frame count.
+  const onMessage = (e: MessageEvent) => {
+    if (!frame || e.source !== frame.contentWindow || e.origin !== origin) return;
+    const m = e.data;
+    if (m?.source !== "dewim-office") return;
+    if (m.type === "dirty") {
+      // "false" only means the changes reached the document server, not the
+      // file, so the dirty mark stays until the file is written.
+      if (m.value === true) setDirty(true);
+    } else if (m.type === "error") {
+      say(`The editor reported: ${m.value}. If it can't download the file, a firewall may block Docker. With ufw, run: sudo ufw allow in on docker0`, true);
+    }
+  };
+  window.addEventListener("message", onMessage);
+
+  const off = [
+    on<{ path: string; copy: string | null }>("office-saved", (p) => {
+      if (p.path !== realPath) return;
+      setDirty(false);
+      if (p.copy) say(`Saved as ${baseName(p.copy)}. The original was kept, because its format can't be written or another program changed it.`);
+    }),
+    on<{ path: string; message: string }>("office-error", (p) => {
+      if (p.path === realPath) say(`Not saved: ${p.message}`, true);
+    }),
+    on<{ line: string }>("office-progress", (p) => {
+      if (busy) say(p.line);
+    }),
+  ];
+
+  async function showEditor() {
+    const opened = await call<{ url: string; path: string }>("office.open", { path });
+    if (closed) return;
+    const { url } = opened;
+    realPath = opened.path;
+    pdf?.dispose?.();
+    pdf = null;
+    origin = new URL(url).origin;
+    frame = h("iframe", { class: "office-frame", src: url, title: baseName(path), allow: "clipboard-read; clipboard-write; fullscreen" });
+    body.replaceChildren(frame);
+    actions.replaceChildren();
+    bar.hidden = true;
+    view.kind = "Office";
+    view.onChange?.();
+  }
+
+  async function showPreview(status: Status) {
+    say("Read-only view");
+    const button = h("button", { onclick: () => setUp() }, status.image ? "Start editing" : "Set up editing");
+    actions.replaceChildren(button);
+    view.kind = "Office (read-only)";
+    try {
+      const out = await call<{ pdf: string }>("office.preview", { path });
+      const made = await createPdfView(out.pdf);
+      // Editing may have started, or the tab closed, in the meantime.
+      if (closed || frame) return made.dispose?.();
+      pdf = made;
+      body.replaceChildren(made.el);
+    } catch (err) {
+      if (!frame) body.replaceChildren(h("div", { class: "office-note" }, message(err)));
+    }
+  }
+
+  async function setUp() {
+    const s = await call<Status>("office.status").catch((err) => say(message(err), true));
+    if (!s) return;
+    if (s.docker !== "ok") {
+      say(s.hint, true);
+      actions.replaceChildren(h("button", { onclick: () => setUp() }, "Check again"));
+      return;
+    }
+    if (s.image) return install(false);
+    say("Editing uses ONLYOFFICE Document Server, which runs in Docker on this computer only. The download is 2 to 4 GB and happens once.");
+    actions.replaceChildren(h("button", { onclick: () => install(true) }, "Download and start"));
+  }
+
+  async function install(download: boolean) {
+    busy = true;
+    try {
+      if (download) {
+        say("Downloading…");
+        actions.replaceChildren(h("button", { onclick: () => call("office.cancel_pull") }, "Cancel"));
+        await call("office.pull");
+      }
+      actions.replaceChildren();
+      say("Starting the document server…");
+      await call("office.start");
+      busy = false;
+      await showEditor();
+    } catch (err) {
+      say(message(err), true);
+      actions.replaceChildren(h("button", { onclick: () => setUp() }, "Try again"));
+    } finally {
+      busy = false;
+    }
+  }
+
+  const status = await call<Status>("office.status");
+  if (status.ready) {
+    try {
+      await showEditor();
+      return view;
+    } catch (err) {
+      app.toast(message(err), "error");
+    }
+  }
+  body.replaceChildren(h("div", { class: "office-note" }, "Preparing a preview…"));
+  void showPreview(status);
+  return view;
+}

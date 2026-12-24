@@ -1,0 +1,11 @@
+.office { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--bg); }
+.office-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 4px 10px; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--muted);
+}
+.office-bar .office-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.office-bar .office-error { color: var(--error, #f7768e); }
+.office-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.office-body > * { flex: 1; min-height: 0; }
+.office-frame { border: 0; width: 100%; height: 100%; }
+.office-note { padding: 24px; color: var(--muted); }
