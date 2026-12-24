@@ -73,6 +73,8 @@ async function createOfficeView(app: App, path: string): Promise<View> {
 
   let frame: HTMLIFrameElement | null = null;
   let origin = "";
+  /** The path without symbolic links, as events name it. */
+  let realPath = path;
   let pdf: (View & { reload(): Promise<void> }) | null = null;
   let dirty = false;
   let busy = false;
@@ -125,12 +127,12 @@ async function createOfficeView(app: App, path: string): Promise<View> {
 
   const off = [
     on<{ path: string; copy: string | null }>("office-saved", (p) => {
-      if (p.path !== path) return;
+      if (p.path !== realPath) return;
       setDirty(false);
       if (p.copy) say(`Saved as ${baseName(p.copy)}. The original was kept, because its format can't be written or another program changed it.`);
     }),
     on<{ path: string; message: string }>("office-error", (p) => {
-      if (p.path === path) say(`Not saved: ${p.message}`, true);
+      if (p.path === realPath) say(`Not saved: ${p.message}`, true);
     }),
     on<{ line: string }>("office-progress", (p) => {
       if (busy) say(p.line);
@@ -138,8 +140,10 @@ async function createOfficeView(app: App, path: string): Promise<View> {
   ];
 
   async function showEditor() {
-    const { url } = await call<{ url: string }>("office.open", { path });
+    const opened = await call<{ url: string; path: string }>("office.open", { path });
     if (closed) return;
+    const { url } = opened;
+    realPath = opened.path;
     pdf?.dispose?.();
     pdf = null;
     origin = new URL(url).origin;
@@ -158,11 +162,13 @@ async function createOfficeView(app: App, path: string): Promise<View> {
     view.kind = "Office (read-only)";
     try {
       const out = await call<{ pdf: string }>("office.preview", { path });
-      if (closed) return;
-      pdf = await createPdfView(out.pdf);
-      body.replaceChildren(pdf.el);
+      const made = await createPdfView(out.pdf);
+      // Editing may have started, or the tab closed, in the meantime.
+      if (closed || frame) return made.dispose?.();
+      pdf = made;
+      body.replaceChildren(made.el);
     } catch (err) {
-      body.replaceChildren(h("div", { class: "office-note" }, message(err)));
+      if (!frame) body.replaceChildren(h("div", { class: "office-note" }, message(err)));
     }
   }
 

@@ -385,7 +385,8 @@ fn open(path: &str) -> Res {
             new_id
         }
     };
-    Ok(obj! { "url" => format!("http://127.0.0.1:{port}/editor/{token}/{id}") })
+    let real = docs.get(&id).map(|d| d.path.to_string_lossy().into_owned());
+    Ok(obj! { "url" => format!("http://127.0.0.1:{port}/editor/{token}/{id}"), "path" => real })
 }
 
 fn answer(s: &TcpStream) {
