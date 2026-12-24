@@ -227,6 +227,19 @@ async function editor() {
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
     await sleep(500);
   }
+  /** What is on top of the document, and what has the focus. */
+  const describe = () => inside.locator("body").evaluate((body) => {
+    const about = (e) => (e ? `${e.tagName}#${e.id}.${String(e.className).slice(0, 60)}` : "nothing");
+    const box = document.querySelector("#editor_sdk").getBoundingClientRect();
+    const seen = (e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed";
+    const windows = [...body.querySelectorAll(".asc-window, .modal, .synch-tip-root, .asc-synchronizetip, [role=dialog], [role=alert]")].filter(seen);
+    return JSON.stringify({
+      top: about(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 3)),
+      focus: about(document.activeElement),
+      windows: windows.map((w) => `${about(w)}: ${w.innerText.replace(/\s+/g, " ").slice(0, 200)}`),
+      header: document.querySelector("#toolbar, .toolbar")?.innerText.replace(/\s+/g, " ").slice(0, 150),
+    });
+  }).catch((err) => `can't look inside: ${err.message.split("\n")[0]}`);
   const saved = (name, word, seconds = 40) =>
     until(() => `"${word}" in ${name}, which has: ${words(name).slice(0, 200)}`, seconds, () => words(name).includes(word));
   const clean = (name) => until("the unsaved mark to go", 40, async () => !(await dirty(name)));
@@ -252,7 +265,7 @@ async function editor() {
           await until("the unsaved mark", 8, () => dirty("letter.docx"));
           break;
         } catch (err) {
-          if (i === 5) throw err;
+          if (i === 5) throw new Error(`${err.message}; ${await describe()}`);
           const box = await inside.locator("#editor_sdk").boundingBox();
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
         }
