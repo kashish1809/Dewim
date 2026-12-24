@@ -52,7 +52,7 @@ mod linux {
             fd::{AsRawFd, FromRawFd},
             unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream, process::{CommandExt, ExitStatusExt}},
         },
-        process::Command,
+        process::{Command, ExitStatus},
         sync::{
             atomic::{AtomicI64, Ordering},
             Arc, Condvar, Mutex, MutexGuard,
@@ -85,6 +85,74 @@ mod linux {
         fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
         fn kill(pid: c_int, sig: c_int) -> c_int;
         fn tcgetpgrp(fd: c_int) -> c_int;
+        fn wait4(pid: c_int, status: *mut c_int, options: c_int, usage: *mut RUsage) -> c_int;
+    }
+
+    /// struct rusage of 64-bit Linux.
+    #[repr(C)]
+    #[derive(Default)]
+    struct RUsage { user: [i64; 2], system: [i64; 2], max_rss_kb: i64, rest: [i64; 13] }
+
+    /// A number in kB from /proc/<pid>/status.
+    fn status_kb(pid: &str, name: &str) -> Option<i64> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        text.lines().find_map(|l| l.strip_prefix(name))?.split_whitespace().next()?.parse().ok()
+    }
+
+    /// Waits for a program: its exit status, and if asked, {ms, cpu_ms, peak_kb}.
+    /// The peak is null for programs that end before it can be seen.
+    fn wait_measured(pid: c_int, start: Instant, own_kb: i64, measure: bool) -> (Option<ExitStatus>, Json) {
+        let (mut status, mut usage) = (0, RUsage::default());
+        let mut wait = |options| loop {
+            // Safe: both pointers are valid, and nothing else waits for this program.
+            let got = unsafe { wait4(pid, &mut status, options, &mut usage) };
+            if got >= 0 || Error::last_os_error().kind() != ErrorKind::Interrupted { break got }
+        };
+        let name = pid.to_string();
+        let sample = move || status_kb(&name, "VmHWM:").unwrap_or(0);
+        let (mut got, mut seen, mut looks) = (0, 0, 0);
+        // Look all the time at first, or short programs would be gone before they are seen.
+        while measure && got == 0 && start.elapsed() < Duration::from_millis(8) {
+            seen = sample().max(seen);
+            got = wait(1); // WNOHANG
+            looks += 1;
+        }
+        if looks < 4 {
+            seen = 0; // Gone while it was still starting, so this says nothing about its peak.
+        }
+        if got == 0 {
+            let done = Arc::new((Mutex::new(false), Condvar::new()));
+            let watcher = measure.then(|| {
+                let done = done.clone();
+                thread::spawn(move || {
+                    let mut ended = lock(&done.0);
+                    while !*ended {
+                        seen = sample().max(seen);
+                        ended = done.1.wait_timeout(ended, Duration::from_millis(5)).unwrap_or_else(|e| e.into_inner()).0;
+                    }
+                    seen
+                })
+            });
+            got = wait(0);
+            let ms = start.elapsed();
+            *lock(&done.0) = true;
+            done.1.notify_all();
+            seen = watcher.and_then(|w| w.join().ok()).unwrap_or(0);
+            return (exit(got, pid, status), used(ms, &usage, seen, own_kb));
+        }
+        (exit(got, pid, status), used(start.elapsed(), &usage, seen, own_kb))
+    }
+
+    fn exit(got: c_int, pid: c_int, status: c_int) -> Option<ExitStatus> {
+        (got == pid).then(|| ExitStatus::from_raw(status))
+    }
+
+    fn used(time: Duration, usage: &RUsage, seen_kb: i64, own_kb: i64) -> Json {
+        // The kernel's peak is exact, but starts at Dewim's own size, which the
+        // program had for a moment before it took over. Below that, use what was seen.
+        let peak = if usage.max_rss_kb > own_kb { Some(usage.max_rss_kb) } else { (seen_kb > 0).then_some(seen_kb) };
+        let millis = |t: [i64; 2]| t[0] as f64 * 1000.0 + t[1] as f64 / 1000.0;
+        obj! { "ms" => time.as_secs_f64() * 1000.0, "cpu_ms" => millis(usage.user) + millis(usage.system), "peak_kb" => peak }
     }
 
     struct Pty {
@@ -197,10 +265,15 @@ mod linux {
                 Ok(())
             });
         }
+        // Only for programs run from the editor; a shell just needs its exit code.
+        let measure = a.get("measure").as_bool() == Some(true);
+        let start = Instant::now();
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
             ErrorKind::NotFound => format!("{program} isn't installed."),
             _ => format!("Couldn't start {program}: {e}"),
         })?;
+        // The most memory Dewim had so far, which includes the moment of the start.
+        let own_kb = status_kb("self", "VmHWM:").unwrap_or(0);
         drop(cmd); // Closes our copies of the program's end.
 
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -229,19 +302,20 @@ mod linux {
         let waiter = {
             let pty = pty.clone();
             thread::spawn(move || {
-                let status = child.wait();
+                // Not child.wait(), which doesn't tell what the program used.
+                let (status, usage) = wait_measured(pty.pid, start, own_kb, measure);
                 *lock(&pty.ended) = true;
                 pty.on_end.notify_all();
                 drop(alive);
                 // Like a shell: 128 + signal number when it was killed.
-                status.ok().and_then(|s| s.code().or(s.signal().map(|n| 128 + n)))
+                (status.and_then(|s| s.code().or(s.signal().map(|n| 128 + n))), usage)
             })
         };
         thread::spawn(move || {
             read_loop(id, &pty.master, &ended);
-            let code = waiter.join().ok().flatten();
+            let (code, usage) = waiter.join().unwrap_or((None, Json::Null));
             lock(&PTYS).as_mut().map(|m| m.remove(&id));
-            emit("pty-exit", &obj! { "id" => id, "code" => code });
+            emit("pty-exit", &obj! { "id" => id, "code" => code, "usage" => if measure { usage } else { Json::Null } });
         });
         Ok(id.into())
     }
@@ -376,6 +450,27 @@ mod linux {
             write(id, "exit 7\n");
             assert_eq!(wait_exit(id).1, 7);
             assert!(handle("write", &obj! { "id" => id, "data" => "x" }).is_err());
+        }
+
+        #[test]
+        fn measures_time_and_memory() {
+            let measured = |cmd: Vec<&str>| {
+                let args = obj! { "cols" => 80, "rows" => 24, "cwd" => "/", "cmd" => Json::from(cmd), "measure" => true };
+                let id = handle("open", &args).unwrap().as_i64().unwrap();
+                assert_eq!(wait_exit(id).1, 0);
+                let events = lock(&EVENTS);
+                let end = events.iter().find(|(n, v)| n == "pty-exit" && v.get("id").as_i64() == Some(id)).unwrap();
+                let get = |k: &str| end.1.get("usage").get(k).as_f64().unwrap_or(0.0);
+                (get("ms"), get("cpu_ms"), get("peak_kb") / 1024.0)
+            };
+            let (ms, cpu, mb) = measured(vec!["sleep", "0.4"]);
+            assert!((390.0..900.0).contains(&ms) && cpu < 100.0 && mb > 0.3 && mb < 20.0, "{ms} {cpu} {mb}");
+            // Even a program that is gone at once, though its memory may not be seen.
+            let (ms, cpu, mb) = measured(vec!["true"]);
+            assert!(ms < 200.0 && ms >= cpu && mb < 20.0, "{ms} {cpu} {mb}");
+            let big = "import time\nx = bytearray(300 << 20)\nend = time.process_time() + 0.3\nwhile time.process_time() < end: pass";
+            let (ms, cpu, mb) = measured(vec!["python3", "-c", big]);
+            assert!(ms >= 300.0 && cpu >= 300.0 && (300.0..360.0).contains(&mb), "{ms} {cpu} {mb}");
         }
 
         #[test]
