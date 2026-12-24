@@ -14,7 +14,7 @@ use std::{
     io::{BufReader, Write},
     process::{Child, ChildStdout, Command, Stdio},
     sync::{
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
         Arc, Mutex, MutexGuard,
     },
@@ -29,6 +29,9 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct Nvim {
+    /// Tells the frontend which start an exit event belongs to.
+    id: i64,
+    stopping: AtomicBool,
     /// Messages for the writer thread, so nobody ever blocks on a full pipe.
     out: Mutex<Sender<Vec<u8>>>,
     pending: Mutex<HashMap<i64, Sender<Result<Value, String>>>>,
@@ -37,6 +40,7 @@ struct Nvim {
 }
 
 static NVIM: Mutex<Option<Arc<Nvim>>> = Mutex::new(None);
+static STARTS: AtomicI64 = AtomicI64::new(1);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -107,9 +111,16 @@ fn size(a: &Json, key: &str) -> Result<i64, String> {
 
 fn start(cols: i64, rows: i64, cwd: Option<&str>) -> Res {
     let nvim = {
+        // Closing and reopening quickly: let the old one finish first.
+        let end = Instant::now() + Duration::from_secs(3);
         let mut slot = lock(&NVIM);
-        if slot.is_some() {
-            return Ok(Json::Null);
+        while slot.as_ref().is_some_and(|n| n.stopping.load(Ordering::Relaxed)) && Instant::now() < end {
+            drop(slot);
+            thread::sleep(Duration::from_millis(10));
+            slot = lock(&NVIM);
+        }
+        if let Some(running) = slot.as_ref() {
+            return Ok(running.id.into());
         }
         // DEWIM_NVIM picks another binary, e.g. a nightly build.
         let program = std::env::var_os("DEWIM_NVIM").unwrap_or_else(|| "nvim".into());
@@ -139,6 +150,8 @@ fn start(cols: i64, rows: i64, cwd: Option<&str>) -> Res {
             }
         });
         let nvim = Arc::new(Nvim {
+            id: STARTS.fetch_add(1, Ordering::Relaxed),
+            stopping: AtomicBool::new(false),
             out: Mutex::new(out),
             pending: Mutex::default(),
             next_id: AtomicI64::new(1),
@@ -156,7 +169,7 @@ fn start(cols: i64, rows: i64, cwd: Option<&str>) -> Res {
         .inspect_err(|_| {
             nvim.stop(Duration::from_secs(1));
         })?;
-    Ok(Json::Null)
+    Ok(nvim.id.into())
 }
 
 impl Nvim {
@@ -261,11 +274,12 @@ impl Nvim {
         let code = self.stop(Duration::from_secs(2));
         // Dropping the senders ends every call that is still waiting.
         lock(&self.pending).clear();
-        emit("nvim-exit", &obj! { "code" => code });
+        emit("nvim-exit", &obj! { "id" => self.id, "code" => code });
     }
 
     /// Make sure the process is gone and reaped. Returns its exit code.
     fn stop(self: &Arc<Self>, grace: Duration) -> Option<i32> {
+        self.stopping.store(true, Ordering::Relaxed);
         let mut child = lock(&self.child);
         let end = Instant::now() + grace;
         if let Ok(None) = child.try_wait() {
@@ -397,8 +411,8 @@ while True:
 
         assert!(handle("input", &obj! { "keys" => "x" }).is_err());
         let cwd = dir.to_str().unwrap();
-        handle("start", &obj! { "cols" => 80, "rows" => 24, "cwd" => cwd }).unwrap();
-        handle("start", &obj! { "cols" => 80, "rows" => 24 }).unwrap();
+        let id = handle("start", &obj! { "cols" => 80, "rows" => 24, "cwd" => cwd }).unwrap();
+        assert_eq!(handle("start", &obj! { "cols" => 80, "rows" => 24 }).unwrap(), id);
         assert_eq!(
             wait_event("nvim-redraw").to_string(),
             "[[\"grid_line\",[1,0,0,[[\"hé\",5,2],[\"\u{fffd}\",0]],false]],[\"flush\",[]]]"
@@ -434,7 +448,15 @@ while True:
 
         // Stopping ends the process, and it can start again.
         handle("start", &obj! { "cols" => 80, "rows" => 24 }).unwrap();
-        let pid = lock(&lock(&NVIM).clone().unwrap().child).id();
+        let old = lock(&NVIM).clone().unwrap();
+        let pid = lock(&old.child).id();
+        let stop = thread::spawn(|| handle("stop", &Json::Null));
+        while !old.stopping.load(Ordering::Relaxed) {
+            thread::yield_now();
+        }
+        let id = handle("start", &obj! { "cols" => 80, "rows" => 24 }).unwrap();
+        assert_ne!(id.as_i64(), Some(old.id));
+        stop.join().unwrap().unwrap();
         handle("stop", &Json::Null).unwrap();
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
         let _ = std::fs::remove_dir_all(dir);
