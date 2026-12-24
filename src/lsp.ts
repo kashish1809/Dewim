@@ -400,6 +400,7 @@ export class Client {
   /** Set when we end the server ourselves, so its exit isn't a crash. */
   closing = false;
   id = 0;
+  readonly started = Date.now();
   private nextRequest = 1;
   private pending = new Map<number, { resolve(v: any): void; reject(e: Error): void }>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -867,7 +868,8 @@ function exited(client: Client) {
   clients.delete(client.server);
   client.cleanUp();
   client.closing = true;
-  const n = (restarts.get(client.server) ?? 0) + 1;
+  // Only crashes in quick succession count.
+  const n = (Date.now() - client.started > 300_000 ? 0 : restarts.get(client.server) ?? 0) + 1;
   restarts.set(client.server, n);
   if (n > MAX_RESTARTS) {
     app.toast(`${client.server} keeps stopping. Use "Restart language servers" to try again.`, "error");
@@ -897,6 +899,7 @@ async function fetchServers(): Promise<ServerInfo[]> {
     const ts = monaco.languages.typescript;
     for (const d of [ts.typescriptDefaults, ts.javascriptDefaults]) {
       d.setDiagnosticsOptions({ noSemanticValidation: !own, noSyntaxValidation: !own, noSuggestionDiagnostics: !own });
+      if (!own) d.setModeConfiguration?.({}); // read when the first such file opens
     }
     return list;
   } catch (e) {
