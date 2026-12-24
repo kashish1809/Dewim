@@ -164,6 +164,18 @@ export function init(app: App): void {
       app.toast((err as Error).message, "error");
     }
   } });
+  app.addCommand({ id: "latex.word_count", title: "LaTeX: Count words", run: async () => {
+    const path = target();
+    if (!path) return;
+    saving = true; // texcount reads the files on disk
+    try { await app.saveAll(); } finally { saving = false; }
+    try {
+      const n = await call<{ file: string; text: number; headers: number; captions: number }>("latex.word_count", { path });
+      app.toast(`${basename(n.file)}: ${n.text} words in the text, ${n.headers} in headings, ${n.captions} in captions and notes.`);
+    } catch (err) {
+      app.toast((err as Error).message, "error");
+    }
+  } });
   app.addCommand({ id: "latex.stop", title: "LaTeX: Stop build", run: () => {
     again = null;
     return building ? call("latex.cancel", { path: building }) : undefined;

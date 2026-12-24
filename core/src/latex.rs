@@ -39,6 +39,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let num = |k: &str| a.get(k).as_f64().ok_or_else(|| format!("missing number argument '{k}'"));
             inverse(a.str_arg("pdf")?, a.int_arg("page")?, num("x")?, num("y")?)
         }
+        "word_count" => word_count(a.str_arg("path")?),
         _ => Err(format!("unknown command latex.{cmd}")),
     }
 }
@@ -514,6 +515,46 @@ fn clean_path(p: &Path) -> PathBuf {
     out
 }
 
+// ---------- Word count ----------
+
+/// Words in the whole document that `path` belongs to.
+fn word_count(path: &str) -> Res {
+    let root = find_root(Path::new(path))?;
+    let mut child = Command::new("texcount")
+        .args(["-inc", "-total", "-q", "-utf8"])
+        .arg(dot_name(&root))
+        .current_dir(root.parent().unwrap_or(Path::new("/")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| start_error("texcount", "texlive-binextra", e))?;
+    let out = child.stdout.take().map(|s| thread::spawn(move || read_all(s)));
+    let mut waited = 0;
+    while matches!(child.try_wait(), Ok(None)) {
+        if waited >= 20_000 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Counting words took too long, so it was stopped.".into());
+        }
+        thread::sleep(Duration::from_millis(20));
+        waited += 20;
+    }
+    let mut count = parse_count(&out.and_then(|t| t.join().ok()).unwrap_or_default())?;
+    count.push(("file".into(), text(&root).into()));
+    Ok(Json::Obj(count.into_iter().collect()))
+}
+
+fn parse_count(out: &str) -> Result<Vec<(String, Json)>, String> {
+    let get = |k: &str| out.lines().find_map(|l| l.trim().strip_prefix(k)?.trim().parse::<i64>().ok());
+    let words = get("Words in text:").ok_or("texcount gave no word count for this document.")?;
+    Ok(vec![
+        ("text".into(), words.into()),
+        ("headers".into(), get("Words in headers:").unwrap_or(0).into()),
+        ("captions".into(), get("Words outside text (captions, etc.):").unwrap_or(0).into()),
+    ])
+}
+
 // ---------- SyncTeX ----------
 
 fn synctex(mode: &str, args: &[(&str, String)], pdf: &Path) -> Result<String, String> {
@@ -654,6 +695,14 @@ mod tests {
             row(true, "refs.bib", 4, "syntax error: found \"title\", expected end of entry"),
         ]);
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reads_word_counts() {
+        let out = "Total\nWords in text: 120\nWords in headers: 4\nWords outside text (captions, etc.): 7\nNumber of headers: 2\n";
+        let count: Vec<_> = parse_count(out).unwrap().into_iter().map(|(_, n)| n.as_i64()).collect();
+        assert_eq!(count, [Some(120), Some(4), Some(7)]);
+        assert!(parse_count("").is_err());
     }
 
     #[test]
