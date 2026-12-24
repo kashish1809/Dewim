@@ -5,6 +5,7 @@ import "./terminal.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { call, on } from "./api";
+import { iconButton } from "./icons";
 import { h, type App } from "./types";
 
 interface Session {
@@ -20,6 +21,16 @@ interface Session {
   closed: boolean;
 }
 
+/** Colours for programs in the terminal, on the dark and the light panel. */
+const DARK = {
+  black: "#3a3a3a", red: "#e58e84", green: "#80bda3", yellow: "#d0a46c", blue: "#8fb3d9", magenta: "#c3a1d6", cyan: "#7fbcc2", white: "#d8d8d8",
+  brightBlack: "#7d7d7d", brightRed: "#f0a89f", brightGreen: "#9dd3bb", brightYellow: "#e6c08d", brightBlue: "#aecbe8", brightMagenta: "#d8bde8", brightCyan: "#a0d3d8", brightWhite: "#ffffff",
+};
+const LIGHT = {
+  black: "#1b1d1c", red: "#b0372b", green: "#1c6b48", yellow: "#85570f", blue: "#245f8f", magenta: "#7a3f96", cyan: "#176d78", white: "#5c615f",
+  brightBlack: "#727775", brightRed: "#c4483b", brightGreen: "#25835a", brightYellow: "#9a6715", brightBlue: "#2f73ab", brightMagenta: "#9150b0", brightCyan: "#1f8290", brightWhite: "#1b1d1c",
+};
+
 type PtyEvent = { id: number; data?: string; code?: number | null };
 
 export function init(app: App) {
@@ -31,7 +42,7 @@ export function init(app: App) {
   let opening = 0;
 
   const list = h("div", { class: "terminal-tab-list", style: "display: contents" });
-  const add = h("button", { title: "New terminal", "aria-label": "New terminal", onclick: () => create() }, "+");
+  const add = iconButton("plus", "New terminal", () => create());
   const body = h("div", { class: "terminal-body" });
   const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add), body);
 
@@ -90,7 +101,7 @@ export function init(app: App) {
 
   function create() {
     const term = new Terminal({
-      fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace',
+      fontFamily: css("--mono"),
       fontSize: 13,
       scrollback: 5000,
       cursorBlink: true,
@@ -98,7 +109,8 @@ export function init(app: App) {
         background: css("--bg"),
         foreground: css("--text"),
         cursor: css("--text"),
-        selectionBackground: "#3b4261",
+        selectionBackground: css("--line"),
+        ...(document.documentElement.dataset.theme === "light" ? LIGHT : DARK),
       },
     });
     const fit = new FitAddon();
@@ -107,7 +119,7 @@ export function init(app: App) {
     const screen = h("div", { class: "terminal-screen" });
     const tab = h("div", { class: "terminal-tab" },
       h("button", { onclick: () => show(s) }, name),
-      h("button", { title: "Close terminal", "aria-label": `Close ${name}`, onclick: () => close(s) }, "×"),
+      iconButton("x", `Close ${name}`, () => close(s)),
     );
     const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false };
     sessions.push(s);
