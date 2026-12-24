@@ -1,0 +1,9 @@
+.terminal { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); }
+.terminal-tabs { display: flex; align-items: center; gap: 2px; padding: 2px 6px; background: var(--panel); overflow-x: auto; }
+.terminal-tabs button { background: none; color: var(--muted); padding: 2px 6px; font-weight: 400; white-space: nowrap; }
+.terminal-tabs button:hover { background: var(--hover); color: var(--text); }
+.terminal-tab { display: flex; border-radius: 4px; }
+.terminal-tab.active { background: var(--hover); }
+.terminal-tab.active button { color: var(--text); }
+.terminal-body { flex: 1; min-height: 0; position: relative; }
+.terminal-screen { position: absolute; inset: 4px 0 0 8px; overflow: hidden; }
