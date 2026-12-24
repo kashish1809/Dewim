@@ -1,14 +1,15 @@
 //! Runs language servers and carries JSON-RPC between them and the frontend.
 
-use crate::{Json, Res};
+use crate::{files, Json, Res};
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-use std::{env, thread};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::{env, fs, thread};
 
 /// Name, programs to try in order (with arguments), and how to install one of them.
 /// The frontend can only pick a name from this table, never a command.
@@ -75,9 +76,15 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             }
             Ok(Json::Null)
         }
+        "changed" => {
+            let paths: Option<Vec<&str>> = a.get("paths").as_arr().map(|p| p.iter().filter_map(Json::as_str).collect());
+            changed(&SEEN, a.str_arg("root")?, paths, MAX_FILES)
+        }
+        // All servers, or only the one asked for: looking for every one can take a moment.
         "available" => Ok(Json::Arr(
             SERVERS
                 .iter()
+                .filter(|s| a.get("server").as_str().is_none_or(|only| only == s.0))
                 .map(|(name, tries, install)| {
                     obj! { "server" => *name, "installed" => program(tries).is_some(), "install" => *install }
                 })
@@ -289,6 +296,81 @@ impl Session {
     }
 }
 
+// ---------- Changed files ----------
+
+/// Time of the last change and size.
+type Files = BTreeMap<PathBuf, (u128, u64)>;
+
+/// The files of the open folder at the last look, to tell servers what changed since.
+static SEEN: Mutex<Option<(String, Files)>> = Mutex::new(None);
+const MAX_FILES: usize = 200_000;
+
+/// Files created (1), changed (2) or deleted (3) since the last call, looking
+/// only at `paths` when given. The first call for a folder just takes stock.
+fn changed(seen: &Mutex<Option<(String, Files)>>, root: &str, paths: Option<Vec<&str>>, max: usize) -> Res {
+    let base = Path::new(root);
+    let mut seen = lock(seen);
+    let all = match &mut *seen {
+        Some((r, all)) if r == root => all,
+        _ => {
+            let mut all = Files::new();
+            look(base, base, &mut all, max)?;
+            *seen = Some((root.into(), all));
+            return Ok(Json::Arr(vec![]));
+        }
+    };
+    let mut out = vec![];
+    for place in paths.unwrap_or_else(|| vec![root]) {
+        let place = Path::new(place);
+        let Ok(inside) = place.strip_prefix(base) else { continue };
+        if inside.iter().any(|part| hidden(&part.to_string_lossy()) || part == "..") {
+            continue;
+        }
+        let mut now = Files::new();
+        look(base, place, &mut now, max)?;
+        // Paths sort by their parts, so everything under a folder is in one row.
+        let before: Files =
+            all.range(place.to_path_buf()..).take_while(|(p, _)| p.starts_with(place)).map(|(p, m)| (p.clone(), *m)).collect();
+        let mut add = |p: &Path, kind: i64| out.push(obj! { "path" => p.to_string_lossy().into_owned(), "type" => kind });
+        for p in before.keys().filter(|p| !now.contains_key(*p)) {
+            add(p, 3);
+            all.remove(p);
+        }
+        for (p, m) in now {
+            match before.get(&p) {
+                Some(old) if *old == m => continue,
+                old => add(&p, if old.is_some() { 2 } else { 1 }),
+            }
+            all.insert(p, m);
+        }
+    }
+    Ok(Json::Arr(out))
+}
+
+fn hidden(name: &str) -> bool {
+    files::HIDDEN.contains(&name)
+}
+
+/// The file at `path`, or every file below it. Links to folders are not
+/// followed, apart from the open folder itself.
+fn look(root: &Path, path: &Path, out: &mut Files, max: usize) -> Result<(), String> {
+    let mut todo = vec![path.to_path_buf()];
+    while let Some(p) = todo.pop() {
+        let Ok(m) = (if p == root { fs::metadata(&p) } else { fs::symlink_metadata(&p) }) else { continue };
+        if m.is_dir() {
+            let items = fs::read_dir(&p).into_iter().flatten().flatten();
+            todo.extend(items.filter(|e| !hidden(&e.file_name().to_string_lossy())).map(|e| e.path()));
+            continue;
+        }
+        if out.len() >= max {
+            return Err("This folder has too many files to watch them for the language servers.".into());
+        }
+        let time = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        out.insert(p, (time, m.len()));
+    }
+    Ok(())
+}
+
 // ---------- Framing ----------
 
 fn frame(msg: &Json) -> Vec<u8> {
@@ -413,10 +495,58 @@ while True:
         assert_eq!((e.as_str(), p.get("code").as_i64()), ("lsp-exit", Some(4)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn finds_changed_files() {
+        let root = env::temp_dir().join(format!("dewim-lsp-changed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        write("a.rs", "1");
+        write("src/b.rs", "1");
+        write("src/deep/c.rs", "1");
+        let seen = Mutex::new(None);
+        let look = |paths: Option<Vec<&str>>| -> Vec<(String, i64)> {
+            let r = changed(&seen, &at(""), paths, 100).unwrap();
+            let r = r.as_arr().unwrap().iter();
+            r.map(|c| (c.str_arg("path").unwrap().to_string(), c.int_arg("type").unwrap())).collect()
+        };
+        assert!(look(None).is_empty()); // takes stock
+        assert!(look(None).is_empty());
+
+        write("a.rs", "22");
+        write("src/new.rs", "1");
+        write("target/x.rs", "1");
+        // Only the named place is looked at; the rest comes with the next full look.
+        assert_eq!(look(Some(vec![&at("a.rs"), &at("target/x.rs"), "/etc/hostname"])), [(at("a.rs"), 2)]);
+        fs::rename(root.join("src/deep"), root.join("src/moved")).unwrap();
+        assert_eq!(look(None), [(at("src/deep/c.rs"), 3), (at("src/moved/c.rs"), 1), (at("src/new.rs"), 1)]);
+
+        // A deleted folder names every file it had, but not its neighbours.
+        write("src/moved.rs", "1");
+        look(None);
+        fs::remove_dir_all(root.join("src/moved")).unwrap();
+        assert_eq!(look(Some(vec![&at("src/moved")])), [(at("src/moved/c.rs"), 3)]);
+        assert!(look(None).is_empty());
+        assert!(changed(&Mutex::new(None), &at(""), None, 2).is_err());
+
+        // An open folder that is a link works too.
+        let link = at("link");
+        std::os::unix::fs::symlink(root.join("src"), &link).unwrap();
+        let seen = Mutex::new(None);
+        changed(&seen, &link, None, 100).unwrap();
+        write("src/later.rs", "1");
+        assert_eq!(changed(&seen, &link, None, 100).unwrap().as_arr().unwrap().len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn only_known_servers_start() {
         assert!(handle("start", &obj! { "root" => "/", "server" => "sh" }).is_err());
         assert!(handle("send", &obj! { "id" => 999_999, "message" => obj! {} }).is_err());
         assert_eq!(handle("available", &Json::Null).unwrap().as_arr().unwrap().len(), SERVERS.len());
+        assert_eq!(handle("available", &obj! { "server" => "gopls" }).unwrap().as_arr().unwrap().len(), 1);
     }
 }
