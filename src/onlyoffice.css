@@ -1,2 +1,2 @@
 .oo-button { display: inline-flex; align-items: center; gap: 6px; }
-.oo-rail { margin-top: auto; }
+.oo-rail { margin-top: auto; order: 1; }
