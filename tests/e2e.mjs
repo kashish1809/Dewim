@@ -87,6 +87,25 @@ await check("Notebook runs Python", async () => {
   await until("the result", async () => /\b42\b/.test(await page.locator("#content").innerText()));
 });
 
+await check("Split editor shows one file on both sides", async () => {
+  await node("b.txt").click();
+  await page.locator(".tab.active", { hasText: "b.txt" }).waitFor();
+  await page.keyboard.press("Control+Backslash");
+  const right = page.locator(".group").nth(1);
+  await right.locator(".view-line", { hasText: "second" }).waitFor();
+  await page.keyboard.press("Control+w");
+  await right.waitFor({ state: "hidden" });
+  if (await page.locator("dialog.ask").count()) throw new Error("closing one of two views asked about changes");
+});
+
+await check("Folder trust is remembered", async () => {
+  await page.locator("#notice button", { hasText: "Trust folder" }).click();
+  await page.locator("#notice").waitFor({ state: "hidden" });
+  const trusted = await page.evaluate((root) =>
+    fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "trust.get", args: { root } }) }).then((r) => r.json()), dir);
+  if (trusted.ok !== true) throw new Error(JSON.stringify(trusted));
+});
+
 await check("Terminal runs commands", async () => {
   await page.keyboard.press("Control+`");
   await page.locator(".xterm-screen").click();
