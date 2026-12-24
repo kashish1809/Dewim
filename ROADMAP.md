@@ -8,20 +8,21 @@
 - Office documents: ONLYOFFICE editing and a read-only LibreOffice view
 - Notebooks, Markdown preview, terminal, Git panel, settings
 - Split editors, and a trust question before language servers start in a new folder
+- Live file watching, staging of single lines, merge conflicts and blame
+- Inlay hints, semantic colours, project symbols and a problems list
+- An Arch package, and opening files with the `dewim` command
+- T3 Code for coding agents
 
 ## To check on a real desktop
 
 These parts are written and tested with stand-ins, but have not run against the real thing yet:
 
 - ONLYOFFICE editing: the download, the container, and saving back to the file
-- Language servers other than Pyright
+- Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
 - Pull and push over SSH and HTTPS
 - Terminal copy and paste
 
 ## Next
 
-- Watch files for changes instead of checking when the window gets focus
-- Stage part of a file
-- Inlay hints and semantic colours from language servers
 - `ipywidgets` and other interactive notebook output
 - Windows and macOS (the terminal is Linux only for now)
