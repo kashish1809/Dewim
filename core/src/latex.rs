@@ -186,17 +186,33 @@ fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 fn kill_group(_pid: u32) {}
 
+/// Not .bbl: some projects come with one and no .bib file to rebuild it from.
+const GENERATED: &[&str] = &[
+    "aux", "bcf", "blg", "fdb_latexmk", "fls", "idx", "ilg", "ind", "lof", "log", "lot", "nav", "out", "run.xml", "snm",
+    "synctex.gz", "toc", "vrb", "xdv",
+];
+
 /// Remove the files a build leaves behind, but keep the PDF.
 fn clean(path: &str) -> Res {
     let root = find_root(Path::new(path))?;
     if builds().contains_key(&root) {
         return Err("This document is being built. Stop the build first.".into());
     }
-    let out = latexmk(&root).arg("-c").arg(dot_name(&root)).output().map_err(|e| start_error("latexmk", "texlive-binextra", e))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    // Not `latexmk -c`: it silently skips names with spaces.
+    let dir = root.parent().unwrap_or(Path::new("/"));
+    let written = fs::read(root.with_extension("fls")).unwrap_or_default();
+    for line in String::from_utf8_lossy(&written).lines() {
+        // Chapters read with \include have their own .aux file.
+        if let Some(f) = line.strip_prefix("OUTPUT ").filter(|f| f.ends_with(".aux")) {
+            let f = clean_path(&dir.join(f));
+            if f.starts_with(dir) {
+                let _ = fs::remove_file(f);
+            }
+        }
     }
-    let _ = fs::remove_file(root.with_extension("synctex.gz"));
+    for ext in GENERATED {
+        let _ = fs::remove_file(root.with_extension(ext));
+    }
     Ok(Json::Null)
 }
 
