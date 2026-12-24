@@ -210,7 +210,7 @@ function choose(): Promise<{ template: Template; name: string } | null> {
       h("form", { method: "dialog" },
         h("p", {}, "New file from template"),
         h("div", { role: "radiogroup", "aria-label": "Template" }, ...rows),
-        h("p", {}, "File name"),
+        h("p", { style: "margin-top: 12px" }, "File name"),
         name,
         h("footer", {},
           h("button", { type: "button", class: "flat", onclick: () => dialog.close("") }, "Cancel"),
