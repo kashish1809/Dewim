@@ -17,6 +17,7 @@ import * as terminal from "./terminal";
 import * as pdf from "./pdf";
 import * as latex from "./latex";
 import * as office from "./office";
+import * as onlyoffice from "./onlyoffice";
 import * as notebook from "./notebook";
 import * as markdown from "./markdown";
 import * as lsp from "./lsp";
@@ -536,7 +537,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, pdf, latex, office, notebook, markdown, lsp, palette, settings]) {
+  for (const feature of [files, search, git, terminal, pdf, latex, office, onlyoffice, notebook, markdown, lsp, palette, settings]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
