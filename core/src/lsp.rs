@@ -42,7 +42,13 @@ struct Session {
     server: String,
     /// Feeds the writer thread, so a stuck server can't block a caller.
     out: Mutex<Option<Sender<Vec<u8>>>>,
-    child: Mutex<Child>,
+    process: Mutex<Process>,
+}
+
+struct Process {
+    child: Child,
+    /// Its process group was killed. Done once, as the id may be reused later.
+    group_ended: bool,
 }
 
 static SESSIONS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new());
@@ -204,7 +210,7 @@ fn spawn(
         root: root.into(),
         server: server.into(),
         out: Mutex::new(Some(tx)),
-        child: Mutex::new(child),
+        process: Mutex::new(Process { child, group_ended: false }),
     });
     thread::spawn(move || {
         for m in rx {
@@ -215,6 +221,15 @@ fn spawn(
     });
     // A full stderr pipe would block the server.
     thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+    // Many servers start through a wrapper. If that dies while the real server
+    // lives on, no end of output would come, so watch the process as well.
+    let watched = s.clone();
+    thread::spawn(move || {
+        while !watched.exited() {
+            thread::sleep(Duration::from_millis(300));
+        }
+        watched.finish(Duration::ZERO);
+    });
     let me = s.clone();
     thread::spawn(move || {
         let mut r = BufReader::new(stdout);
@@ -247,23 +262,30 @@ impl Session {
         self.finish(limit);
     }
 
-    /// Wait for the process, killing its group when it takes too long.
+    /// Wait for the process, killing it when it takes too long. Helpers it left
+    /// behind go too: they would keep its output open.
     fn finish(&self, limit: Duration) -> Option<i64> {
-        let mut c = lock(&self.child);
-        let code = wait(&mut c, limit);
-        if code.is_none() {
+        let mut p = lock(&self.process);
+        let code = wait(&mut p.child, limit);
+        if !p.group_ended {
+            p.group_ended = true;
             #[cfg(unix)]
             {
                 extern "C" {
                     fn kill(pid: i32, sig: i32) -> i32;
                 }
-                // The child isn't reaped yet, so its id can't belong to anyone else.
-                unsafe { kill(-(c.id() as i32), 9) };
+                unsafe { kill(-(p.child.id() as i32), 9) };
             }
-            let _ = c.kill();
-            let _ = c.wait();
+        }
+        if code.is_none() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
         }
         code
+    }
+
+    fn exited(&self) -> bool {
+        !matches!(lock(&self.process).child.try_wait(), Ok(None))
     }
 }
 
@@ -379,6 +401,16 @@ while True:
         let (e, p) = next();
         assert_eq!((e.as_str(), p.get("code").as_i64()), ("lsp-exit", Some(0)));
         assert!(s.send(&obj! {}).is_err());
+    }
+
+    #[test]
+    fn notices_a_dead_wrapper() {
+        let (tx, rx) = channel();
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", "import subprocess; subprocess.Popen(['sleep', '60']); raise SystemExit(4)"]);
+        spawn(cmd, "/", "fake", move |e, p| drop(tx.send((e.to_string(), p)))).unwrap();
+        let (e, p) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!((e.as_str(), p.get("code").as_i64()), ("lsp-exit", Some(4)));
     }
 
     #[test]
