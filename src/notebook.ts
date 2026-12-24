@@ -106,6 +106,15 @@ class Cell {
   get isCode() { return this.data.cell_type === "code"; }
   get source() { return join(this.data.source); }
 
+  /** Markdown with pasted images, which notebooks keep inside the cell, put in place. */
+  private get markdown() {
+    const files = (this.data.attachments ?? {}) as Record<string, Record<string, Text>>;
+    return this.source.replace(/\(attachment:([^)\s]+)/g, (all, name) => {
+      const [mime, data] = Object.entries(files[name] ?? {})[0] ?? [];
+      return mime ? `(data:${mime};base64,${join(data).replace(/\s/g, "")}` : all;
+    });
+  }
+
   render() {
     this.closeEditor();
     this.el.dataset.type = this.data.cell_type;
@@ -122,7 +131,7 @@ class Cell {
     const text = this.source;
     const el = !text.trim()
       ? h("div", { class: "notebook-empty" }, "Empty cell. Click to edit.")
-      : this.data.cell_type === "markdown" ? renderMarkdown(text, this.dir) : h("pre", { class: "notebook-text" }, text);
+      : this.data.cell_type === "markdown" ? renderMarkdown(this.markdown, this.dir) : h("pre", { class: "notebook-text" }, text);
     el.onclick = () => { if (!getSelection()?.toString()) this.edit(true); };
     this.body.replaceChildren(el);
   }
