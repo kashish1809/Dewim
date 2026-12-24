@@ -81,6 +81,8 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "create_branch" => done(run(top, &["switch", "-c", branch(a)?], QUICK)),
         "pull" => done(run(top, &["pull", "--ff-only"], SLOW)),
         "push" => push(top),
+        "remotes" => Ok(Json::Arr(remotes(top)?.into_iter().map(Json::from).collect())),
+        "add_remote" => done(run(top, &["remote", "add", "--", "origin", remote_url(a.str_arg("url")?)?], QUICK)),
         _ => Err(format!("unknown command git.{cmd}")),
     }
 }
@@ -106,6 +108,25 @@ fn hash<'a>(a: &'a Json, key: &str) -> Result<&'a str, String> {
         return Err("That is not a valid commit.".into());
     }
     Ok(id)
+}
+
+/// Only plain network addresses: git also knows forms that run a program (ext::).
+fn remote_url(url: &str) -> Result<&str, String> {
+    let host_ok = |h: &str| h.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[');
+    let ok = if let Some(rest) = url.strip_prefix("https://") {
+        host_ok(rest)
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        // The host may follow a user name; ssh must not read it as an option.
+        host_ok(rest) && rest.split('/').next().and_then(|h| h.rsplit('@').next()).is_some_and(host_ok)
+    } else if let Some((host, path)) = url.strip_prefix("git@").and_then(|r| r.split_once(':')) {
+        host_ok(host) && !host.contains('/') && !path.is_empty() && !path.starts_with([':', '-'])
+    } else {
+        false
+    };
+    if !ok || url.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err("Use an address like https://host/name.git, ssh://git@host/name.git or git@host:name.git.".into());
+    }
+    Ok(url)
 }
 
 fn run(dir: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
@@ -367,14 +388,24 @@ fn find_stash(top: &str, id: &str) -> Result<String, String> {
     at.map(|n| format!("stash@{{{n}}}")).ok_or_else(|| "That stash is no longer there.".into())
 }
 
+fn remotes(top: &str) -> Result<Vec<String>, String> {
+    Ok(text(&run(top, &["remote"], QUICK)?).lines().map(str::to_owned).collect())
+}
+
 fn push(top: &str) -> Res {
     let s = status(top)?;
     if s.get("upstream").is_null() {
         let branch = s.get("branch").as_str().filter(|b| *b != "(detached)").ok_or("Switch to a branch before pushing.")?;
-        let remotes = text(&run(top, &["remote"], QUICK)?);
-        let remote = remotes.lines().find(|r| *r == "origin").or(remotes.lines().next());
-        let remote = remote.ok_or("This repository has no remote to push to. Add one with: git remote add origin <address>")?;
-        run(top, &["push", "-u", "--", remote, branch], SLOW)?;
+        let remotes = remotes(top)?;
+        let remote = match &remotes[..] {
+            [] => return Err("This repository has no remote to push to. Add one first.".into()),
+            [only] => only,
+            many => many.iter().find(|r| *r == "origin").ok_or(
+                "There are several remotes and none is called origin. Choose one in a terminal with: git push -u <remote> <branch>",
+            )?,
+        };
+        // The full name, since a branch may be called "+x", which would mean a forced push.
+        run(top, &["push", "-u", "--", remote, &format!("refs/heads/{branch}")], SLOW)?;
     } else {
         run(top, &["push"], SLOW)?;
     }
@@ -572,6 +603,48 @@ mod tests {
     }
 
     #[test]
+    fn remote_addresses() {
+        for ok in ["https://github.com/a/b.git", "ssh://git@host:22/a/b", "ssh://host/a", "git@github.com:a/b.git"] {
+            assert_eq!(remote_url(ok), Ok(ok));
+        }
+        for bad in [
+            "", "-u", "--upload-pack=x", "ext::sh -c x", "ext::x", "http://host/a", "file:///tmp/x", "/tmp/x", "https://", "ssh://-oProxyCommand=x/a",
+            "ssh://git@-oProxyCommand=x/a", "git@-oProxyCommand=x:a", "git@host", "git@host:", "git@x::y", "git@host:a b", "https://host/a\nb", " https://host/a",
+        ] {
+            assert!(remote_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn publish_needs_a_clear_remote() {
+        let dir = temp("publish");
+        let p = |n: &str| dir.join(n).to_str().unwrap().to_owned();
+        let base = dir.to_str().unwrap();
+        run(base, &["init", "-q", "--bare", "hub"], QUICK).unwrap();
+        run(base, &["init", "-q", "-b", "main", "a"], QUICK).unwrap();
+        identity(&p("a"));
+        let a = obj! { "root" => p("a"), "paths" => vec!["f"], "message" => "m", "branch" => "+x", "url" => "https://example.com/a.git" };
+        fs::write(dir.join("a/f"), "1").unwrap();
+        handle("stage", &a).unwrap();
+        handle("commit", &a).unwrap();
+        assert!(handle("push", &a).unwrap_err().contains("no remote"));
+        assert_eq!(handle("remotes", &a).unwrap(), Json::Arr(vec![]));
+        handle("add_remote", &a).unwrap();
+        assert_eq!(handle("remotes", &a).unwrap(), Json::Arr(vec!["origin".into()]));
+        assert!(handle("add_remote", &a).is_err());
+
+        // Any name will do when it is the only one, but not when there are more.
+        run(&p("a"), &["remote", "rename", "origin", "one"], QUICK).unwrap();
+        run(&p("a"), &["remote", "add", "two", "../hub"], QUICK).unwrap();
+        assert!(handle("push", &a).unwrap_err().contains("several"));
+        run(&p("a"), &["remote", "remove", "one"], QUICK).unwrap();
+        handle("create_branch", &a).unwrap();
+        handle("push", &a).unwrap();
+        assert_eq!(handle("status", &a).unwrap().get("upstream").as_str(), Some("two/+x"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn push_and_pull() {
         let dir = temp("remote");
         let p = |n: &str| dir.join(n).to_str().unwrap().to_owned();
@@ -614,7 +687,7 @@ mod tests {
         }
         run(root, &["config", "log.showSignature", "true"], QUICK).unwrap();
         let head = text(&run(root, &["rev-parse", "HEAD"], QUICK).unwrap());
-        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes"] {
+        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes", "remotes"] {
             handle(cmd, &obj! { "root" => root, "path" => "f", "hash" => head.trim() }).unwrap();
             assert!(!mark.exists(), "{cmd} ran a program");
         }
