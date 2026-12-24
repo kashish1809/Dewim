@@ -45,6 +45,19 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         }
         "log" => log(top, a.get("limit").as_i64().unwrap_or(50).clamp(1, 1000)),
         "show_commit" => show_commit(top, hash(a, "hash")?),
+        "stash_save" => {
+            let message = format!("--message={}", a.get("message").as_str().unwrap_or("").trim());
+            let mut args = vec!["stash", "push", "-q", "--include-untracked"];
+            if message != "--message=" {
+                args.push(&message);
+            }
+            done(run(top, &args, QUICK))
+        }
+        "stashes" => stashes(top),
+        "stash_apply" | "stash_pop" | "stash_drop" => {
+            let name = find_stash(top, hash(a, "hash")?)?;
+            done(run(top, &["stash", &cmd["stash_".len()..], "-q", &name], QUICK))
+        }
         "branches" => {
             let out = run(top, &["for-each-ref", "--format=%(HEAD)%(refname:short)", "refs/heads"], QUICK)?;
             Ok(Json::Arr(
@@ -96,8 +109,9 @@ fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
-        // File names such as "*.txt" or ":x" mean exactly that file.
-        .env("GIT_LITERAL_PATHSPECS", "1")
+        // File names such as "*.txt" or ":x" mean exactly that file. Stash is never given
+        // names, and uses the pattern ":/" itself to clear away untracked files.
+        .env("GIT_LITERAL_PATHSPECS", if args[0] == "stash" { "0" } else { "1" })
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C.UTF-8")
@@ -329,6 +343,21 @@ fn show_commit(top: &str, id: &str) -> Res {
     Ok(obj! { "message" => message.trim(), "files" => files })
 }
 
+/// Newest first, as in stash@{0}, stash@{1}…
+fn stashes(top: &str) -> Res {
+    let out = text(&run(top, &["stash", "list", "-z", "--no-show-signature", "--format=%H%x00%at%x00%gs"], QUICK)?);
+    let fields: Vec<&str> = out.split('\0').collect();
+    let item = |f: &[&str]| obj! { "hash" => f[0], "time" => f[1].parse::<i64>().unwrap_or(0), "subject" => f[2] };
+    Ok(Json::Arr(fields.chunks_exact(3).map(item).collect()))
+}
+
+/// Stash numbers shift when one is added or dropped elsewhere, so callers name a stash by its commit.
+fn find_stash(top: &str, id: &str) -> Result<String, String> {
+    let list = stashes(top)?;
+    let at = list.as_arr().unwrap_or(&[]).iter().position(|s| s.get("hash").as_str() == Some(id));
+    at.map(|n| format!("stash@{{{n}}}")).ok_or_else(|| "That stash is no longer there.".into())
+}
+
 fn push(top: &str) -> Res {
     let s = status(top)?;
     if s.get("upstream").is_null() {
@@ -459,6 +488,53 @@ mod tests {
     }
 
     #[test]
+    fn stash_save_apply_pop_drop() {
+        let dir = temp("stash");
+        let root = dir.to_str().unwrap();
+        run(root, &["init", "-q"], QUICK).unwrap();
+        identity(root);
+        let put = |n: &str, t: &str| fs::write(dir.join(n), t).unwrap();
+        let get = |n: &str| fs::read_to_string(dir.join(n)).ok();
+        let at = |hash: &str, message: &str| obj! { "root" => root, "paths" => vec!["f"], "hash" => hash, "message" => message };
+        put("f", "1");
+        handle("stage", &at("", "")).unwrap();
+        handle("commit", &at("", "m")).unwrap();
+        // Dates in stash names must not matter.
+        run(root, &["config", "log.date", "iso"], QUICK).unwrap();
+        let list = || -> Vec<(String, String)> {
+            let l = handle("stashes", &obj! { "root" => root }).unwrap();
+            let get = |s: &Json, k: &str| s.get(k).as_str().unwrap().to_owned();
+            l.as_arr().unwrap().iter().map(|s| (get(s, "hash"), get(s, "subject"))).collect()
+        };
+        assert!(list().is_empty());
+
+        put("f", "2");
+        put("new", "n");
+        handle("stash_save", &at("", "-odd \"name\"")).unwrap();
+        assert_eq!((get("f").as_deref(), get("new")), (Some("1"), None));
+        put("f", "3");
+        handle("stash_save", &at("", "")).unwrap();
+        let l = list();
+        assert_eq!(l.len(), 2);
+        assert!(l[1].1.ends_with(": -odd \"name\""), "{}", l[1].1);
+
+        handle("stash_apply", &at(&l[1].0, "")).unwrap();
+        assert_eq!((get("f").as_deref(), get("new").as_deref()), (Some("2"), Some("n")));
+        assert_eq!(list().len(), 2);
+        // A stash that no longer fits is kept, and the work here too.
+        assert!(handle("stash_pop", &at(&l[0].0, "")).is_err());
+        assert_eq!((list().len(), get("f").as_deref()), (2, Some("2")));
+        handle("stash_drop", &at(&l[1].0, "")).unwrap();
+        assert_eq!(list(), l[..1]);
+        assert!(handle("stash_drop", &at(&l[1].0, "")).is_err());
+        handle("discard", &at("", "")).unwrap();
+        handle("stash_pop", &at(&l[0].0, "")).unwrap();
+        assert_eq!((list().len(), get("f").as_deref()), (0, Some("3")));
+        assert!(handle("stash_drop", &at("stash@{0}", "")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn push_and_pull() {
         let dir = temp("remote");
         let p = |n: &str| dir.join(n).to_str().unwrap().to_owned();
@@ -501,7 +577,7 @@ mod tests {
         }
         run(root, &["config", "log.showSignature", "true"], QUICK).unwrap();
         let head = text(&run(root, &["rev-parse", "HEAD"], QUICK).unwrap());
-        for cmd in ["status", "log", "branches", "diff_texts", "show_commit"] {
+        for cmd in ["status", "log", "branches", "diff_texts", "show_commit", "stashes"] {
             handle(cmd, &obj! { "root" => root, "path" => "f", "hash" => head.trim() }).unwrap();
             assert!(!mark.exists(), "{cmd} ran a program");
         }

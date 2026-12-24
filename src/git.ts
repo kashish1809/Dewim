@@ -3,6 +3,7 @@
 import "./git.css";
 import * as monaco from "monaco-editor";
 import { call } from "./api";
+import { ask, askText } from "./dialog";
 import { h, type App } from "./types";
 
 interface FileState { path: string; index: string; work: string; from?: string }
@@ -16,6 +17,7 @@ interface Status {
   files: FileState[];
 }
 interface Commit { hash: string; short: string; author: string; time: number; subject: string }
+interface Stash { hash: string; time: number; subject: string }
 interface CommitInfo { message: string; files: { status: string; path: string; from?: string }[] }
 interface Branch { name: string; current: boolean }
 
@@ -45,12 +47,13 @@ export function init(app: App): void {
     if (!root) return note("Open a folder to use Git.");
     try {
       const s = await call<Status>("git.status", { root });
-      const [log, branches] = s.repo
-        ? await Promise.all([call<Commit[]>("git.log", { root, limit: 30 }), call<Branch[]>("git.branches", { root })])
-        : [[], []];
+      const [log, branches, stashes] = s.repo
+        ? await Promise.all([call<Commit[]>("git.log", { root, limit: 30 }), call<Branch[]>("git.branches", { root }),
+          call<Stash[]>("git.stashes", { root })])
+        : [[], [], []];
       if (mine !== turn) return;
       state = s;
-      if (s.repo) render(s, log, branches);
+      if (s.repo) render(s, log, branches, stashes);
       else note("This folder is not a Git repository.", button("Initialize repository", () => act("init")));
     } catch (err) {
       if (mine === turn) note((err as Error).message, button("Try again", refresh));
@@ -108,7 +111,7 @@ export function init(app: App): void {
   }
   const icon = (text: string, title: string, run: () => unknown) => button(text, run, title, "git-icon");
 
-  function render(s: Status, log: Commit[], branches: Branch[]) {
+  function render(s: Status, log: Commit[], branches: Branch[], stashes: Stash[]) {
     const typing = document.activeElement === message;
     const scroll = el.scrollTop;
     const staged = s.files.filter(isStaged);
@@ -123,11 +126,30 @@ export function init(app: App): void {
       h("div", { class: "git-row" }, button("Commit", commit, "Commit staged changes (Ctrl+Enter)")),
       section("Staged", staged, true),
       section("Changes", changed, false),
+      h("div", { class: "git-head" }, h("span", {}, `Stashes (${stashes.length})`),
+        s.files.length && log.length ? icon("+", "Stash all changes", stash) : null),
+      ...stashes.map(stashRow),
       h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
       ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
     );
     el.scrollTop = scroll;
     if (typing) message.focus();
+  }
+
+  async function stash() {
+    const name = await askText("Stash all changes, including untracked files. Message (optional):", "", "Stash");
+    if (name !== null) act("stash_save", { message: name }, "Changes stashed");
+  }
+
+  function stashRow(s: Stash) {
+    const args = { hash: s.hash };
+    return h("div", { class: "git-file", title: `${s.subject} · ${new Date(s.time * 1000).toLocaleString()}` },
+      h("span", { class: "git-name" }, s.subject),
+      button("Apply", () => act("stash_apply", args), `Apply and keep ${s.subject}`, "git-icon"),
+      button("Pop", () => act("stash_pop", args), `Apply and remove ${s.subject}`, "git-icon"),
+      icon("×", `Delete ${s.subject}`, async () => {
+        if (await ask(`Delete the stash "${s.subject}"? This can't be undone.`, "Delete")) act("stash_drop", args);
+      }));
   }
 
   function commitRow(c: Commit) {
@@ -209,11 +231,11 @@ export function init(app: App): void {
     const normal = () => row.replaceChildren(name,
       ...(staged ? [icon("−", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
         // Git can't bring back an untracked file, so there is no discard for it.
-        ...(letter === "?" || letter === "!" ? [] : [icon("↶", `Discard changes in ${f.path}`, ask)]),
+        ...(letter === "?" || letter === "!" ? [] : [icon("↶", `Discard changes in ${f.path}`, confirm)]),
         icon("+", `Stage ${f.path}`, () => act("stage", { paths: [f.path] })),
       ]));
     // Asked in the row itself: discarding can't be undone.
-    const ask = () => {
+    const confirm = () => {
       const no = button("Keep", normal, `Keep changes in ${f.path}`);
       row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(f.path.lastIndexOf("/") + 1)}?`),
         button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "git-danger"), no);
