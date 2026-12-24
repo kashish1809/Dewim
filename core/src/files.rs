@@ -36,7 +36,8 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "create_dir" => fs::create_dir(a.str_arg("path")?).map(|_| Json::Null).map_err(err),
         "rename" => {
             let to = a.str_arg("to")?;
-            if Path::new(to).exists() {
+            // Not exists(): that misses a broken link, which rename would replace.
+            if fs::symlink_metadata(to).is_ok() {
                 return Err("A file with that name already exists.".into());
             }
             fs::rename(a.str_arg("from")?, to).map(|_| Json::Null).map_err(err)
