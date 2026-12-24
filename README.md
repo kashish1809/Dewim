@@ -29,7 +29,7 @@ npm run tauri build      # build an installable app
 
 The first build compiles every Rust package, so it takes a few minutes.
 
-Install only what you need for the rest:
+Install only what you need for the rest (Neovim must be 0.8 or newer):
 
 ```bash
 sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd       # Neovim, plugin icons
@@ -74,10 +74,13 @@ src-tauri/    the window: one command in, events out
 src/          the interface: TypeScript, one file per feature
 ```
 
+GitHub runs these tests on every push, and also starts the real desktop window.
+
 Every feature is a module in `core/src` (`handle("command", args)`) and a file in `src/` (`init(app)`). `src/types.ts` lists what a feature can use.
 
 ```bash
 cd core && cargo test                                       # backend tests
+npm run build && npm test                                   # the app in Chrome, with the real backend
 cargo run --example devserver -- ../dist 1421               # after `npm run build`: Dewim in a browser
 ```
 
