@@ -7,6 +7,9 @@ use std::sync::Once;
 /// What the stand-in serves as the edited document.
 static EDITED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
+/// How the stand-in answers commands.
+static COMMAND_ERROR: AtomicUsize = AtomicUsize::new(0);
+
 fn setup() -> PathBuf {
     static ONCE: Once = Once::new();
     let base = std::env::temp_dir().join(format!("dewim-office-{}", std::process::id()));
@@ -30,10 +33,22 @@ fn fake_document_server() {
             } else if target == "/command" {
                 let body = Json::parse(std::str::from_utf8(&req.body).unwrap()).unwrap();
                 let p = crypto::verify(body.get("token").as_str().unwrap(), &secret().unwrap().0).unwrap();
-                assert_eq!(p.get("c").as_str(), Some("forcesave"));
-                let key = p.get("key").as_str().unwrap().to_string();
-                http::reply(&s, 200, "application/json", b"{\"error\":0}");
-                thread::spawn(move || assert_eq!(post(&result(6, &key, "docx"), true), r#"{"error":0}"#));
+                assert_eq!((p.get("c").as_str(), p.get("operation").as_str()), (Some("forcesave"), Some("command")));
+                let code = COMMAND_ERROR.load(Ordering::SeqCst);
+                http::reply(&s, 200, "application/json", obj! { "error" => code as i64 }.to_string().as_bytes());
+                if code != 0 {
+                    continue;
+                }
+                let (key, mark) = (p.get("key").as_str().unwrap().to_string(), p.get("userdata").clone());
+                thread::spawn(move || {
+                    // A save made with the editor's own button ends first: not the one waited for.
+                    *lock(&EDITED) = b"button".to_vec();
+                    assert_eq!(post(&with(result(6, &key, "docx"), "forcesavetype", 1.into()), true), r#"{"error":0}"#);
+                    thread::sleep(Duration::from_millis(100));
+                    *lock(&EDITED) = b"new text".to_vec();
+                    let msg = with(with(result(6, &key, "docx"), "forcesavetype", 0.into()), "userdata", mark);
+                    assert_eq!(post(&msg, true), r#"{"error":0}"#);
+                });
             } else if target == "/cache/out?md5=a" {
                 // In two chunks, as nginx may send it.
                 let data = lock(&EDITED).clone();
@@ -55,6 +70,13 @@ fn fake_document_server() {
 
 fn result(status: i64, key: &str, kind: &str) -> Json {
     obj! { "status" => status, "key" => key, "filetype" => kind, "url" => "http://elsewhere.invalid/cache/out?md5=a" }
+}
+
+fn with(mut msg: Json, key: &str, value: Json) -> Json {
+    if let Json::Obj(m) = &mut msg {
+        m.insert(key.into(), value);
+    }
+    msg
 }
 
 fn callback_target() -> (u16, String) {
@@ -124,10 +146,15 @@ fn edit_and_save() {
 
     // Ctrl+S: forced save, same session.
     let first = key();
-    *lock(&EDITED) = b"new text".to_vec();
     handle("save", &arg).unwrap();
     assert_eq!(fs::read(&file).unwrap(), b"new text");
     assert_eq!(key(), first);
+
+    // Nothing new is fine; a session the server lost is not.
+    COMMAND_ERROR.store(4, Ordering::SeqCst);
+    handle("save", &arg).unwrap();
+    COMMAND_ERROR.store(1, Ordering::SeqCst);
+    assert!(handle("save", &arg).unwrap_err().contains("no longer"));
 
     // Unsigned or wrongly signed reports change nothing.
     *lock(&EDITED) = b"evil".to_vec();
@@ -137,11 +164,30 @@ fn edit_and_save() {
     assert!(body.contains("bad signature"), "{body}");
     assert_eq!(fs::read(&file).unwrap(), b"new text");
 
+    // Nor does a token the server made for a download.
+    let other = with(with(obj! {}, "payload", result(2, &first, "docx")), "operation", "download".into());
+    assert!(post(&other, true).contains("bad signature"));
+    assert_eq!(fs::read(&file).unwrap(), b"new text");
+
     // Editing and closing without changes don't save.
     for s in [1, 4] {
         assert_eq!(post(&obj! { "status" => s, "key" => &first }, true), r#"{"error":0}"#);
     }
     assert_eq!(fs::read(&file).unwrap(), b"new text");
+
+    // Closed with nothing new since the forced save: not written again, new key.
+    COMMAND_ERROR.store(0, Ordering::SeqCst);
+    handle("save", &arg).unwrap();
+    *lock(&EDITED) = b"again".to_vec();
+    let unchanged = |key: &str| with(result(2, key, "docx"), "notmodified", true.into());
+    assert_eq!(post(&unchanged(&first), true), r#"{"error":0}"#);
+    assert_eq!(fs::read(&file).unwrap(), b"new text");
+    let first = key();
+    // But written when this session's forced save never arrived.
+    *lock(&EDITED) = b"was missing".to_vec();
+    assert_eq!(post(&unchanged(&first), true), r#"{"error":0}"#);
+    assert_eq!(fs::read(&file).unwrap(), b"was missing");
+    let first = key();
 
     // Closed with changes: saved, and the next session gets a new key.
     *lock(&EDITED) = b"final".to_vec();
