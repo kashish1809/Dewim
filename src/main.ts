@@ -263,7 +263,10 @@ function fire(event: string, arg: string | null) {
 
 const opening = new Map<string, Promise<void>>();
 
+let lastOpen = 0;
+
 async function open(path: string, line?: number, col?: number) {
+  const mine = ++lastOpen;
   let tab = tabs.find((t) => t.path === path);
   if (!tab) {
     const viewer = viewers.find((v) => v.matches(path));
@@ -279,6 +282,11 @@ async function open(path: string, line?: number, col?: number) {
       : await openText(path);
     addTab(tab);
     fire("open", path);
+    // A slow file must not jump in front of one opened after it.
+    if (mine !== lastOpen) {
+      if (!tab.text) tab.view.el.hidden = true;
+      return renderTabs();
+    }
   }
   activate(tab);
   if (line && tab.text) {
