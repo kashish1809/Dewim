@@ -46,6 +46,8 @@ interface Tab {
   title: string;
   view: View;
   text?: Text;
+  /** Whether the tab shows the "unsaved" dot. */
+  shownDirty?: boolean;
 }
 
 registerLatex();
@@ -59,9 +61,10 @@ const isDirty = (t: Tab) => t.view.isDirty?.() ?? false;
 function renderTabs() {
   $("tabs").replaceChildren(
     ...tabs.map((tab) => {
+      tab.shownDirty = isDirty(tab);
       const el = h(
         "div",
-        { class: `tab${tab === active ? " active" : ""}${isDirty(tab) ? " dirty" : ""}`, title: tab.path ?? tab.title },
+        { class: `tab${tab === active ? " active" : ""}${tab.shownDirty ? " dirty" : ""}`, title: tab.path ?? tab.title },
         h("button", { role: "tab", "aria-selected": tab === active, onclick: () => activate(tab) }, tab.title),
         h("button", { class: "close", "aria-label": `Close ${tab.title}`, onclick: () => closeTab(tab) }, "×"),
       );
@@ -154,12 +157,8 @@ async function openText(path: string): Promise<Tab> {
       dispose: () => model.dispose(),
     },
   };
-  let dirty = false;
   model.onDidChangeContent(() => {
-    if (dirty !== isDirty(tab)) {
-      dirty = !dirty;
-      renderTabs();
-    }
+    if (tab.shownDirty !== isDirty(tab)) renderTabs();
     fire("change", path);
   });
   return tab;
