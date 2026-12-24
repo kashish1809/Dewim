@@ -119,11 +119,18 @@ await check("Terminal runs commands", async () => {
 if (spawnSync("t3", ["--version"]).status === 0) {
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
-    const name = basename(dir);
-    await popup.getByText(name).first().waitFor({ timeout: 60000 }).catch(async (err) => {
+    // The first time, it shows its own set-up page before the project.
+    const wanted = popup.getByText("Set up your agents").or(popup.getByText(basename(dir))).first();
+    await wanted.waitFor({ timeout: 60000 }).catch(async (err) => {
       throw new Error(`${err.message.split("\n")[0]}; at ${popup.url().split("#")[0]}; page says: ${(await popup.locator("body").innerText()).slice(0, 300)}`);
     });
     if (popup.url().includes("/pair")) throw new Error("it still asks for a sign-in");
+    // Opening it again joins the same server and must not start a second one.
+    const again = await page.evaluate((root) =>
+      fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "t3code.open", args: { root } }) }).then((r) => r.json()), dir);
+    if (new URL(again.ok?.url ?? "http://none").host !== new URL(popup.url()).host) throw new Error(`the second time: ${JSON.stringify(again).replace(/token=[^"]+/, "token=…")}`);
+    const added = spawnSync("t3", ["project", "add", dir], { encoding: "utf8", timeout: 30000 });
+    console.log(`      adding the folder again says: ${(added.stdout + added.stderr).trim().split("\n").at(-1)}`);
     await popup.close();
   });
 } else console.log("skip  T3 Code (t3 isn't installed)");

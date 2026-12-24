@@ -110,7 +110,7 @@ if (id) {
       }
       if (!other) throw new Error(`no second window. On screen: ${await js("return document.querySelector('#toasts').innerText + ' ' + document.querySelector('#status-text').innerText")}`);
       await send("POST", `/${id}/window`, { handle: other });
-      await until("the project", "return document.body.innerText.includes(arguments[0])", basename(dir));
+      await until("its page", "return /Set up your agents/.test(document.body.innerText) || document.body.innerText.includes(arguments[0])", basename(dir));
       const answer = await send("POST", `/${id}/execute/async`, {
         script: `const done = arguments[0]; const t = window.__TAURI_INTERNALS__;
           if (!t) return done("no bridge");
