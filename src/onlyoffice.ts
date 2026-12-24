@@ -26,7 +26,7 @@ export function init(a: App) {
     const path = app.activePath();
     return path && DOCUMENTS.test(path) ? path : null;
   };
-  railApp("onlyoffice", "ONLYOFFICE", "ONLYOFFICE", () => openIn(activeDocument()));
+  railApp("onlyoffice", "ONLYOFFICE", "document", () => openIn(activeDocument()));
   app.addCommand({
     id: "onlyoffice.open",
     title: "Open in ONLYOFFICE",

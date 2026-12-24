@@ -53,8 +53,8 @@ function reportLoadError() {
 
 function form(): HTMLElement {
   const row = (label: string, input: HTMLElement) => h("label", { class: "settings-row" }, h("span", {}, label), input);
-  const text = (key: string, fallback: string) => {
-    const el = h("input", { type: "text", value: getSetting(key, fallback), spellcheck: false });
+  const text = (key: string, fallback: string, placeholder: string) => {
+    const el = h("input", { type: "text", value: getSetting(key, fallback), placeholder, spellcheck: false });
     el.onchange = () => setSetting(key, el.value.trim() || fallback);
     return el;
   };
@@ -79,7 +79,7 @@ function form(): HTMLElement {
   const file = h("p", { class: "settings-file" });
   call<string>("settings.path").then((p) => (file.textContent = `Saved in ${p}`), () => {});
   return h("form", { class: "settings", onsubmit: (e: Event) => e.preventDefault() },
-    row("Font family", text("fontFamily", "monospace")),
+    row("Code font", text("fontFamily", "", "JetBrains Mono")),
     row("Font size", number("fontSize", 14, 6, 60)),
     row("Tab size", number("tabSize", 4, 1, 16)),
     row("Word wrap", check("wordWrap", false)),

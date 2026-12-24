@@ -6,6 +6,7 @@ import "./palette.css"; // the symbol search looks like the command palette
 import "./lsp.css";
 import { call, on } from "./api";
 import { basename } from "./files";
+import { fileIcon, icon } from "./icons";
 import { h, type App } from "./types";
 
 type Model = monaco.editor.ITextModel;
@@ -1140,7 +1141,7 @@ function showProblems() {
         const { line, character } = d.range.start;
         const level = LEVELS[levelOf(d)];
         const from = [d.source, d.code].filter((x) => x !== undefined && x !== null && x !== "").join(" ");
-        return h("button", { class: "lsp-problem", title: d.message, onclick: () => app.openFile(path, line + 1, character + 1) },
+        return h("button", { class: "row lsp-problem", title: d.message, onclick: () => app.openFile(path, line + 1, character + 1) },
           h("span", { class: `lsp-level lsp-${level.toLowerCase()}` }, level),
           h("span", { class: "lsp-message" }, d.message),
           h("span", { class: "lsp-source" }, from),
@@ -1149,9 +1150,9 @@ function showProblems() {
       left -= rows.length;
       const short = shortPath(path);
       const slash = short.lastIndexOf("/");
-      const group = h("details", { open: !folded.has(path) },
-        h("summary", { title: path }, h("span", {}, short.slice(slash + 1)), h("span", { class: "lsp-dir" }, slash > 0 ? short.slice(0, slash) : ""),
-          h("span", { class: "lsp-count" }, String(list.length))),
+      const group = h("details", { class: "turns", open: !folded.has(path) },
+        h("summary", { title: path }, icon("chevron", 14), fileIcon(short, 15), h("span", {}, short.slice(slash + 1)), h("span", { class: "lsp-dir" }, slash > 0 ? short.slice(0, slash) : ""),
+          h("span", { class: "pill" }, String(list.length))),
         ...rows);
       group.ontoggle = () => (group.open ? folded.delete(path) : folded.add(path));
       return [group];

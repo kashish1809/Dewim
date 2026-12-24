@@ -32,7 +32,7 @@ export function init(app: App) {
     }
   }
 
-  railApp("t3code", "T3 CODE", "Open this folder in T3 Code", open);
+  railApp("t3code", "Open this folder in T3 Code", "agent", open);
   app.addCommand({ id: "t3code.open", title: "Open this folder in T3 Code", keys: "Ctrl+Alt+A", run: open });
 }
 

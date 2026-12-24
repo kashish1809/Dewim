@@ -1,14 +1,10 @@
-.settings { padding: 14px 16px; overflow: auto; height: 100%; max-width: 520px; }
-.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 6px 0; }
-.settings-row input:not([type="checkbox"]), .settings-row select {
-  width: 220px;
-  padding: 4px 6px;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font: inherit;
-}
-.settings-row input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
-.settings-row :focus-visible { outline: 1px solid var(--accent); }
-.settings-file { color: var(--muted); font-size: 12px; margin-top: 14px; overflow-wrap: anywhere; user-select: text; }
+.settings { max-width: 560px; padding: 8px 20px 20px; }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 52px; border-bottom: 1px solid var(--border); }
+.settings-row > span { font-weight: 500; }
+.settings-row input:not([type="checkbox"]), .settings-row select { width: min(220px, 50%); }
+/* On and off switches */
+.settings-row input[type="checkbox"] { width: 34px; height: 20px; border-radius: 99px; background: var(--selected); position: relative; }
+.settings-row input[type="checkbox"]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform 0.12s; }
+.settings-row input[type="checkbox"]:checked { background: var(--ok-bg) !important; border-color: var(--ok); }
+.settings-row input[type="checkbox"]:checked::after { background: var(--ok); transform: translateX(14px); }
+.settings-file { margin-top: 16px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; user-select: text; }

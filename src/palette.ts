@@ -2,6 +2,7 @@
 
 import "./palette.css";
 import { call } from "./api";
+import { icon } from "./icons";
 import { h, type App } from "./types";
 
 interface Item {
@@ -63,7 +64,7 @@ function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
   for (const [k, v] of Object.entries({
     role: "combobox", "aria-label": label, "aria-expanded": "true", "aria-controls": "palette-list", "aria-autocomplete": "list",
   })) input.setAttribute(k, v);
-  const box = h("div", { class: "palette-box" }, input, list);
+  const box = h("div", { class: "palette-box" }, h("div", { class: "palette-top" }, icon("search", 18), input), list);
   box.setAttribute("role", "dialog");
   box.setAttribute("aria-modal", "true");
   box.setAttribute("aria-label", label);

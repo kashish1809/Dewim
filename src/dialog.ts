@@ -14,7 +14,7 @@ function show<T>(message: string, body: HTMLElement | null, okLabel: string, res
         body,
         h("footer", {},
           h("button", { type: "button", class: "flat", onclick: () => dialog.close("") }, "Cancel"),
-          h("button", { value: "ok" }, okLabel))),
+          h("button", { class: "primary", value: "ok" }, okLabel))),
     );
     // Keep shortcuts and editor keys out of the dialog.
     dialog.addEventListener("keydown", (e) => e.stopPropagation());

@@ -3,6 +3,7 @@
 
 import * as monaco from "monaco-editor";
 import "./monaco-env";
+import "./fonts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { call, inTauri, on, pickFolder } from "./api";
 import { ask } from "./dialog";
@@ -10,7 +11,7 @@ import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
 import { getSetting, loadSettings, onSetting } from "./settings";
 import { registerLatex } from "./latex-lang";
-import { icon } from "./icons";
+import { fileIcon, icon, iconButton, type IconName } from "./icons";
 import { defineThemes } from "./theme";
 import * as docs from "./docs";
 import { languageName, openDoc, type Doc } from "./docs";
@@ -72,7 +73,18 @@ let active: Tab | null = null;
 let root: string | null = null;
 
 function addGroup(el: HTMLElement, bar: HTMLElement, content: HTMLElement, editorBox: HTMLElement): Group {
-  const editor = monaco.editor.create(editorBox, { automaticLayout: true, model: null, theme: "dewim-dark", "semanticHighlighting.enabled": true });
+  const editor = monaco.editor.create(editorBox, {
+    automaticLayout: true,
+    model: null,
+    theme: "dewim-dark",
+    "semanticHighlighting.enabled": true,
+    // Pop-ups may reach over the panel's rounded edge.
+    fixedOverflowWidgets: true,
+    padding: { top: 10, bottom: 10 },
+    lineHeight: 1.6,
+    overviewRulerBorder: false,
+    scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, useShadows: false },
+  });
   const g: Group = { el, bar, content, editorBox, editor, active: null };
   // Not on the tab bar: drawing it again between press and release would lose the click.
   content.addEventListener("focusin", () => focusGroup(g));
@@ -102,7 +114,11 @@ const inGroup = (g: Group) => tabs.filter((t) => t.group === g);
 
 function renderTabs() {
   for (const g of groups) {
-    g.bar.replaceChildren(...inGroup(g).map(tabElement));
+    const split = iconButton("split", "Split editor (Ctrl+\\)", () => (activate(g.active), app.runCommand("view.split")));
+    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, split)] : []));
+    // Keep the open tab in sight when there are many.
+    const shown = g.bar.querySelector<HTMLElement>(".tab.active");
+    if (shown) g.bar.scrollLeft = Math.min(shown.offsetLeft - 8, Math.max(g.bar.scrollLeft, shown.offsetLeft + shown.offsetWidth + 48 - g.bar.clientWidth));
     // An empty side closes, unless there is nothing open at all.
     g.el.hidden = !g.active && (tabs.length > 0 || g !== groups[0]);
     g.el.classList.toggle("focused", g === group && groups.filter((x) => x.active).length > 1);
@@ -119,8 +135,9 @@ function tabElement(tab: Tab): HTMLElement {
   const el = h(
     "div",
     { class: `tab${current ? " active" : ""}${tab.shownDirty ? " dirty" : ""}`, title: tab.path ?? tab.title, draggable: true },
-    h("button", { role: "tab", "aria-selected": current, onclick: () => activate(tab) }, tab.title),
-    h("button", { class: "close", "aria-label": `Close ${tab.title}`, onclick: () => closeTab(tab) }, "×"),
+    h("button", { role: "tab", "aria-selected": current, onclick: () => activate(tab) },
+      tab === nvimTab ? icon("neovim", 15) : fileIcon(tab.title, 15), h("span", {}, tab.title)),
+    iconButton("x", `Close ${tab.title}`, () => closeTab(tab), "close"),
   );
   el.onauxclick = (e) => {
     if (e.button === 1) closeTab(tab);
@@ -342,7 +359,8 @@ async function openNvim(): Promise<NvimView | null> {
 const viewers: { matches: (p: string) => boolean; create: (p: string) => Promise<View> }[] = [];
 const commands = new Map<string, Command>();
 const listeners = new Map<string, ((arg: any) => void)[]>();
-const panels = new Map<string, { where: "bottom" | "side"; el: HTMLElement; tab: HTMLElement; onShow?: () => void }>();
+/** `box` is the panel with its heading, `el` what the feature made. */
+const panels = new Map<string, { where: "bottom" | "side"; el: HTMLElement; box: HTMLElement; tab: HTMLElement; onShow?: () => void }>();
 let closePreview: (() => void) | undefined;
 
 function fire(event: string, arg: string | null) {
@@ -459,13 +477,18 @@ const app: App = {
   addViewer: (matches, create) => void viewers.push({ matches, create }),
 
   addPanel(where, id, title, el, onShow) {
-    const image = where === "side" ? icon(id) : null;
-    const tab = h("button", { class: "flat", title, "aria-label": title, onclick: () => togglePanel(id) }, image ?? title);
+    const image = where === "side" && id in RAIL ? icon(RAIL[id], 19) : null;
+    const tab = h("button", { title, "aria-label": title, onclick: () => togglePanel(id) }, image ?? title);
     tab.dataset.panel = id;
-    el.hidden = true;
+    let box = el;
+    if (where === "side" && !el.querySelector(".side-head")) {
+      box = h("section", {}, h("header", { class: "side-head" }, h("h2", {}, title)), el);
+    }
+    if (where === "side") box.classList.add("side-panel");
+    box.hidden = el.hidden = true;
     $(where === "side" ? "rail" : "bottom-tabs").append(tab);
-    $(where === "side" ? "side-body" : "bottom-body").append(el);
-    panels.set(id, { where, el, tab, onShow });
+    $(where === "side" ? "side-body" : "bottom-body").append(box);
+    panels.set(id, { where, el, box, tab, onShow });
   },
 
   showPanel(id) {
@@ -473,7 +496,7 @@ const app: App = {
     if (!panel) return;
     for (const p of panels.values()) {
       if (p.where !== panel.where) continue;
-      p.el.hidden = p !== panel;
+      p.box.hidden = p.el.hidden = p !== panel;
       p.tab.setAttribute(p.where === "side" ? "aria-pressed" : "aria-selected", String(p === panel));
     }
     $(panel.where === "side" ? "sidebar" : "bottom").hidden = false;
@@ -502,6 +525,8 @@ const app: App = {
     listeners.set(event, [...(listeners.get(event) ?? []), cb]);
   },
 };
+
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", outline: "outline" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
@@ -545,18 +570,20 @@ function addRecent(path: string) {
 }
 
 function showRecent() {
+  const recent = recentFolders().filter((p) => p !== root);
   $("recent").replaceChildren(
-    ...recentFolders()
-      .filter((p) => p !== root)
-      .map((path) => h("button", { class: "flat", title: path, onclick: () => openFolder(path) }, basename(path), h("small", {}, files.dirname(path)))),
+    ...(recent.length ? [h("h2", {}, "Recent folders")] : []),
+    ...recent.map((path) => h("button", { class: "row", title: path, onclick: () => openFolder(path) },
+      icon("folder", 17), basename(path), h("small", {}, files.dirname(path)))),
   );
 }
 
 function showTrustNotice(visible: boolean) {
   $("notice").hidden = !visible;
   $("notice").replaceChildren(
+    icon("shield", 18),
     h("span", {}, "Do you trust the files in this folder? Language servers can run code from it, so they stay off until you do."),
-    h("button", { onclick: () => app.runCommand("folder.trust") }, "Trust folder"),
+    h("button", { class: "primary", onclick: () => app.runCommand("folder.trust") }, "Trust folder"),
     h("button", { class: "flat", onclick: () => ($("notice").hidden = true) }, "Not now"),
   );
 }
@@ -756,12 +783,14 @@ for (const grip of document.querySelectorAll<HTMLElement>(".grip")) {
 
 // ---------- Start ----------
 
+const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
+
 function applySettings() {
   const theme = getSetting<string>("theme", "dark");
   document.documentElement.dataset.theme = theme;
   monaco.editor.setTheme(theme === "light" ? "dewim-light" : "dewim-dark");
   const options = {
-    fontFamily: getSetting("fontFamily", '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace'),
+    fontFamily: [getSetting("fontFamily", ""), MONO].filter(Boolean).join(", "),
     fontSize: getSetting("fontSize", 14),
     tabSize: getSetting("tabSize", 4),
     wordWrap: (getSetting("wordWrap", false) ? "on" : "off") as "on" | "off",
@@ -781,9 +810,33 @@ async function start() {
     }
   }
   app.showPanel("files");
-  $("welcome-open").onclick = () => app.runCommand("file.open_folder");
-  $("bottom-close").onclick = () => ($("bottom").hidden = true);
-  $("preview-close").onclick = () => app.setPreview("", null);
+  const starts: [IconName, string, string][] = [
+    ["folder-open", "Open folder", "file.open_folder"],
+    ["file-plus", "New file from a template", "file.new_from_template"],
+    ["command", "Find a command", "palette.commands"],
+  ];
+  $("welcome-actions").append(...starts.map(([name, text, id]) => {
+    const keys = commands.get(id)?.keys;
+    return h("button", { class: "row", onclick: () => app.runCommand(id) }, icon(name, 17), h("span", {}, text), keys ? h("kbd", {}, keys.replaceAll("+", " ")) : null);
+  }));
+  const closers: [string, string, () => void][] = [
+    ["bottom", "Close panel", () => ($("bottom").hidden = true)],
+    ["preview", "Close preview", () => app.setPreview("", null)],
+  ];
+  for (const [id, title, close] of closers) {
+    const button = iconButton("x", title, close);
+    button.id = `${id}-close`;
+    $(id).querySelector("header")!.append(button);
+  }
+  $("rail-apps").append(
+    iconButton("terminal", "Terminal (Ctrl+`)", () => app.runCommand("terminal.toggle")),
+    iconButton("settings", "Settings (Ctrl+,)", () => app.runCommand("settings.open")),
+  );
+  window.addEventListener("git-branch", (e) => {
+    const branch = (e as CustomEvent<string | null>).detail;
+    $("status-branch").hidden = !branch;
+    $("status-branch").replaceChildren(...(branch ? [icon("git", 13), branch] : []));
+  });
   window.addEventListener("focus", checkDisk);
   window.addEventListener("files-changed", checkDisk);
   window.addEventListener("file-moved", (e) => followMove(...(e as CustomEvent<[string, string | null]>).detail));
