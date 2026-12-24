@@ -227,7 +227,9 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
   const work: (() => unknown)[] = [];
   const texts = new Map<string, string>();
   const touched = new Set<string>();
+  let onDisk = false;
   for (const s of steps) {
+    if (s.kind || !monaco.editor.getModel(monaco.Uri.parse(s.textDocument.uri))) onDisk = true;
     if (s.kind === "create") {
       const path = pathOf(s.uri);
       // An existing file stays as it is, and later edits apply to its text.
@@ -266,7 +268,11 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
       }
     }
   }
-  for (const w of work) await w();
+  try {
+    for (const w of work) await w();
+  } finally {
+    if (onDisk) window.dispatchEvent(new Event("files-changed")); // so the tree and open tabs reload
+  }
   return touched.size;
 }
 
