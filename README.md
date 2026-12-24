@@ -8,11 +8,12 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 |------|----------|
 | Code | Monaco (the editor inside VS Code), tabs, language servers, diagnostics, rename, formatting |
 | Neovim | Real Neovim in a tab, with your own `~/.config/nvim` and plugins |
-| LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source |
-| Documents | `.docx`, `.xlsx`, `.pptx` and more: edit with ONLYOFFICE, or read-only through LibreOffice |
+| LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source, templates, word count |
+| Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim and edit them with the ONLYOFFICE button |
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
 | Markdown | Live preview with tables, highlighted code and maths |
-| Tools | Terminal, Git panel, search in files, quick open, command palette, settings |
+| Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
+| Tools | Terminal, Git panel with stash and amend, outline, search in files, quick open, command palette, settings |
 
 ## Install on CachyOS / Arch
 
@@ -34,11 +35,17 @@ Install only what you need for the rest (Neovim must be 0.8 or newer):
 ```bash
 sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd       # Neovim, plugin icons
 sudo pacman -S --needed texlive-basic texlive-latexextra texlive-binextra texlive-fontsrecommended   # LaTeX
-sudo pacman -S --needed libreoffice-fresh                    # read-only office view
-sudo pacman -S --needed docker && sudo systemctl enable --now docker   # full office editing
+sudo pacman -S --needed libreoffice-fresh                    # view office documents in Dewim
+paru -S onlyoffice-bin                                       # edit them with the ONLYOFFICE button
 sudo pacman -S --needed ripgrep                              # faster search
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 ```
+
+### Office documents
+
+Open a document and press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
+
+To edit inside Dewim's own window instead, choose **Set up editing inside Dewim**. That needs Docker and a one-time download of 2 to 4 GB, and is still experimental.
 
 **Blank window on Wayland?** Some graphics drivers (often NVIDIA) need this:
 
@@ -61,6 +68,9 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
 | Ctrl+Alt+B | Build LaTeX |
 | Ctrl+Alt+J | Show the cursor's place in the PDF |
 | Ctrl+Shift+V | Markdown preview |
+| Ctrl+Alt+O | Open the document in ONLYOFFICE |
+| Ctrl+F, Alt+Left | In a PDF: find, go back after a link |
+| F2, Delete | In the file list: rename, move to trash |
 | Shift+Enter | Run notebook cell |
 | Ctrl+, | Settings |
 
