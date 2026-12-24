@@ -185,8 +185,8 @@ await check("Neovim edits and saves", async () => {
   await page.waitForTimeout(300);
   await page.locator(".tab-tools button[title^=Run]").click();
   await page.locator(".run-result", { hasText: "Finished" }).waitFor();
-  await until("its output", async () => (await page.locator(".xterm-rows").innerText()).includes("run from neovim"));
-  await page.locator(".terminal-tab .icon-button").click();
+  await until("its output", async () => (await page.locator(".terminal-screen:visible .xterm-rows").innerText()).includes("run from neovim"));
+  await page.locator(".terminal-tab.active .icon-button").click();
   await page.locator(".tab", { hasText: "Neovim" }).click();
   await page.keyboard.type(":qa!");
   await page.keyboard.press("Enter");
