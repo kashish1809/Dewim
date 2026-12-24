@@ -12,6 +12,7 @@
 - Inlay hints, semantic colours, project symbols and a problems list
 - An Arch package, and opening files with the `dewim` command
 - T3 Code for coding agents
+- Running a file with its time and memory, and CPU and memory use in the status bar
 
 ## To check on a real desktop
 

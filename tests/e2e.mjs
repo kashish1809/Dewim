@@ -86,6 +86,7 @@ await check("Notebook runs Python", async () => {
   await page.locator("#content .view-line:visible").first().click();
   await page.keyboard.press("Shift+Enter");
   await until("the result", async () => /\b42\b/.test(await page.locator("#content").innerText()));
+  await page.locator(".notebook-count small").first().waitFor(); // how long it took
 });
 
 await check("Split editor shows one file on both sides", async () => {
@@ -105,6 +106,30 @@ await check("Folder trust is remembered", async () => {
   const trusted = await page.evaluate((root) =>
     fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "trust.get", args: { root } }) }).then((r) => r.json()), dir);
   if (trusted.ok !== true) throw new Error(JSON.stringify(trusted));
+});
+
+await check("F5 runs a file and measures it", async () => {
+  await node("a.py").click();
+  await page.locator(".tab.active", { hasText: "a.py" }).waitFor();
+  await page.locator("#editor .view-line").first().click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("import time; data = bytearray(80 << 20); time.sleep(0.5); print('made', len(data))");
+  await page.keyboard.press("F5");
+  await page.locator(".run-result", { hasText: "Finished" }).waitFor();
+  const text = (await page.locator(".run-result").innerText()).replace(/\s+/g, " ");
+  const [, seconds, mb] = text.match(/Time ?([\d.]+) (?:ms|s).*memory ?([\d.]+) MB/) ?? [];
+  if (!(seconds >= 0.5) || !(mb >= 80 && mb < 200)) throw new Error(`it says: ${text}`);
+  await until("its output", async () => (await page.locator(".xterm-rows").innerText()).includes("made 83886080"));
+  await page.locator(".terminal-tab .icon-button").click();
+  await page.locator("#bottom-close").click();
+});
+
+await check("Status bar shows processor and memory use", async () => {
+  await until("the numbers", async () => /CPU\s*\d+%\s*Memory\s*[\d.]+ GB/.test(await page.locator("#status-system").innerText()));
+  await page.locator("#status-system").click();
+  await page.locator(".system-card tfoot").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator(".system-card").waitFor({ state: "detached" });
 });
 
 await check("Terminal runs commands", async () => {
@@ -150,6 +175,19 @@ await check("Neovim edits and saves", async () => {
     const toasts = await page.locator("#toasts").innerText();
     throw new Error(`${err.message}; file ${JSON.stringify(onDisk("b.txt"))}; focus ${focus}; messages ${toasts}`);
   });
+  // Neovim moves to another file by itself; Run has to notice.
+  writeFileSync(file("c.py"), "");
+  await page.keyboard.type(":e c.py");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  await page.keyboard.type("iprint('run from', 'neovim')");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(300);
+  await page.locator(".tab-tools button[title^=Run]").click();
+  await page.locator(".run-result", { hasText: "Finished" }).waitFor();
+  await until("its output", async () => (await page.locator(".xterm-rows").innerText()).includes("run from neovim"));
+  await page.locator(".terminal-tab .icon-button").click();
+  await page.locator(".tab", { hasText: "Neovim" }).click();
   await page.keyboard.type(":qa!");
   await page.keyboard.press("Enter");
   await page.locator(".tab", { hasText: "Neovim" }).waitFor({ state: "detached" });

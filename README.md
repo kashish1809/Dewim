@@ -13,8 +13,9 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
 | Markdown | Live preview with tables, highlighted code and maths |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
+| Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
-| Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings |
+| Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings, live CPU and memory use in the status bar |
 
 ## Install on CachyOS / Arch
 
@@ -86,6 +87,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | Ctrl+1, Ctrl+2 | Go to the left or right side |
 | Ctrl+Shift+N | Switch between Monaco and Neovim |
 | Ctrl+Shift+F | Search in files |
+| F5, Shift+F5 | Run the open file, stop it |
 | Ctrl+` | Terminal |
 | Ctrl+Alt+B | Build LaTeX |
 | Ctrl+Alt+J | Show the cursor's place in the PDF |
@@ -99,7 +101,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | Shift+Enter | Run notebook cell |
 | Ctrl+, | Settings |
 
-In Neovim and the terminal, plain Ctrl keys go to them, so Ctrl+W and Ctrl+P work as usual there.
+In Neovim and the terminal, plain Ctrl keys go to them, so Ctrl+W and Ctrl+P work as usual there. The same goes for F5 in Neovim; use the Run button.
 
 ## How it's built
 
