@@ -67,10 +67,10 @@ To edit inside Dewim's own window instead, choose **Set up editing inside Dewim*
 
 You also need at least one agent, signed in: run `claude auth login` or `codex login`. If Dewim started T3 Code, quitting Dewim stops it, and Dewim asks first. Dewim is not affiliated with T3 Tools.
 
-**Blank window on Wayland?** Some graphics drivers (often NVIDIA) need this:
+**Blank window on Wayland?** Dewim works around the usual NVIDIA problem by itself. If the window still stays blank, start it like this:
 
 ```bash
-WEBKIT_DISABLE_DMABUF_RENDERER=1 npm run tauri dev
+WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 ```
 
 ## Shortcuts
