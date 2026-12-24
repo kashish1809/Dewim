@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 
-const inTauri = "__TAURI_INTERNALS__" in window;
+export const inTauri = "__TAURI_INTERNALS__" in window;
 
 /** Run a backend command such as "git.status". Rejects with an Error. */
 export async function call<T = any>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {

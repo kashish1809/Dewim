@@ -1,247 +1,564 @@
+// The app shell: tabs, panels, commands and shortcuts. Features live in their
+// own modules and plug in through the App interface in types.ts.
+
 import * as monaco from "monaco-editor";
-import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
-import jsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
-import cssWorker from "monaco-editor/esm/vs/language/css/css.worker?worker";
-import htmlWorker from "monaco-editor/esm/vs/language/html/html.worker?worker";
-import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
-import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import "./monaco-env";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { call, inTauri, pickFolder } from "./api";
+import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
+import { getSetting, loadSettings, onSetting } from "./settings";
+import { registerLatex } from "./latex-lang";
+import * as files from "./files";
+import * as search from "./search";
+import * as git from "./git";
+import * as terminal from "./terminal";
+import * as pdf from "./pdf";
+import * as latex from "./latex";
+import * as office from "./office";
+import * as notebook from "./notebook";
+import * as markdown from "./markdown";
+import * as lsp from "./lsp";
+import * as palette from "./palette";
+import * as settings from "./settings";
 
-// ---------- Monaco setup ----------
-
-self.MonacoEnvironment = {
-  getWorker(_id: string, label: string) {
-    if (label === "json") return new jsonWorker();
-    if (["css", "scss", "less"].includes(label)) return new cssWorker();
-    if (["html", "handlebars", "razor"].includes(label)) return new htmlWorker();
-    if (["typescript", "javascript"].includes(label)) return new tsWorker();
-    return new editorWorker();
-  },
-};
-
-const editor = monaco.editor.create(document.getElementById("editor")!, {
-  theme: "vs-dark",
-  automaticLayout: true,
-  fontSize: 14,
-  minimap: { enabled: true },
-  model: null,
-});
-
-// ---------- Types & state ----------
-
-interface Entry {
-  name: string;
-  path: string;
-  is_dir: boolean;
-}
-
-interface Tab {
-  path: string;
-  model: monaco.editor.ITextModel;
-  savedVersion: number;
-}
-
-const tabs: Tab[] = [];
-let activePath: string | null = null;
-let rootDir: string | null = null;
-let nvimMode = false;
-
+const { basename } = files;
 const $ = (id: string) => document.getElementById(id)!;
-const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
-// Quote a path for a Vim command: fnameescape('...') with ' doubled.
-const vimPath = (p: string) => `fnameescape('${p.replace(/'/g, "''")}')`;
-
-const nvim = new NvimView($("nvim"));
-nvim.onExit = () => setMode(false);
-
-// ---------- Helpers ----------
-
-function languageFor(path: string): string {
-  const name = basename(path).toLowerCase();
-  const ext = name.includes(".") ? "." + name.split(".").pop() : "";
-  const lang = monaco.languages
-    .getLanguages()
-    .find((l) => l.extensions?.includes(ext) || l.filenames?.map((f) => f.toLowerCase()).includes(name));
-  return lang?.id ?? "plaintext";
-}
-
-const isDirty = (t: Tab) => t.model.getAlternativeVersionId() !== t.savedVersion;
-
-function updateStatus() {
-  const tab = tabs.find((t) => t.path === activePath);
-  $("status-path").textContent = nvimMode ? rootDir ?? "" : tab?.path ?? "";
-  $("status-lang").textContent = nvimMode ? "Neovim" : tab ? tab.model.getLanguageId() : "";
-  $("welcome").style.display = tab || nvimMode ? "none" : "flex";
-  document.querySelectorAll<HTMLElement>(".node").forEach((n) =>
-    n.classList.toggle("active", n.dataset.path === activePath),
-  );
-}
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 // ---------- Tabs ----------
 
+interface Text {
+  model: monaco.editor.ITextModel;
+  savedVersion: number;
+  mtime: number | null;
+  scroll: monaco.editor.ICodeEditorViewState | null;
+}
+
+interface Tab {
+  key: string;
+  path: string | null;
+  title: string;
+  view: View;
+  text?: Text;
+}
+
+registerLatex();
+const editor = monaco.editor.create($("editor"), { automaticLayout: true, model: null, theme: "vs-dark" });
+const tabs: Tab[] = [];
+let active: Tab | null = null;
+let root: string | null = null;
+
+const isDirty = (t: Tab) => t.view.isDirty?.() ?? false;
+
 function renderTabs() {
-  const bar = $("tabs");
-  bar.innerHTML = "";
-  for (const tab of tabs) {
-    const el = document.createElement("div");
-    el.className = "tab" + (tab.path === activePath ? " active" : "") + (isDirty(tab) ? " dirty" : "");
-    el.title = tab.path;
-    el.innerHTML = `<span></span><span class="close">×</span>`;
-    el.firstElementChild!.textContent = basename(tab.path);
-    el.onclick = () => activate(tab.path);
-    (el.querySelector(".close") as HTMLElement).onclick = (e) => {
-      e.stopPropagation();
-      closeTab(tab.path);
-    };
-    bar.appendChild(el);
-  }
-  updateStatus();
-}
-
-function activate(path: string) {
-  const tab = tabs.find((t) => t.path === path);
-  if (!tab) return;
-  activePath = path;
-  editor.setModel(tab.model);
-  editor.focus();
-  renderTabs();
-}
-
-async function openFile(path: string) {
-  if (nvimMode) return nvim.command(`execute 'edit' ${vimPath(path)}`);
-  if (tabs.some((t) => t.path === path)) return activate(path);
-  try {
-    const text = await invoke<string>("read_file", { path });
-    const model = monaco.editor.createModel(text, languageFor(path), monaco.Uri.file(path));
-    const tab: Tab = { path, model, savedVersion: model.getAlternativeVersionId() };
-    model.onDidChangeContent(() => renderTabs());
-    tabs.push(tab);
-    activate(path);
-  } catch (err) {
-    alert(String(err));
-  }
-}
-
-function closeTab(path: string) {
-  const i = tabs.findIndex((t) => t.path === path);
-  if (i < 0) return;
-  const tab = tabs[i];
-  if (isDirty(tab) && !confirm(`${basename(path)} has unsaved changes. Close anyway?`)) return;
-  tabs.splice(i, 1);
-  tab.model.dispose();
-  if (activePath === path) {
-    const next = tabs[i] ?? tabs[i - 1];
-    activePath = null;
-    if (next) return activate(next.path);
-    editor.setModel(null);
-  }
-  renderTabs();
-}
-
-async function saveActive() {
-  const tab = tabs.find((t) => t.path === activePath);
-  if (!tab) return;
-  try {
-    await invoke("write_file", { path: tab.path, contents: tab.model.getValue() });
-    tab.savedVersion = tab.model.getAlternativeVersionId();
-    renderTabs();
-  } catch (err) {
-    alert("Save failed: " + err);
-  }
-}
-
-// ---------- File tree ----------
-
-async function renderDir(path: string, container: HTMLElement, depth: number) {
-  let entries: Entry[];
-  try {
-    entries = await invoke<Entry[]>("read_dir", { path });
-  } catch (err) {
-    container.textContent = String(err);
-    return;
-  }
-  for (const entry of entries) {
-    const node = document.createElement("div");
-    node.className = "node";
-    node.dataset.path = entry.path;
-    node.style.paddingLeft = `${8 + depth * 12}px`;
-    node.innerHTML = `<span class="arrow">${entry.is_dir ? "▸" : ""}</span><span></span>`;
-    node.lastElementChild!.textContent = entry.name;
-    container.appendChild(node);
-
-    if (entry.is_dir) {
-      const children = document.createElement("div");
-      children.hidden = true;
-      container.appendChild(children);
-      let loaded = false;
-      node.onclick = async () => {
-        if (!loaded) {
-          await renderDir(entry.path, children, depth + 1);
-          loaded = true;
-        }
-        children.hidden = !children.hidden;
-        node.querySelector(".arrow")!.textContent = children.hidden ? "▸" : "▾";
+  $("tabs").replaceChildren(
+    ...tabs.map((tab) => {
+      const el = h(
+        "div",
+        { class: `tab${tab === active ? " active" : ""}${isDirty(tab) ? " dirty" : ""}`, title: tab.path ?? tab.title },
+        h("button", { role: "tab", "aria-selected": tab === active, onclick: () => activate(tab) }, tab.title),
+        h("button", { class: "close", "aria-label": `Close ${tab.title}`, onclick: () => closeTab(tab) }, "×"),
+      );
+      el.onauxclick = (e) => {
+        if (e.button === 1) closeTab(tab);
       };
-    } else {
-      node.onclick = () => openFile(entry.path);
+      return el;
+    }),
+  );
+  $("status-path").textContent = active?.path ?? root ?? "";
+  $("status-lang").textContent = active?.view.kind ?? "";
+  $("welcome").hidden = active !== null;
+}
+
+function activate(tab: Tab | null) {
+  if (active?.text) active.text.scroll = editor.saveViewState();
+  const changed = active !== tab;
+  active = tab;
+  for (const t of tabs) if (!t.text) t.view.el.hidden = t !== tab;
+  $("editor").hidden = !tab?.text;
+  if (tab?.text) {
+    editor.setModel(tab.text.model);
+    if (tab.text.scroll) editor.restoreViewState(tab.text.scroll);
+  } else editor.setModel(null);
+  renderTabs();
+  tab?.view.focus?.();
+  if (changed) {
+    fire("active", tab?.path ?? null);
+    remember();
+  }
+}
+
+function addTab(tab: Tab) {
+  tab.view.onChange = renderTabs;
+  tabs.push(tab);
+  if (!tab.text) $("content").append(tab.view.el);
+}
+
+function closeTab(tab: Tab) {
+  if (isDirty(tab) && !confirm(`${tab.title} has unsaved changes. Close it anyway?`)) return;
+  const i = tabs.indexOf(tab);
+  if (i < 0) return;
+  tabs.splice(i, 1);
+  if (active === tab) {
+    active = null;
+    activate(tabs[i] ?? tabs[i - 1] ?? null);
+  }
+  tab.view.dispose?.();
+  if (!tab.text) tab.view.el.remove();
+  renderTabs();
+  remember();
+}
+
+// ---------- Text files (Monaco) ----------
+
+function languageFor(path: string): string | undefined {
+  const name = basename(path).toLowerCase();
+  // The longest matching extension wins, so "x.d.ts" beats ".ts".
+  let best: [number, string | undefined] = [0, undefined];
+  for (const l of monaco.languages.getLanguages()) {
+    if (l.filenames?.some((f) => f.toLowerCase() === name)) return l.id;
+    for (const ext of l.extensions ?? []) if (name.endsWith(ext) && ext.length > best[0]) best = [ext.length, l.id];
+  }
+  return best[1];
+}
+
+async function openText(path: string): Promise<Tab> {
+  const mtime = await call<number | null>("files.mtime", { path });
+  const content = await call<string>("files.read", { path });
+  const uri = monaco.Uri.file(path);
+  // Another feature (rename, go to definition) may already hold a model for it.
+  const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(content, languageFor(path) ?? "plaintext", uri);
+  const text: Text = { model, savedVersion: model.getAlternativeVersionId(), mtime, scroll: null };
+  const tab: Tab = {
+    key: path,
+    path,
+    title: basename(path),
+    text,
+    view: {
+      el: $("editor"),
+      kind: monaco.languages.getLanguages().find((l) => l.id === model.getLanguageId())?.aliases?.[0] ?? model.getLanguageId(),
+      isDirty: () => model.getAlternativeVersionId() !== text.savedVersion,
+      save: () => saveText(tab),
+      focus: () => editor.focus(),
+      dispose: () => model.dispose(),
+    },
+  };
+  let dirty = false;
+  model.onDidChangeContent(() => {
+    if (dirty !== isDirty(tab)) {
+      dirty = !dirty;
+      renderTabs();
     }
+    fire("change", path);
+  });
+  return tab;
+}
+
+async function saveText(tab: Tab) {
+  const { path, text } = tab as { path: string; text: Text };
+  const onDisk = await call<number | null>("files.mtime", { path });
+  if (onDisk !== null && onDisk !== text.mtime && !confirm(`${tab.title} was changed by another program. Overwrite it?`)) return;
+  const version = text.model.getAlternativeVersionId();
+  text.mtime = await call<number>("files.write", { path, text: text.model.getValue() });
+  text.savedVersion = version;
+}
+
+/** Reload open files that another program changed, unless they have edits here. */
+async function checkDisk() {
+  for (const tab of tabs) {
+    if (!tab.text || !tab.path || isDirty(tab)) continue;
+    const mtime = await call<number | null>("files.mtime", { path: tab.path }).catch(() => null);
+    if (mtime === null || mtime === tab.text.mtime) continue;
+    const content = await call<string>("files.read", { path: tab.path }).catch(() => null);
+    if (content === null || isDirty(tab)) continue;
+    tab.text.mtime = mtime;
+    if (content !== tab.text.model.getValue()) {
+      tab.text.model.pushEditOperations([], [{ range: tab.text.model.getFullModelRange(), text: content }], () => null);
+    }
+    tab.text.savedVersion = tab.text.model.getAlternativeVersionId();
+    renderTabs();
   }
 }
 
-async function openFolder() {
-  const dir = await open({ directory: true, multiple: false });
-  if (typeof dir !== "string") return;
-  rootDir = dir;
-  $("folder-name").textContent = basename(dir);
-  const tree = $("tree");
-  tree.innerHTML = "";
-  await renderDir(dir, tree, 0);
-  if (nvimMode) nvim.command(`execute 'cd' ${vimPath(dir)}`);
-  updateStatus();
-}
+// ---------- Neovim ----------
 
-// ---------- Editor mode: Monaco or embedded Neovim ----------
+let useNvim = false;
+let nvimPath: string | null = null;
+let nvimTab: Tab | null = null;
 
-async function setMode(useNvim: boolean) {
-  nvimMode = useNvim;
-  $("editor").hidden = useNvim;
-  $("tabs").hidden = useNvim;
-  $("nvim").hidden = !useNvim;
-  $("mode").textContent = useNvim ? "Monaco" : "Neovim";
-  updateStatus();
-  if (!useNvim) return editor.focus();
-
-  (document.activeElement as HTMLElement | null)?.blur();
+async function openNvim(): Promise<NvimView | null> {
+  if (nvimTab) {
+    activate(nvimTab);
+    return (nvimTab as Tab & { nvim: NvimView }).nvim;
+  }
+  const el = h("div", {});
+  const nvim = new NvimView(el);
+  const tab: Tab & { nvim: NvimView } = {
+    key: "nvim",
+    path: null,
+    title: "Neovim",
+    nvim,
+    view: { el, kind: "Neovim", focus: () => nvim.focus(), save: async () => nvim.command("write"), dispose: () => quit() },
+  };
+  const quit = () => {
+    nvimTab = null;
+    useNvim = false;
+    nvimPath = null;
+    call("nvim.stop").catch(() => {});
+  };
+  nvim.onExit = () => {
+    if (nvimTab === tab) closeTab(tab);
+  };
+  nvimTab = tab;
+  addTab(tab);
+  activate(tab);
   try {
-    await nvim.start();
-    if (rootDir) nvim.command(`execute 'cd' ${vimPath(rootDir)}`);
-    if (activePath) nvim.command(`execute 'edit' ${vimPath(activePath)}`);
+    await nvim.start(root);
+    return nvim;
   } catch (err) {
-    alert(String(err));
-    setMode(false);
+    closeTab(tab);
+    app.toast(message(err), "error");
+    return null;
   }
 }
+
+// ---------- App interface ----------
+
+const viewers: { matches: (p: string) => boolean; create: (p: string) => Promise<View> }[] = [];
+const commands = new Map<string, Command>();
+const listeners = new Map<string, ((arg: any) => void)[]>();
+const panels = new Map<string, { where: "bottom" | "side"; el: HTMLElement; tab: HTMLElement; onShow?: () => void }>();
+let closePreview: (() => void) | undefined;
+
+function fire(event: string, arg: string | null) {
+  for (const cb of listeners.get(event) ?? []) cb(arg);
+}
+
+const opening = new Map<string, Promise<void>>();
+
+async function open(path: string, line?: number, col?: number) {
+  let tab = tabs.find((t) => t.path === path);
+  if (!tab) {
+    const viewer = viewers.find((v) => v.matches(path));
+    if (!viewer && useNvim) {
+      const nvim = await openNvim();
+      nvimPath = path;
+      nvim?.open(path, line, col);
+      fire("open", path);
+      return;
+    }
+    tab = viewer
+      ? { key: path, path, title: basename(path), view: await viewer.create(path) }
+      : await openText(path);
+    addTab(tab);
+    fire("open", path);
+  }
+  activate(tab);
+  if (line && tab.text) {
+    const pos = { lineNumber: line, column: col ?? 1 };
+    editor.setPosition(pos);
+    editor.revealPositionInCenterIfOutsideViewport(pos);
+    editor.focus();
+  }
+}
+
+async function saveTab(tab: Tab) {
+  if (!tab.view.save) return;
+  await tab.view.save();
+  renderTabs();
+  fire("save", tab.path ?? nvimPath);
+}
+
+const app: App = {
+  root: () => root,
+  activePath: () => (active === nvimTab && nvimTab ? nvimPath : active?.path ?? null),
+  activeText: () => active?.text?.model.getValue() ?? null,
+
+  async openFile(path, line, col) {
+    // Two quick clicks must not open the same file twice.
+    const busy = opening.get(path);
+    if (busy) return busy;
+    const job = open(path, line, col)
+      .catch((err) => app.toast(`Couldn't open ${basename(path)}: ${message(err)}`, "error"))
+      .finally(() => opening.delete(path));
+    opening.set(path, job);
+    return job;
+  },
+
+  async save() {
+    if (!active) return;
+    try {
+      await saveTab(active);
+    } catch (err) {
+      app.toast(`Couldn't save ${active.title}: ${message(err)}`, "error");
+    }
+  },
+
+  async saveAll() {
+    for (const tab of tabs) {
+      if (!isDirty(tab)) continue;
+      try {
+        await saveTab(tab);
+      } catch (err) {
+        app.toast(`Couldn't save ${tab.title}: ${message(err)}`, "error");
+      }
+    }
+    if (nvimTab) await call("nvim.command", { command: "silent! wall" }).catch(() => {});
+  },
+
+  toast(text, kind = "info") {
+    const el = h("div", { class: `toast ${kind}`, title: "Click to dismiss", onclick: () => el.remove() }, text);
+    if (kind === "error") el.setAttribute("role", "alert");
+    $("toasts").append(el);
+    setTimeout(() => el.remove(), kind === "error" ? 12000 : 5000);
+  },
+
+  status: (text) => void ($("status-text").textContent = text),
+
+  addCommand: (c) => void commands.set(c.id, c),
+  async runCommand(id) {
+    try {
+      await commands.get(id)?.run();
+    } catch (err) {
+      app.toast(message(err), "error");
+    }
+  },
+  commands: () => [...commands.values()],
+
+  addViewer: (matches, create) => void viewers.push({ matches, create }),
+
+  addPanel(where, id, title, el, onShow) {
+    const tab = h("button", { class: "flat", onclick: () => togglePanel(id) }, title);
+    tab.dataset.panel = id;
+    el.hidden = true;
+    $(where === "side" ? "rail" : "bottom-tabs").append(tab);
+    $(where === "side" ? "side-body" : "bottom-body").append(el);
+    panels.set(id, { where, el, tab, onShow });
+  },
+
+  showPanel(id) {
+    const panel = panels.get(id);
+    if (!panel) return;
+    for (const p of panels.values()) {
+      if (p.where !== panel.where) continue;
+      p.el.hidden = p !== panel;
+      p.tab.setAttribute(p.where === "side" ? "aria-pressed" : "aria-selected", String(p === panel));
+    }
+    $(panel.where === "side" ? "sidebar" : "bottom").hidden = false;
+    panel.onShow?.();
+  },
+
+  setPreview(title, el, onClose) {
+    const previous = closePreview;
+    closePreview = undefined;
+    previous?.();
+    $("preview-body").replaceChildren(...(el ? [el] : []));
+    $("preview-title").textContent = title;
+    $("preview").hidden = !el;
+    closePreview = onClose;
+  },
+
+  on(event: string, cb: (arg: any) => void) {
+    listeners.set(event, [...(listeners.get(event) ?? []), cb]);
+  },
+};
+
+function togglePanel(id: string) {
+  const { where, el } = panels.get(id)!;
+  const box = $(where === "side" ? "sidebar" : "bottom");
+  if (where === "side" && !box.hidden && !el.hidden) {
+    box.hidden = true;
+    panels.get(id)!.tab.setAttribute("aria-pressed", "false");
+  } else app.showPanel(id);
+}
+
+// ---------- Folder and session ----------
+
+function openFolder(path: string) {
+  root = path;
+  document.title = `${basename(path)} - Dewim`;
+  fire("folder", path);
+  renderTabs();
+  remember();
+}
+
+let restoring = true;
+function remember() {
+  if (restoring) return;
+  try {
+    localStorage.session = JSON.stringify({ root, files: tabs.flatMap((t) => t.path ?? []), active: active?.path });
+  } catch {} // storage is only a convenience
+}
+
+async function restore() {
+  try {
+    const s = JSON.parse(localStorage.session ?? "{}");
+    if (typeof s.root === "string" && (await call("files.mtime", { path: s.root })) !== null) {
+      openFolder(s.root);
+      for (const path of s.files ?? []) {
+        if ((await call("files.mtime", { path })) !== null) await app.openFile(path);
+      }
+      if (s.active) await app.openFile(s.active);
+    }
+  } catch {
+  } finally {
+    restoring = false;
+  }
+}
+
+// ---------- Built-in commands ----------
+
+async function chooseFolder() {
+  const dir = await pickFolder();
+  if (dir) openFolder(dir);
+}
+
+function cycleTab(step: number) {
+  if (active) activate(tabs[(tabs.indexOf(active) + step + tabs.length) % tabs.length]);
+}
+
+const builtIn: Command[] = [
+  { id: "file.open_folder", title: "Open folder", keys: "Ctrl+O", run: chooseFolder },
+  { id: "file.save", title: "Save", keys: "Ctrl+S", run: () => app.save() },
+  { id: "file.save_all", title: "Save all", keys: "Ctrl+Alt+S", run: () => app.saveAll() },
+  { id: "tab.close", title: "Close tab", keys: "Ctrl+W", run: () => active && closeTab(active) },
+  { id: "tab.next", title: "Next tab", keys: "Ctrl+PageDown", run: () => cycleTab(1) },
+  { id: "tab.previous", title: "Previous tab", keys: "Ctrl+PageUp", run: () => cycleTab(-1) },
+  {
+    id: "view.sidebar",
+    title: "Show or hide the sidebar",
+    keys: "Ctrl+B",
+    run: () => ($("sidebar").hidden = !$("sidebar").hidden),
+  },
+  { id: "view.close_preview", title: "Close preview", run: () => app.setPreview("", null) },
+  {
+    id: "editor.neovim",
+    title: "Switch between Monaco and Neovim",
+    keys: "Ctrl+Shift+N",
+    async run() {
+      if (useNvim) {
+        useNvim = false;
+        if (nvimPath) return app.openFile(nvimPath);
+        return activate(tabs.find((t) => t !== nvimTab) ?? null);
+      }
+      const path = active?.text ? active.path : null;
+      useNvim = true;
+      const nvim = await openNvim();
+      if (nvim && path) {
+        nvimPath = path;
+        nvim.open(path, editor.getPosition()?.lineNumber);
+      }
+    },
+  },
+];
 
 // ---------- Shortcuts ----------
 
-editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, saveActive);
-$("open-folder").onclick = openFolder;
-$("mode").onclick = () => setMode(!nvimMode);
+const CODES: Record<string, string> = { Backquote: "`", Comma: ",", Period: ".", Slash: "/" };
 
-window.addEventListener("keydown", (e) => {
-  const ctrl = e.ctrlKey || e.metaKey;
-  const key = e.key.toLowerCase();
-  // App shortcuts that work in both modes
-  if (ctrl && e.shiftKey && key === "n") { e.preventDefault(); setMode(!nvimMode); return; }
-  if (ctrl && e.shiftKey && key === "o") { e.preventDefault(); openFolder(); return; }
-  // In Neovim mode every other key goes to Neovim (so Ctrl+O, Ctrl+W work as in Vim)
-  if (nvimMode) { nvim.sendKey(e); return; }
+function combo(e: KeyboardEvent): string {
+  const key = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : CODES[e.code] ?? e.key;
+  return `${e.ctrlKey || e.metaKey ? "Ctrl+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey ? "Shift+" : ""}${key}`;
+}
 
-  if (!ctrl) return;
-  if (key === "o") { e.preventDefault(); openFolder(); }
-  if (key === "s") { e.preventDefault(); saveActive(); }
-  if (key === "w") { e.preventDefault(); if (activePath) closeTab(activePath); }
-});
+const normal = (keys: string) => {
+  const parts = keys.split("+");
+  const has = (m: string) => (parts.includes(m) ? `${m}+` : "");
+  return has("Ctrl") + has("Alt") + has("Shift") + parts[parts.length - 1];
+};
 
-updateStatus();
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (!(e.ctrlKey || e.metaKey || e.altKey) || e.getModifierState("AltGraph")) return;
+    const keys = combo(e);
+    // Neovim and the terminal need plain Ctrl keys (Ctrl+W, Ctrl+P…) and copy/paste for themselves.
+    const inside = (e.target as Element | null)?.closest?.(".xterm") || (active === nvimTab && nvimTab?.view.el.contains(e.target as Node));
+    if (inside && (!/^Ctrl\+(Alt\+|Shift\+|[`,]$)/.test(keys) || /^Ctrl\+Shift\+[CV]$/.test(keys))) return;
+    const command = [...commands.values()].find((c) => c.keys && normal(c.keys) === keys);
+    if (!command) return;
+    e.preventDefault();
+    e.stopPropagation();
+    app.runCommand(command.id);
+  },
+  true,
+);
+
+// ---------- Resizing ----------
+
+for (const grip of document.querySelectorAll<HTMLElement>(".grip")) {
+  const box = $(grip.dataset.for!);
+  const sync = () => (grip.hidden = box.hidden);
+  new MutationObserver(sync).observe(box, { attributeFilter: ["hidden"] });
+  sync();
+  grip.onpointerdown = (e) => {
+    grip.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    const start = { x: e.clientX, y: e.clientY, w: box.offsetWidth, h: box.offsetHeight };
+    grip.onpointermove = (m) => {
+      if (box.id === "bottom") box.style.height = `${Math.min(innerHeight - 160, start.h - m.clientY + start.y)}px`;
+      else {
+        const d = (m.clientX - start.x) * (box.id === "preview" ? -1 : 1);
+        box.style.width = `${Math.min(innerWidth * 0.75, start.w + d)}px`;
+      }
+    };
+    grip.onlostpointercapture = () => {
+      grip.onpointermove = null;
+      document.body.classList.remove("resizing");
+    };
+  };
+}
+
+// ---------- Start ----------
+
+function applySettings() {
+  const theme = getSetting("theme", "dark");
+  document.documentElement.dataset.theme = theme;
+  monaco.editor.setTheme(theme === "light" ? "vs" : "vs-dark");
+  editor.updateOptions({
+    fontFamily: getSetting("fontFamily", '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace'),
+    fontSize: getSetting("fontSize", 14),
+    tabSize: getSetting("tabSize", 4),
+    wordWrap: getSetting("wordWrap", false) ? "on" : "off",
+    minimap: { enabled: getSetting("minimap", true) },
+  });
+}
+
+async function start() {
+  builtIn.forEach(app.addCommand);
+  for (const feature of [files, search, git, terminal, pdf, latex, office, notebook, markdown, lsp, palette, settings]) {
+    // One broken feature must not take the editor down with it.
+    try {
+      feature.init(app);
+    } catch (err) {
+      app.toast(`Part of Dewim failed to start: ${message(err)}`, "error");
+    }
+  }
+  app.showPanel("files");
+  $("welcome-open").onclick = () => app.runCommand("file.open_folder");
+  $("bottom-close").onclick = () => ($("bottom").hidden = true);
+  $("preview-close").onclick = () => app.setPreview("", null);
+  window.addEventListener("focus", checkDisk);
+
+  await loadSettings().catch((err) => app.toast(message(err), "error"));
+  applySettings();
+  onSetting(applySettings);
+  useNvim = getSetting("neovim", false);
+  await restore();
+  renderTabs();
+}
+
+const unsaved = () => tabs.filter(isDirty).map((t) => t.title);
+if (inTauri) {
+  getCurrentWindow().onCloseRequested((e) => {
+    const names = unsaved();
+    if (names.length && !confirm(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`)) e.preventDefault();
+  });
+} else {
+  window.addEventListener("beforeunload", (e) => {
+    if (unsaved().length) e.preventDefault();
+  });
+}
+
+start();
