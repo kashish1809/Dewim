@@ -133,7 +133,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
       container.style.setProperty("--total-scale-factor", String(at));
       const text = new pdfjs.TextLayer({ textContentSource: proxy.streamTextContent(), container, viewport });
       await text.render();
-      const links = await linkLayer(from, proxy, follow, copyLink);
+      const links = await linkLayer(from, proxy, follow, copyLink).catch(() => ""); // damaged links must not hide the page
       // The old picture stays until the new one is ready, so zooming doesn't flicker.
       if (page.drawn !== at || doc !== from) return;
       page.el.replaceChildren(canvas, container, links);
