@@ -449,6 +449,19 @@ const builtIn: Command[] = [
   { id: "file.open_folder", title: "Open folder", keys: "Ctrl+O", run: chooseFolder },
   { id: "file.save", title: "Save", keys: "Ctrl+S", run: () => app.save() },
   { id: "file.save_all", title: "Save all", keys: "Ctrl+Alt+S", run: () => app.saveAll() },
+  {
+    id: "file.open_as_text",
+    title: "Open as text (tables, notebooks)",
+    async run() {
+      const tab = active;
+      if (!tab?.path || tab.text) return;
+      const text = await openText(tab.path); // fails for binary files, which keeps the view
+      await closeTab(tab);
+      if (tabs.includes(tab)) return text.view.dispose?.();
+      addTab(text);
+      activate(text);
+    },
+  },
   { id: "tab.close", title: "Close tab", keys: "Ctrl+W", run: () => active && closeTab(active) },
   { id: "tab.next", title: "Next tab", keys: "Ctrl+PageDown", run: () => cycleTab(1) },
   { id: "tab.previous", title: "Previous tab", keys: "Ctrl+PageUp", run: () => cycleTab(-1) },
