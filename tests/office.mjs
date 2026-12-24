@@ -2,7 +2,7 @@
 //   npm run build
 //   xvfb-run -a node tests/office.mjs desktop    needs ONLYOFFICE's desktop app and xdotool
 //   node tests/office.mjs editor                 needs Docker, downloads the document server
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,7 +106,7 @@ async function check(name, test) {
     return true;
   } catch (err) {
     failed++;
-    const text = String(err.message ?? err).split("\n").slice(0, 6).join(" ").replace(/\x1b\[\d+m/g, "");
+    const text = String(err.message ?? err).split("\n").slice(0, 12).join(" ").replace(/\x1b\[\d+m/g, "");
     const said = await page.locator(".office:visible .office-text, #toasts").allInnerTexts().catch(() => []);
     const told = await page.evaluate(() => JSON.stringify(window.told.slice(-6))).catch(() => "");
     console.log(`::error title=${name}::${escape(`${text} | on screen: ${said.join(" / ")} | editor: ${told}`)}`);
@@ -162,11 +162,11 @@ async function desktop() {
     if (!/^data:image\/(png|svg\+xml);base64,.{100}/.test(s.icon ?? "")) throw new Error(`no icon; the package has ${files}`);
   });
 
-  const button = page.locator("#rail .oo-rail");
+  const button = page.locator("#rail .rail-app[aria-label=ONLYOFFICE]");
   await check("The rail button and the document's button show the icon", async () => {
     await node(NAME).click();
     await tab(NAME).waitFor();
-    for (const b of [button, page.locator(".office:visible .oo-button")]) {
+    for (const b of [button, page.locator(".office:visible .app-button")]) {
       await until("the icon to load", 10, () => b.locator("img").evaluate((i) => i.naturalWidth > 0).catch(() => false));
     }
     if ((await button.innerText()).trim()) throw new Error("the rail button shows its name beside the icon");
@@ -176,7 +176,12 @@ async function desktop() {
   let app = [];
   await check("The rail button opens the document in ONLYOFFICE", async () => {
     await button.click();
-    app = await until("a process with the document's path", 20, () => holders().length && holders());
+    app = await until("a process with the document's path", 20, () => holders().length && holders()).catch((err) => {
+      // Dewim lets the app run on its own, so its messages are only seen this way.
+      const alone = spawnSync("onlyoffice-desktopeditors", [file(NAME)], { encoding: "utf8", timeout: 15000 });
+      const libs = run("sh", "-c", "ldd /opt/onlyoffice/desktopeditors/DesktopEditors | grep 'not found'");
+      throw new Error(`${err.message}. Started by hand: exit ${alone.status} ${alone.signal ?? ""}; ${(alone.stdout + alone.stderr).trim().split("\n").slice(-6).join(" / ")}; missing libraries: ${libs.trim() || "none"}; running: ${run("sh", "-c", "ps -eo args | grep -i [d]esktopeditors").trim().slice(0, 400) || "nothing"}`);
+    });
     await until(() => `a window. Windows: ${JSON.stringify(titles())}; processes: ${JSON.stringify(holders())}`, 90, () =>
       titles().some((t) => /onlyoffice|Quarterly report/i.test(t)));
     await sleep(10000); // long enough to load the document, or to crash

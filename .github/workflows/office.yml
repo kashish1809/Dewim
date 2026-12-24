@@ -6,8 +6,10 @@ on:
       - core/src/office.rs
       - core/src/office/**
       - core/src/onlyoffice.rs
+      - core/src/desktop_app.rs
       - src/office.*
       - src/onlyoffice.*
+      - src/app-button.*
       - tests/office.mjs
       - .github/workflows/office.yml
   workflow_dispatch:
