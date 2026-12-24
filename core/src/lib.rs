@@ -3,6 +3,7 @@
 
 #[macro_use]
 pub mod json;
+pub mod cli;
 pub mod files;
 pub mod git;
 pub mod jupyter;
@@ -40,6 +41,7 @@ pub fn emit(event: &str, payload: &Json) {
 pub fn dispatch(cmd: &str, args: &Json) -> Res {
     let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
     match module {
+        "cli" => cli::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
@@ -63,6 +65,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
 
 /// Stop child processes. Called when the window closes.
 pub fn shutdown() {
+    cli::shutdown(); // first, so that no later start hands its files to a closing window
     jupyter::shutdown();
     latex::shutdown();
     lsp::shutdown();
