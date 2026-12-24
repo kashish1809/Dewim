@@ -1,6 +1,7 @@
 // The file tree in the left sidebar.
 
 import { call } from "./api";
+import { askText } from "./dialog";
 import { h, type App } from "./types";
 
 interface Entry {
@@ -35,7 +36,7 @@ export function init(app: App) {
   async function create(cmd: "create_file" | "create_dir") {
     const dir = target ?? app.root();
     if (!dir) return app.runCommand("file.open_folder");
-    const name = prompt(cmd === "create_file" ? `New file in ${basename(dir)}:` : `New folder in ${basename(dir)}:`);
+    const name = await askText(cmd === "create_file" ? `New file in ${basename(dir)}:` : `New folder in ${basename(dir)}:`, "", "Create");
     if (!name) return;
     const path = `${dir}/${name}`;
     try {
@@ -49,7 +50,7 @@ export function init(app: App) {
   }
 
   async function rename(entry: Entry) {
-    const name = prompt("New name:", entry.name);
+    const name = await askText("New name:", entry.name, "Rename");
     if (!name || name === entry.name) return;
     try {
       await call("files.rename", { from: entry.path, to: `${dirname(entry.path)}/${name}` });

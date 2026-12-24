@@ -138,3 +138,10 @@ body.resizing iframe { pointer-events: none; }
 #toasts { position: fixed; right: 16px; bottom: 34px; display: flex; flex-direction: column; gap: 8px; z-index: 100; max-width: 420px; }
 .toast { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 4px; padding: 8px 12px; box-shadow: 0 4px 16px #0006; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
 .toast.error { border-left-color: var(--error); }
+
+/* Questions */
+dialog.ask { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-width: 320px; max-width: 480px; }
+dialog.ask::backdrop { background: #0008; }
+dialog.ask p { margin: 0 0 12px; overflow-wrap: anywhere; }
+dialog.ask input { width: 100%; }
+dialog.ask footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

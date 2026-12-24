@@ -4,6 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { askText } from "./dialog";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
 
@@ -49,7 +50,7 @@ function fire(event: string, payload: unknown) {
 }
 
 export async function pickFolder(): Promise<string | null> {
-  if (!inTauri) return prompt("Folder path:");
+  if (!inTauri) return askText("Folder path:", "", "Open");
   const dir = await open({ directory: true, multiple: false });
   return typeof dir === "string" ? dir : null;
 }

@@ -5,6 +5,7 @@ import * as monaco from "monaco-editor";
 import "./monaco-env";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { call, inTauri, pickFolder } from "./api";
+import { ask } from "./dialog";
 import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
 import { getSetting, loadSettings, onSetting } from "./settings";
@@ -95,8 +96,8 @@ function addTab(tab: Tab) {
   if (!tab.text) $("content").append(tab.view.el);
 }
 
-function closeTab(tab: Tab) {
-  if (isDirty(tab) && !confirm(`${tab.title} has unsaved changes. Close it anyway?`)) return;
+async function closeTab(tab: Tab) {
+  if (isDirty(tab) && !(await ask(`${tab.title} has unsaved changes. Close it anyway?`, "Close without saving"))) return;
   const i = tabs.indexOf(tab);
   if (i < 0) return;
   tabs.splice(i, 1);
@@ -158,7 +159,7 @@ async function openText(path: string): Promise<Tab> {
 async function saveText(tab: Tab) {
   const { path, text } = tab as { path: string; text: Text };
   const onDisk = await call<number | null>("files.mtime", { path });
-  if (onDisk !== null && onDisk !== text.mtime && !confirm(`${tab.title} was changed by another program. Overwrite it?`)) return;
+  if (onDisk !== null && onDisk !== text.mtime && !(await ask(`${tab.title} was changed by another program. Overwrite it?`, "Overwrite"))) return;
   const version = text.model.getAlternativeVersionId();
   text.mtime = await call<number>("files.write", { path, text: text.model.getValue() });
   text.savedVersion = version;
@@ -551,9 +552,9 @@ async function start() {
 
 const unsaved = () => tabs.filter(isDirty).map((t) => t.title);
 if (inTauri) {
-  getCurrentWindow().onCloseRequested((e) => {
+  getCurrentWindow().onCloseRequested(async (e) => {
     const names = unsaved();
-    if (names.length && !confirm(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`)) e.preventDefault();
+    if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) e.preventDefault();
   });
 } else {
   window.addEventListener("beforeunload", (e) => {
