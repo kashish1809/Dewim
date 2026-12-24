@@ -26,7 +26,8 @@ const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(10000);
 const problems = [];
-page.on("pageerror", (e) => problems.push(e.message));
+// Monaco rejects work it drops when a file closes with "Canceled"; that is normal.
+page.on("pageerror", (e) => e.message !== "Canceled" && problems.push(e.message));
 
 let failed = 0;
 async function check(name, run) {
