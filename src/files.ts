@@ -2,6 +2,7 @@
 
 import { call } from "./api";
 import { ask, askText } from "./dialog";
+import { fileIcon, icon, iconButton } from "./icons";
 import { h, type App } from "./types";
 import type { Changes } from "./watch";
 import "./files.css";
@@ -32,17 +33,15 @@ const moved = (from: string, to: string | null) =>
 
 export function init(app: App) {
   const open = new Set<string>();
-  const title = h("span", {}, "No folder open");
-  const tree = h("div", { class: "tree" });
-  const tool = (text: string, label: string, run: () => void) =>
-    h("button", { class: "flat", title: label, "aria-label": label, onclick: run }, text);
+  const title = h("h2", {}, "No folder open");
+  const tree = h("div", { class: "tree" }, h("p", { class: "empty" }, "The files of the folder you open show up here."));
   const el = h(
     "div",
     { class: "files" },
-    h("header", {}, title,
-      tool("+ File", "New file", () => create("create_file")),
-      tool("+ Folder", "New folder", () => create("create_dir")),
-      tool("⟳", "Refresh", () => refresh())),
+    h("header", { class: "side-head" }, title,
+      iconButton("file-plus", "New file", () => create("create_file")),
+      iconButton("folder-plus", "New folder", () => create("create_dir")),
+      iconButton("refresh", "Refresh", () => refresh())),
     tree,
   );
   app.addPanel("side", "files", "Files", el);
@@ -200,7 +199,7 @@ export function init(app: App) {
       const node = old && old.hasAttribute("aria-expanded") === entry.is_dir ? old : makeNode(entry, depth);
       if (entry.is_dir && node.getAttribute("aria-expanded") !== String(expanded)) {
         node.setAttribute("aria-expanded", String(expanded));
-        node.firstChild!.textContent = expanded ? "▾" : "▸";
+        node.children[1].replaceWith(icon(expanded ? "folder-open" : "folder", 15));
       }
       made.set(entry.path, node);
       // A folder that vanished or can't be read just shows as empty.
@@ -209,9 +208,12 @@ export function init(app: App) {
   }
 
   function makeNode(entry: Entry, depth: number): HTMLElement {
-    const node = h("button", { class: "node", title: entry.path }, h("span", { class: "arrow" }), entry.name);
+    const node = h("button", { class: "node row", title: entry.path },
+      entry.is_dir ? icon("chevron", 14) : h("span", { class: "leaf" }),
+      entry.is_dir ? icon("folder", 15) : fileIcon(entry.name, 15),
+      h("span", {}, entry.name));
     node.dataset.path = entry.path;
-    node.style.paddingLeft = `${8 + depth * 12}px`;
+    node.style.setProperty("--depth", String(depth));
     node.onfocus = () => (target = entry.is_dir ? entry.path : dirname(entry.path));
     node.onclick = () => {
       if (!entry.is_dir) return void app.openFile(entry.path);

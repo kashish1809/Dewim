@@ -1,6 +1,4 @@
-.outline-panel { height: 100%; overflow: auto; padding: 4px 0; }
-.outline-item { display: flex; gap: 6px; width: 100%; padding: 2px 10px; background: none; color: var(--text); border: 0; border-radius: 0; font: inherit; text-align: left; }
-.outline-item:hover, .outline-item:focus-visible { background: var(--hover); }
+.outline-panel { overflow: auto; padding: 0 8px 12px; }
 .outline-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.outline-kind { flex: none; color: var(--muted); }
-.outline-empty { margin: 0; padding: 8px 10px; color: var(--muted); }
+.outline-kind { flex: none; color: var(--muted); font-size: 12px; }
+.outline-empty { padding: 0 8px; color: var(--muted); }

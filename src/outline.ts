@@ -146,7 +146,7 @@ export function init(app: App): void {
     if (!items.length) return empty("Nothing to show in this file yet.");
     const top = Math.min(...items.map((i) => i.depth));
     panel.replaceChildren(...items.map((i) =>
-      h("button", { class: "outline-item", title: `${i.text} (line ${i.line})`, style: `padding-left: ${10 + (i.depth - top) * 14}px`, onclick: () => app.openFile(path, i.line) },
+      h("button", { class: "outline-item row", title: `${i.text} (line ${i.line})`, style: `padding-left: ${8 + (i.depth - top) * 14}px`, onclick: () => app.openFile(path, i.line) },
         i.kind ? h("span", { class: "outline-kind" }, i.kind) : null,
         h("span", { class: "outline-text" }, i.text))));
   }
