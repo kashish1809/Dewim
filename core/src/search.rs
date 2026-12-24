@@ -162,8 +162,10 @@ fn with_rg(root: &Path, q: &Query, id: u64) -> std::io::Result<Res> {
     }
     let err = thread::spawn(move || {
         let mut s = Vec::new();
-        if let Some(e) = err {
-            let _ = e.take(4096).read_to_end(&mut s);
+        if let Some(mut e) = err {
+            let _ = (&mut e).take(4096).read_to_end(&mut s);
+            // ripgrep quits when nobody reads its warnings, so read them all.
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
         }
         String::from_utf8_lossy(&s).trim().to_owned()
     });
@@ -330,6 +332,17 @@ mod tests {
         assert_eq!((m.get("col").as_i64(), &m.get("text").as_str().unwrap()[s..e]), (Some(501), "hit"));
 
         assert_eq!(handle("files", &obj! { "root" => root }).unwrap(), vec!["a b/-x.txt", "many"].into());
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Many warnings (here for broken ignore files) must not end the search early.
+        for n in 0..8 {
+            let sub = dir.join(n.to_string());
+            fs::create_dir_all(&sub).unwrap();
+            fs::write(sub.join(".ignore"), "a[\n".repeat(3000)).unwrap();
+            fs::write(sub.join("z.txt"), "hit\n").unwrap();
+        }
+        let all = handle("text", &obj! { "root" => root, "query" => "hit" }).unwrap();
+        assert_eq!(all.get("count").as_i64(), Some(8));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
