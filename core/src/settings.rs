@@ -18,7 +18,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 
 pub fn shutdown() {}
 
-fn path() -> Result<PathBuf, String> {
+pub(crate) fn path() -> Result<PathBuf, String> {
     let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let dir = absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|h| h.join(".config")));
     Ok(dir.ok_or("HOME is not set, so settings have no place to go.")?.join("dewim/settings.json"))

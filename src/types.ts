@@ -27,6 +27,10 @@ export interface App {
   activePath(): string | null;
   /** Unsaved text of the active Monaco tab, or null for other views. */
   activeText(): string | null;
+  /** Cursor in the active Monaco tab, starting at 1, or null for other views. */
+  cursor(): { line: number; col: number } | null;
+  /** Whether the user trusts the open folder, so programs may run code from it. */
+  trusted(): boolean;
   /** Open a file in a tab; line and col start at 1. */
   openFile(path: string, line?: number, col?: number): Promise<void>;
   /** Save the active tab. */
@@ -49,7 +53,7 @@ export interface App {
   setPreview(title: string, el: HTMLElement | null, onClose?: () => void): void;
 
   on(event: "open" | "active" | "save" | "change", cb: (path: string | null) => void): void;
-  on(event: "folder", cb: (root: string) => void): void;
+  on(event: "folder" | "trust", cb: (root: string) => void): void;
 }
 
 /** Create an element: h("div", { class: "x", onclick: f }, "text", child). Text is never parsed as HTML. */
