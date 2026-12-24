@@ -178,7 +178,7 @@ async function highlight(code: HTMLElement, name: string) {
     [l.id, ...(l.aliases ?? []), ...(l.extensions ?? []).map((e) => e.slice(1))].some((n) => n.toLowerCase() === name.toLowerCase()));
   if (!lang) return;
   const html = await monaco.editor.colorize((code.textContent ?? "").replace(/\n$/, ""), lang.id, {});
-  code.replaceChildren(DOMPurify.sanitize(html, { ALLOWED_TAGS: ["span", "br"], ALLOWED_ATTR: ["class"], RETURN_DOM_FRAGMENT: true }));
+  code.replaceChildren(DOMPurify.sanitize(html, { ALLOWED_TAGS: ["span", "br"], ALLOWED_ATTR: ["class"], RETURN_DOM_FRAGMENT: true }) ?? "");
 }
 
 // ---------- Preview ----------
