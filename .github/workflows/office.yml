@@ -32,7 +32,7 @@ jobs:
       - run: curl -fL --retry 3 -o /tmp/onlyoffice.deb https://github.com/ONLYOFFICE/DesktopEditors/releases/latest/download/onlyoffice-desktopeditors_amd64.deb
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends /tmp/onlyoffice.deb xvfb xdotool imagemagick
+          sudo apt-get install -y --no-install-recommends /tmp/onlyoffice.deb xvfb xdotool imagemagick libxcb-shape0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xfixes0 libxcb-cursor0
       # Ubuntu blocks the sandbox that Chromium-based programs use; Arch doesn't.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: xvfb-run -a -s "-screen 0 1300x850x24" node tests/office.mjs desktop
