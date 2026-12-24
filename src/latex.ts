@@ -20,6 +20,7 @@ interface BuildResult {
 
 const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
 const isTex = (p: string | null): p is string => !!p && /\.(tex|ltx)$/i.test(p);
+const isBib = (p: string | null) => !!p && /\.bib$/i.test(p);
 
 // Storage can be blocked or full; the setting is then just not remembered.
 function remembered(key: string): string | null {
@@ -75,7 +76,7 @@ export function init(app: App): void {
   function target(): string | null {
     const active = app.activePath();
     const path = isTex(active) ? active : lastTex;
-    if (!path) app.toast("Open a .tex file first.", "error");
+    if (!path) app.toast(isBib(active) ? "Open the .tex file that uses this bibliography first." : "Open a .tex file first.", "error");
     return path;
   }
 
@@ -170,7 +171,9 @@ export function init(app: App): void {
 
   let saving = false; // the build command saves files itself
   app.on("save", (path) => {
-    if (onSave.checked && !saving && isTex(path)) build(path);
+    // A .bib file is built through the document last worked on.
+    const doc = isTex(path) ? path : isBib(path) ? lastTex : null;
+    if (onSave.checked && !saving && doc) build(doc);
   });
   app.on("active", (path) => {
     if (isTex(path)) lastTex = path;
