@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod json;
 pub mod cli;
+pub mod desktop_app;
 pub mod files;
 pub mod git;
 pub mod jupyter;
@@ -15,6 +16,7 @@ pub mod onlyoffice;
 pub mod pty;
 pub mod search;
 pub mod settings;
+pub mod t3code;
 pub mod trust;
 pub mod watch;
 
@@ -59,6 +61,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "pty" => pty::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
+        "t3code" => t3code::handle(name, args),
         "trust" => trust::handle(name, args),
         "watch" => watch::handle(name, args),
         _ => Err(format!("unknown command {cmd}")),
@@ -74,5 +77,6 @@ pub fn shutdown() {
     nvim::shutdown();
     office::shutdown();
     pty::shutdown();
+    t3code::shutdown();
     watch::shutdown();
 }

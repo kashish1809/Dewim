@@ -1,0 +1,255 @@
+//! Runs T3 Code, a separate program that controls coding agents, for the open
+//! folder. Its page refuses to be framed, so Dewim shows it in its own window.
+
+use crate::{desktop_app as app, trust, Json, Res};
+use std::{
+    io::{BufRead, BufReader, Read},
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{mpsc, Mutex, MutexGuard},
+    thread,
+    time::{Duration, Instant},
+};
+
+const DESKTOP: &[&str] = &["t3code", "t3code-nightly"];
+const MISSING: &str = "T3 Code isn't installed. Install the app with: paru -S t3code-bin\n\
+    To use it in a Dewim window, install its command line instead: npm install -g t3";
+/// The first start prepares a database, which can take a while.
+const START: Duration = Duration::from_secs(90);
+const ASK: Duration = Duration::from_secs(30);
+
+/// The server Dewim started, if any. Locked only briefly, so quitting never waits for a start.
+static SERVER: Mutex<Option<Child>> = Mutex::new(None);
+/// Held while a folder is being opened, so two clicks can't start two servers.
+static OPENING: Mutex<()> = Mutex::new(());
+
+pub fn handle(cmd: &str, a: &Json) -> Res {
+    match cmd {
+        "status" => Ok(obj! {
+            "installed" => app::find(&["t3"]).or_else(|| app::find(DESKTOP)).is_some(),
+            "icon" => app::icon(DESKTOP),
+        }),
+        "running" => Ok(running().into()),
+        "open" => {
+            let root = a.str_arg("root")?;
+            // Agents run commands in the folder.
+            trust::require(root)?;
+            if let Some(t3) = app::find(&["t3"]) {
+                return open(&t3, root).map(|url| obj! { "url" => url });
+            }
+            let desktop = app::find(DESKTOP).ok_or(MISSING)?;
+            app::launch(&desktop, "T3 Code", None)?;
+            Ok(obj! { "url" => Json::Null })
+        }
+        _ => Err(format!("unknown command t3code.{cmd}")),
+    }
+}
+
+/// Ends the server Dewim started; one started elsewhere is left alone.
+pub fn shutdown() {
+    if let Some(child) = server().take() {
+        stop(child);
+    }
+}
+
+fn server() -> MutexGuard<'static, Option<Child>> {
+    SERVER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn running() -> bool {
+    server().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+}
+
+/// A one-time sign-in link to T3 Code with this folder as a project.
+fn open(t3: &Path, root: &str) -> Result<String, String> {
+    let _guard = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    if !running() {
+        match start(t3, root) {
+            Ok(url) => return Ok(url),
+            // Started by its desktop app, as a service or in a terminal: join that one.
+            Err(e) if e.contains("already running") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // It may know the folder already, so an error here is no reason to stop.
+    let _ = run(command(t3, root).args(["project", "add", root]), ASK);
+    // Not from the project: inside a Git worktree, `t3 pair` looks for a server of its own.
+    let out = run(command(t3, "/").arg("pair"), ASK)?;
+    out.lines().find_map(link).ok_or_else(|| format!("T3 Code didn't give a sign-in link.\n{}", last_lines(&out)))
+}
+
+fn command(t3: &Path, dir: &str) -> Command {
+    let mut cmd = Command::new(t3);
+    cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd
+}
+
+fn start(t3: &Path, root: &str) -> Result<String, String> {
+    let mut cmd = command(t3, root);
+    cmd.args(["start", "--host", "127.0.0.1", "--no-browser", "--auto-bootstrap-project-from-cwd", root]);
+    let (child, lines) = spawn(&mut cmd)?;
+    *server() = Some(child);
+    let end = Instant::now() + START;
+    let mut seen = String::new();
+    // Its output goes on being read by `spawn`'s threads, so it never blocks on a full pipe.
+    while let Ok(line) = lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if let Some(url) = link(&line) {
+            return Ok(url);
+        }
+        seen.push_str(&line);
+        seen.push('\n');
+    }
+    shutdown();
+    Err(format!("T3 Code didn't start.\n{}", last_lines(&seen)))
+}
+
+/// Everything a command prints, on both outputs.
+fn run(cmd: &mut Command, limit: Duration) -> Result<String, String> {
+    let (mut child, lines) = spawn(cmd)?;
+    let end = Instant::now() + limit;
+    let mut out = String::new();
+    loop {
+        match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(line) => out.push_str(&(line + "\n")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                stop(child);
+                return Err("T3 Code didn't answer.".into());
+            }
+        }
+    }
+    match child.wait() {
+        Ok(status) if status.success() => Ok(out),
+        _ => Err(last_lines(&out)),
+    }
+}
+
+fn spawn(cmd: &mut Command) -> Result<(Child, mpsc::Receiver<String>), String> {
+    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start T3 Code: {e}"))?;
+    let (tx, rx) = mpsc::channel();
+    let outputs: [Option<Box<dyn Read + Send>>; 2] =
+        [child.stdout.take().map(|o| Box::new(o) as _), child.stderr.take().map(|o| Box::new(o) as _)];
+    for output in outputs.into_iter().flatten() {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(output).split(b'\n').map_while(Result::ok) {
+                // Nobody listening any more is fine: keep emptying the pipe.
+                let _ = tx.send(String::from_utf8_lossy(&line).into_owned());
+            }
+        });
+    }
+    Ok((child, rx))
+}
+
+/// The sign-in link in a line such as "Pairing URL: http://127.0.0.1:3773/pair#token=…".
+/// It always points at this computer: the token must not travel over the network.
+fn link(line: &str) -> Option<String> {
+    let line = line.trim();
+    let url = line.strip_prefix("Pairing URL:").or_else(|| line.strip_prefix("pairingUrl:"))?.trim();
+    let (host, rest) = url.strip_prefix("http://")?.split_once("/pair")?;
+    let port: u16 = host.rsplit_once(':')?.1.parse().ok()?;
+    let ok = rest.chars().all(|c| c.is_ascii_alphanumeric() || "#?=&%-_.~+".contains(c));
+    ok.then(|| format!("http://127.0.0.1:{port}/pair{rest}"))
+}
+
+fn last_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(6)..].join("\n")
+}
+
+/// Ask the whole process group to end, and insist after a while.
+fn stop(mut child: Child) {
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const TERM: i32 = 15;
+    const KILL: i32 = 9;
+    let group = -(child.id() as i32);
+    if !matches!(child.try_wait(), Ok(None)) {
+        return; // its number may belong to another program by now
+    }
+    // Safe: only sends a signal, to the group `process_group(0)` made for this child.
+    unsafe { kill(group, TERM) };
+    for _ in 0..50 {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    unsafe { kill(group, KILL) };
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+    #[test]
+    fn links_always_point_at_this_computer() {
+        let want = Some("http://127.0.0.1:3773/pair#token=aB-9_".to_string());
+        assert_eq!(link("  pairingUrl: http://127.0.0.1:3773/pair#token=aB-9_"), want);
+        assert_eq!(link("Pairing URL: http://192.168.1.5:3773/pair#token=aB-9_\r"), want);
+        for bad in [
+            "App link: t3code://pair",
+            "Pairing URL: https://box.ts.net/pair#token=x",
+            "Pairing URL: http://evil.example/pair#token=x",
+            "Pairing URL: http://127.0.0.1:99999/pair#token=x",
+            "Pairing URL: http://127.0.0.1:3773/pair#token=x y",
+        ] {
+            assert_eq!(link(bad), None, "{bad}");
+        }
+    }
+
+    /// A stand-in for `t3` that remembers a running server in a file.
+    fn fake(dir: &Path) -> PathBuf {
+        let file = dir.join("t3");
+        let script = r#"#!/bin/sh
+D="$(dirname "$0")"
+echo "$PWD|$*" >> "$D/log"
+case "$1" in
+  start) if [ -f "$D/up" ]; then echo "A T3 Code server is already running for ~/.t3" >&2; exit 1; fi
+    if [ -f "$D/broken" ]; then echo "no database" >&2; exit 1; fi
+    trap 'echo bye >> "$D/log"; exit 0' TERM
+    echo "Authentication required."; echo "  pairingUrl: http://127.0.0.1:4001/pair#token=first"
+    while :; do sleep 0.05; done;;
+  project) echo "exists" >&2; exit 1;;
+  pair) echo "Pairing with this computer."; echo "Pairing URL: http://10.0.0.2:4001/pair#token=second";;
+esac
+"#;
+        fs::write(&file, script).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    #[test]
+    fn starts_joins_and_stops() {
+        let dir = std::env::temp_dir().join(format!("dewim-t3-{}", std::process::id()));
+        let root = dir.join("my project");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap().to_string_lossy().into_owned();
+        let t3 = fake(&dir);
+        let log = || fs::read_to_string(dir.join("log")).unwrap();
+
+        assert_eq!(open(&t3, &root).unwrap(), "http://127.0.0.1:4001/pair#token=first");
+        assert!(running());
+        assert!(log().contains(&format!("{root}|start --host 127.0.0.1 --no-browser")));
+
+        // A second time it joins the running one.
+        assert_eq!(open(&t3, &root).unwrap(), "http://127.0.0.1:4001/pair#token=second");
+        assert!(log().contains(&format!("project add {root}")));
+        shutdown();
+        assert!(log().ends_with("bye\n"), "{}", log());
+
+        // One that was started elsewhere is joined, not owned.
+        fs::write(dir.join("up"), "").unwrap();
+        assert_eq!(open(&t3, &root).unwrap(), "http://127.0.0.1:4001/pair#token=second");
+        assert!(!running());
+
+        fs::remove_file(dir.join("up")).unwrap();
+        fs::write(dir.join("broken"), "").unwrap();
+        assert!(open(&t3, &root).unwrap_err().contains("no database"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
