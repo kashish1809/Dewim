@@ -29,10 +29,11 @@ export function init(app: App) {
       app.toast((err as Error).message, "error");
     } finally {
       opening = false;
+      findLogo(); // Its first start downloads it.
     }
   }
 
-  railApp("t3code", "Open this folder in T3 Code", "agent", open);
+  const findLogo = railApp("t3code", "Open this folder in T3 Code", "agent", open);
   app.addCommand({ id: "t3code.open", title: "Open this folder in T3 Code", keys: "Ctrl+Alt+A", run: open });
 }
 

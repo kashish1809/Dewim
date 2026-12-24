@@ -5,7 +5,7 @@ use crate::{desktop_app as app, trust, Json, Res};
 use std::{
     io::{BufRead, BufReader, Read},
     os::unix::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Mutex, MutexGuard},
     thread,
@@ -28,7 +28,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
         "status" => Ok(obj! {
             "installed" => app::find(&["t3"]).or_else(|| app::find(DESKTOP)).is_some(),
-            "icon" => app::icon(DESKTOP).or_else(|| page_icon(&app::find(&["t3"])?)),
+            "icon" => app::icon(DESKTOP).or_else(|| page_icon(&app::find(&["t3"])?, &home()?)),
         }),
         "running" => Ok(running().into()),
         "open" => {
@@ -46,11 +46,24 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
     }
 }
 
-/// The logo from the web page that comes with the command line, best size for a button first.
-fn page_icon(t3: &Path) -> Option<String> {
-    // The command is a link into its package: t3/dist/bin.mjs, beside t3/dist/client.
-    let client = std::fs::canonicalize(t3).ok()?.parent()?.join("client");
-    ["icon-192x192.png", "apple-touch-icon.png", "favicon-32x32.png"].iter().find_map(|name| app::image(&client.join(name)))
+/// Where T3 Code keeps its data and its downloaded versions.
+fn home() -> Option<PathBuf> {
+    let absolute = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute("T3CODE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".t3")))
+}
+
+/// The logo from T3 Code's web page, which its command line brings along in a folder named client.
+fn page_icon(t3: &Path, home: &Path) -> Option<String> {
+    // Either beside the command, or, with the one from npm, in what that downloads on its first run.
+    let beside = std::fs::canonicalize(t3).ok().and_then(|p| Some(p.parent()?.to_owned()));
+    let mut versions: Vec<_> = std::fs::read_dir(home.join("runtime/versions")).into_iter().flatten().flatten()
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    versions.sort();
+    let places: Vec<PathBuf> = beside.into_iter().chain(versions.into_iter().rev().map(|(_, path)| path)).collect();
+    // Best size for a button first.
+    let files = ["client/icon-192x192.png", "client/apple-touch-icon.png", "client/favicon-32x32.png"];
+    places.iter().find_map(|place| files.iter().find_map(|file| app::image(&place.join(file))))
 }
 
 /// Ends the server Dewim started; one started elsewhere is left alone.
@@ -191,7 +204,7 @@ fn stop(mut child: Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn links_always_point_at_this_computer() {
@@ -210,14 +223,20 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_logo_in_the_package() {
+    fn finds_the_logo() {
         let dir = std::env::temp_dir().join(format!("dewim-t3-logo-{}", std::process::id()));
-        fs::create_dir_all(dir.join("t3/dist/client")).unwrap();
-        fs::write(dir.join("t3/dist/bin.mjs"), "").unwrap();
-        std::os::unix::fs::symlink("t3/dist/bin.mjs", dir.join("command")).unwrap();
-        assert_eq!(page_icon(&dir.join("command")), None);
-        fs::write(dir.join("t3/dist/client/apple-touch-icon.png"), "foo").unwrap();
-        assert_eq!(page_icon(&dir.join("command")).unwrap(), "data:image/png;base64,Zm9v");
+        let logo = |home: &str| page_icon(&dir.join("command"), &dir.join(home));
+        fs::create_dir_all(dir.join("t3/client")).unwrap();
+        fs::write(dir.join("t3/t3"), "").unwrap();
+        std::os::unix::fs::symlink("t3/t3", dir.join("command")).unwrap();
+        assert_eq!(logo("home"), None);
+
+        fs::create_dir_all(dir.join("home/runtime/versions/0.1.17/client")).unwrap();
+        fs::write(dir.join("home/runtime/versions/0.1.17/client/icon-192x192.png"), "new").unwrap();
+        assert_eq!(logo("home").unwrap(), "data:image/png;base64,bmV3");
+        fs::write(dir.join("t3/client/apple-touch-icon.png"), "foo").unwrap();
+        assert_eq!(logo("home").unwrap(), "data:image/png;base64,Zm9v");
+        assert_eq!(logo("none").unwrap(), "data:image/png;base64,Zm9v");
         fs::remove_dir_all(&dir).unwrap();
     }
 

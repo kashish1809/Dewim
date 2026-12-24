@@ -24,11 +24,15 @@ export function appButton(module: string, title: string, label: string, run: () 
   return button;
 }
 
-/** A button at the bottom of the side rail: the app's icon, or a line icon until it is installed. */
+/**
+ * A button at the bottom of the side rail: the app's icon, or a line icon until it is installed.
+ * Returns a function that looks for the icon again.
+ */
 export function railApp(module: string, title: string, fallback: IconName, run: () => void) {
   const button = h("button", { class: "icon-button rail-app", title, "aria-label": title, onclick: run }, icon(fallback, 19));
   document.getElementById("rail-apps")!.append(button);
   const show = async () => {
+    if (button.querySelector("img")) return;
     const image = await appIcon(module, 22);
     if (!image) return;
     button.replaceChildren(image);
@@ -37,4 +41,5 @@ export function railApp(module: string, title: string, fallback: IconName, run: 
   // Until it has a logo, look again whenever someone comes back to Dewim.
   window.addEventListener("focus", show);
   show();
+  return show;
 }
