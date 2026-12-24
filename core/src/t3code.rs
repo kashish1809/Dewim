@@ -28,7 +28,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
         "status" => Ok(obj! {
             "installed" => app::find(&["t3"]).or_else(|| app::find(DESKTOP)).is_some(),
-            "icon" => app::icon(DESKTOP),
+            "icon" => app::icon(DESKTOP).or_else(|| page_icon(&app::find(&["t3"])?)),
         }),
         "running" => Ok(running().into()),
         "open" => {
@@ -44,6 +44,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         }
         _ => Err(format!("unknown command t3code.{cmd}")),
     }
+}
+
+/// The logo from the web page that comes with the command line, best size for a button first.
+fn page_icon(t3: &Path) -> Option<String> {
+    // The command is a link into its package: t3/dist/bin.mjs, beside t3/dist/client.
+    let client = std::fs::canonicalize(t3).ok()?.parent()?.join("client");
+    ["icon-192x192.png", "apple-touch-icon.png", "favicon-32x32.png"].iter().find_map(|name| app::image(&client.join(name)))
 }
 
 /// Ends the server Dewim started; one started elsewhere is left alone.
@@ -200,6 +207,18 @@ mod tests {
         ] {
             assert_eq!(link(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn finds_the_logo_in_the_package() {
+        let dir = std::env::temp_dir().join(format!("dewim-t3-logo-{}", std::process::id()));
+        fs::create_dir_all(dir.join("t3/dist/client")).unwrap();
+        fs::write(dir.join("t3/dist/bin.mjs"), "").unwrap();
+        std::os::unix::fs::symlink("t3/dist/bin.mjs", dir.join("command")).unwrap();
+        assert_eq!(page_icon(&dir.join("command")), None);
+        fs::write(dir.join("t3/dist/client/apple-touch-icon.png"), "foo").unwrap();
+        assert_eq!(page_icon(&dir.join("command")).unwrap(), "data:image/png;base64,Zm9v");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A stand-in for `t3` that remembers a running server in a file.

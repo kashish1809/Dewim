@@ -52,6 +52,12 @@ pub fn icon(names: &[&str]) -> Option<String> {
     icon_in(names, &data_dirs())
 }
 
+/// A PNG or SVG file as a data: URL.
+pub fn image(path: &Path) -> Option<String> {
+    let kind = if path.extension()? == "svg" { "svg+xml" } else { "png" };
+    Some(format!("data:image/{kind};base64,{}", base64(&fs::read(path).ok()?)))
+}
+
 fn find_in(names: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
     names.iter().flat_map(|n| dirs.iter().map(move |d| d.join(n))).find(|p| p.is_file())
 }
@@ -60,9 +66,8 @@ fn icon_in(names: &[&str], dirs: &[PathBuf]) -> Option<String> {
     for dir in dirs {
         for (place, kind) in ICONS {
             for name in names {
-                if let Ok(data) = fs::read(dir.join(format!("{place}/{name}.{kind}"))) {
-                    let mime = if *kind == "svg" { "svg+xml" } else { kind };
-                    return Some(format!("data:image/{mime};base64,{}", base64(&data)));
+                if let Some(url) = image(&dir.join(format!("{place}/{name}.{kind}"))) {
+                    return Some(url);
                 }
             }
         }

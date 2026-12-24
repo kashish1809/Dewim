@@ -13,6 +13,7 @@ async function appIcon(module: string, size: number): Promise<HTMLImageElement |
     icons.set(module, call<{ icon: string | null }>(`${module}.status`).then((s) => s.icon, () => null));
   }
   const src = await icons.get(module);
+  if (!src) icons.delete(module); // It may get installed while Dewim is open.
   return src ? h("img", { src, alt: "", width: size, height: size }) : null;
 }
 
@@ -27,5 +28,13 @@ export function appButton(module: string, title: string, label: string, run: () 
 export function railApp(module: string, title: string, fallback: IconName, run: () => void) {
   const button = h("button", { class: "icon-button rail-app", title, "aria-label": title, onclick: run }, icon(fallback, 19));
   document.getElementById("rail-apps")!.append(button);
-  appIcon(module, 20).then((image) => image && button.replaceChildren(image));
+  const show = async () => {
+    const image = await appIcon(module, 22);
+    if (!image) return;
+    button.replaceChildren(image);
+    window.removeEventListener("focus", show);
+  };
+  // Until it has a logo, look again whenever someone comes back to Dewim.
+  window.addEventListener("focus", show);
+  show();
 }
