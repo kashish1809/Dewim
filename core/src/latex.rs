@@ -127,6 +127,19 @@ fn build(path: &str, engine: &str) -> Res {
 
     let log = fs::read(root.with_extension("log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let mut problems = parse_log(&log, &root);
+    // A .blg from before the bibliography was removed no longer matters.
+    let aux = fs::read(root.with_extension("aux")).unwrap_or_default();
+    if log.contains("biblatex.sty") || String::from_utf8_lossy(&aux).contains("\\bibdata{") {
+        let blg = fs::read(root.with_extension("blg")).unwrap_or_default();
+        for p in parse_blg(&String::from_utf8_lossy(&blg), &root) {
+            // LaTeX already reports a missing entry, at the line that cites it.
+            let key = p.message.strip_prefix(NO_ENTRY).map(|k| k.split(['"', '\'']).nth(1).unwrap_or(k));
+            if !key.is_some_and(|k| problems.iter().any(|q| q.message.contains(&format!("`{k}'")) || q.message.contains(&format!("'{k}'")))) {
+                problems.push(p);
+            }
+        }
+        problems.sort_by_key(|p| !p.error);
+    }
     if !success && !problems.iter().any(|p| p.error) {
         let why = output.lines().rev().find(|l| l.contains("rror") || l.contains("not found")).unwrap_or("The build failed. See the log.");
         problems.insert(0, Problem { error: true, file: root.clone(), line: 1, message: why.trim().to_string() });
@@ -366,6 +379,64 @@ fn parse_log(log: &str, root: &Path) -> Vec<Problem> {
     out
 }
 
+const NO_ENTRY: &str = "I didn't find a database entry for ";
+
+/// Errors and warnings in the log of BibTeX or Biber.
+fn parse_blg(blg: &str, root: &Path) -> Vec<Problem> {
+    let dir = root.parent().unwrap_or(Path::new("/"));
+    let mut bibs: Vec<PathBuf> = vec![];
+    let mut out: Vec<Problem> = vec![];
+    for line in blg.lines() {
+        let named = line.strip_prefix("Database file #").and_then(|l| l.split_once(": ")).map(|(_, f)| f);
+        if let Some(f) = named.or_else(|| line.split_once("data source '").and_then(|(_, f)| f.split('\'').next())) {
+            bibs.push(clean_path(&dir.join(f.trim())));
+        } else if let Some(((_, level), msg)) = line.split_once(" - ").and_then(|(head, msg)| Some((head.split_once("> ")?, msg))) {
+            // Biber: "[70] Utils.pm:410> WARN - text"
+            if level == "WARN" || level == "ERROR" {
+                let n = number_after(msg, ", line ").unwrap_or(1);
+                // It names a temporary copy, not the file itself.
+                let message = msg.strip_prefix("BibTeX subsystem: ").map_or(msg, |m| m.splitn(3, ", ").nth(2).unwrap_or(m));
+                let file = bibs.last().cloned().unwrap_or_else(|| root.to_path_buf());
+                out.push(Problem { error: level == "ERROR", file, line: n, message: message.trim().to_string() });
+            }
+        } else if let Some(msg) = line.strip_prefix("Warning--") {
+            out.push(Problem { error: false, file: root.to_path_buf(), line: 1, message: msg.to_string() });
+        } else if let Some((msg, place)) = line.split_once("--line ") {
+            // "text---line 5 of file refs.bib", or the place on a line of its own after the text.
+            let Some((n, file)) = place.split_once(" of file ") else { continue };
+            let (n, file) = (n.parse().unwrap_or(1), clean_path(&dir.join(file.trim())));
+            let msg = msg.trim_end_matches('-');
+            if !msg.is_empty() {
+                out.push(Problem { error: true, file, line: n, message: msg.to_string() });
+            } else if let Some(p) = out.last_mut() {
+                // A line number in the .aux file helps nobody.
+                if file.extension().is_none_or(|e| e != "aux") {
+                    (p.file, p.line) = (file, n);
+                }
+            }
+        } else if line.starts_with("I couldn't open ") || line.starts_with("I found no ") {
+            let msg = line.split("---").next().unwrap_or(line);
+            out.push(Problem { error: true, file: root.to_path_buf(), line: 1, message: msg.to_string() });
+        }
+    }
+    // Point "empty journal in smith20" at that entry.
+    let sources: Vec<_> = bibs.iter().filter_map(|b| Some((b, String::from_utf8_lossy(&fs::read(b).ok()?).into_owned()))).collect();
+    for p in out.iter_mut().filter(|p| p.line == 1 && !p.message.starts_with(NO_ENTRY)) {
+        let words = || p.message.split_whitespace().map(|w| w.trim_matches(['\'', '"', ',', '(', ')', ':']));
+        let found = sources.iter().find_map(|(file, src)| {
+            let keys = src.lines().enumerate().filter_map(|(i, l)| {
+                let (_, key) = l.trim_start().strip_prefix('@')?.split_once(['{', '('])?;
+                Some((i as u32 + 1, key.split(',').next()?.trim()))
+            });
+            keys.filter(|(_, k)| !k.is_empty()).find(|(_, k)| words().last() == Some(k) || p.message.contains(&format!("'{k}'"))).map(|(n, _)| (file, n))
+        });
+        if let Some((file, n)) = found {
+            (p.file, p.line) = ((*file).clone(), n);
+        }
+    }
+    out
+}
+
 /// "./a.tex:12: Undefined control sequence."
 fn file_line_error(line: &str) -> Option<(&str, u32, &str)> {
     line.match_indices(':').find_map(|(i, _)| {
@@ -553,6 +624,35 @@ mod tests {
 
         clean(&text(&part)).unwrap();
         assert!(!d.join("my paper.aux").exists() && d.join("my paper.pdf").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn reads_bibliography_logs() {
+        let d = project("bib", &[("refs.bib", "@article{good, title={T}}\n@article{twice,}\n@article{twice,}\n@book{bad, author={B} title={C}}\n")]);
+        let root = d.join("m.tex");
+        let list = |blg: &str| -> Vec<(bool, String, u32, String)> {
+            parse_blg(blg, &root).into_iter().map(|p| (p.error, text(p.file.strip_prefix(&d).unwrap()), p.line, p.message)).collect()
+        };
+        let row = |e, f: &str, n, m: &str| (e, f.to_string(), n, m.to_string());
+        let bibtex = "I couldn't open database file nofile.bib\n---line 9 of file m.aux\n : \\bibdata{refs\nDatabase file #1: refs.bib\n\
+            Repeated entry---line 3 of file refs.bib\n : @article{twice\nWarning--string name \"undefd\" is undefined\n--line 4 of file refs.bib\n\
+            Warning--empty journal in good\nWarning--I didn't find a database entry for \"gone\"\n(There were 2 error messages)\n";
+        assert_eq!(list(bibtex), [
+            row(true, "m.tex", 1, "I couldn't open database file nofile.bib"),
+            row(true, "refs.bib", 3, "Repeated entry"),
+            row(false, "refs.bib", 4, "string name \"undefd\" is undefined"),
+            row(false, "refs.bib", 1, "empty journal in good"),
+            row(false, "m.tex", 1, "I didn't find a database entry for \"gone\""),
+        ]);
+        let biber = "[0] Config.pm:307> INFO - This is Biber\n[66] Biber.pm:4> INFO - Found BibTeX data source 'refs.bib'\n\
+            [70] Utils.pm:410> WARN - Duplicate entry key: 'twice' in file 'refs.bib', skipping ...\n\
+            [70] Utils.pm:410> ERROR - BibTeX subsystem: /tmp/x/a.utf8, line 4, syntax error: found \"title\", expected end of entry\n\
+            [80] Biber.pm:131> INFO - WARNINGS: 1\n";
+        assert_eq!(list(biber), [
+            row(false, "refs.bib", 2, "Duplicate entry key: 'twice' in file 'refs.bib', skipping ..."),
+            row(true, "refs.bib", 4, "syntax error: found \"title\", expected end of entry"),
+        ]);
         fs::remove_dir_all(d).unwrap();
     }
 
