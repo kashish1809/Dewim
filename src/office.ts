@@ -3,6 +3,7 @@
 
 import "./office.css";
 import { call, on } from "./api";
+import { onlyofficeButton } from "./onlyoffice";
 import { createPdfView } from "./pdf";
 import { h, type App, type View } from "./types";
 
@@ -104,6 +105,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     focus: () => (frame ? frame.focus() : pdf?.focus?.()),
     dispose: () => {
       closed = true;
+      clearInterval(timer);
       if (asks && dirty) void call("office.discard", { path }).catch(() => {});
       window.removeEventListener("message", onMessage);
       off.forEach((f) => f());
@@ -157,16 +159,31 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     view.onChange?.();
   }
 
+  let shown: number | null = null;
+  let refresh = async () => {};
+  const timer = setInterval(() => refresh(), 2000);
+
   async function showPreview(status: Status) {
     say("Read-only view");
-    const button = h("button", { onclick: () => setUp() }, status.image ? "Start editing" : "Set up editing");
-    actions.replaceChildren(button);
+    actions.replaceChildren(
+      onlyofficeButton(() => path, "Open in ONLYOFFICE"),
+      h("button", { class: "flat", onclick: () => setUp() }, status.image ? "Edit inside Dewim" : "Set up editing inside Dewim"),
+    );
+    const mtime = () => call<number | null>("files.mtime", { path }).catch(() => null);
+    shown = await mtime();
+    refresh = async () => {
+      // Saved in ONLYOFFICE or elsewhere: show the new version.
+      const now = await mtime();
+      if (closed || frame || busy || now === null || now === shown) return;
+      await showPreview(status);
+    };
     view.kind = "Office (read-only)";
     try {
       const out = await call<{ pdf: string }>("office.preview", { path });
       const made = await createPdfView(out.pdf);
       // Editing may have started, or the tab closed, in the meantime.
       if (closed || frame) return made.dispose?.();
+      pdf?.dispose?.();
       pdf = made;
       body.replaceChildren(made.el);
     } catch (err) {
