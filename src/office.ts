@@ -6,6 +6,7 @@ import { call, on } from "./api";
 import { onlyofficeButton } from "./onlyoffice";
 import { createPdfView } from "./pdf";
 import { h, type App, type View } from "./types";
+import { whenChanged } from "./watch";
 
 interface Status {
   docker: "ok" | "missing" | "denied" | "stopped" | "error";
@@ -115,7 +116,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     focus: () => (frame ? frame.focus() : pdf?.focus?.()),
     dispose: () => {
       closed = true;
-      clearInterval(timer);
+      unwatch();
       if (asks && dirty) void call("office.discard", { path }).catch(() => {});
       window.removeEventListener("message", onMessage);
       off.forEach((f) => f());
@@ -182,7 +183,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
 
   let shown: number | null = null;
   let refresh = async () => {};
-  const timer = setInterval(() => refresh(), 2000);
+  const unwatch = whenChanged(path, () => refresh());
 
   async function showPreview(status: Status) {
     say("Read-only view");
