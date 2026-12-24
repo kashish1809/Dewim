@@ -4,7 +4,7 @@
 import * as monaco from "monaco-editor";
 import "./monaco-env";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { call, inTauri, pickFolder } from "./api";
+import { call, inTauri, on, pickFolder } from "./api";
 import { ask } from "./dialog";
 import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
@@ -569,9 +569,11 @@ function remember() {
   } catch {} // storage is only a convenience
 }
 
-async function restore() {
+/** Restore the last session, unless the command line asks for another folder. */
+async function restore(folder?: string | null) {
   try {
     const s = JSON.parse(localStorage.session ?? "{}");
+    if (folder && folder !== s.root) return;
     const exists = async (path: string) => (await call("files.mtime", { path })) !== null;
     if (typeof s.root === "string" && (await exists(s.root))) {
       await openFolder(s.root);
@@ -583,6 +585,18 @@ async function restore() {
   } finally {
     restoring = false;
   }
+}
+
+/** What `dewim [folder|file[:line[:col]]]...` asks for, in this start or a later one. */
+interface CliOpen {
+  folder: string | null;
+  files: { path: string; line: number | null; col: number | null }[];
+  newWindow?: boolean;
+}
+
+async function openFromCli(cli: CliOpen) {
+  if (cli.folder && cli.folder !== root) await openFolder(cli.folder);
+  for (const f of cli.files) await app.openFile(f.path, f.line ?? undefined, f.col ?? undefined);
 }
 
 // ---------- Built-in commands ----------
@@ -768,7 +782,15 @@ async function start() {
   applySettings();
   onSetting(applySettings);
   useNvim = getSetting("neovim", false);
-  await restore();
+  // Files from a later start wait until the session is back.
+  let ready = () => {};
+  const started = new Promise<void>((done) => (ready = done));
+  on<CliOpen>("cli-open", (cli) => started.then(() => openFromCli(cli)));
+  const cli = await call<CliOpen>("cli.args").catch(() => null);
+  // An extra window starts empty and leaves the saved session alone.
+  if (!cli?.newWindow) await restore(cli?.folder);
+  if (cli) await openFromCli(cli);
+  ready();
   showRecent();
   renderTabs();
 }
