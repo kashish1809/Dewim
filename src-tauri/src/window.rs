@@ -1,6 +1,6 @@
 //! Opens the window where it was last time, and brings it to the front.
 
-use crate::{graphics, placement::{Placement, Screen}};
+use crate::{graphics, placement::{title_bar, Placement, Screen}};
 use dewim_core::Json;
 use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 use tauri::{App, AppHandle, Manager, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -62,18 +62,23 @@ fn remember(window: WebviewWindow, mut place: Placement, file: PathBuf) {
     // before its new state, and the size to go back to would be lost.
     thread::spawn(move || {
         let asked = (place.width, place.height);
-        let mut first = None;
-        while changes.recv().is_ok() {
-            while changes.recv_timeout(SETTLED).is_ok() {}
+        let mut extra = None;
+        let mut quiet = Duration::from_secs(1); // for the window to appear
+        loop {
+            while changes.recv_timeout(quiet).is_ok() {}
             let before = place.clone();
-            if update(&window, &mut place, asked, &mut first).is_ok() && place != before {
+            if update(&window, &mut place, asked, &mut extra).is_ok() && place != before {
                 let _ = place.save(&file); // only a convenience
+            }
+            quiet = SETTLED;
+            if changes.recv().is_err() {
+                return; // the window is gone
             }
         }
     });
 }
 
-fn update(window: &WebviewWindow, place: &mut Placement, asked: (f64, f64), first: &mut Option<(f64, f64)>) -> tauri::Result<()> {
+fn update(window: &WebviewWindow, place: &mut Placement, asked: (f64, f64), extra: &mut Option<(f64, f64)>) -> tauri::Result<()> {
     if window.is_fullscreen()? {
         return Ok(());
     }
@@ -83,10 +88,8 @@ fn update(window: &WebviewWindow, place: &mut Placement, asked: (f64, f64), firs
     }
     let scale = window.scale_factor()?;
     let size = window.inner_size()?.to_logical::<f64>(scale);
-    let size = (size.width, size.height);
-    // Some desktops count the title bar too. Until the user changes the size, save
-    // what was asked for, or the window would grow at every start.
-    (place.width, place.height) = if *first.get_or_insert(size) == size { asked } else { size };
+    let (width, height) = *extra.get_or_insert_with(|| title_bar(asked, (size.width, size.height)));
+    (place.width, place.height) = (size.width - width, size.height - height);
     if !graphics::on_wayland() {
         let corner = window.outer_position()?.to_logical::<f64>(scale);
         place.corner = Some((corner.x, corner.y));

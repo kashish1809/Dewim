@@ -57,6 +57,15 @@ impl Placement {
     }
 }
 
+/// What the window reports on top of the size it was given. Without server-side
+/// decorations (GNOME on Wayland), GTK counts its title bar and shadow, and the
+/// window would grow at every start. A bigger difference is the user's or a tiling desktop's.
+pub fn title_bar(asked: (f64, f64), got: (f64, f64)) -> (f64, f64) {
+    let extra = (got.0 - asked.0, got.1 - asked.1);
+    let small = |n: f64| (0.0..=120.0).contains(&n);
+    if small(extra.0) && small(extra.1) { extra } else { (0.0, 0.0) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +91,14 @@ mod tests {
             assert_eq!(Placement::load(&file), None, "{broken}");
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tells_a_title_bar_from_a_resize() {
+        assert_eq!(title_bar((1280.0, 800.0), (1280.0, 800.0)), (0.0, 0.0));
+        assert_eq!(title_bar((1280.0, 800.0), (1332.0, 889.0)), (52.0, 89.0));
+        assert_eq!(title_bar((1280.0, 800.0), (640.0, 850.0)), (0.0, 0.0));
+        assert_eq!(title_bar((1280.0, 800.0), (1900.0, 1000.0)), (0.0, 0.0));
     }
 
     #[test]

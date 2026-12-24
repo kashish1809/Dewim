@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Dewim
+GenericName=Editor
+Comment=Edit code, LaTeX, notebooks and documents
+Exec=dewim %F
+Icon=dewim
+Terminal=false
+StartupNotify=true
+StartupWMClass=dewim
+Categories=Development;IDE;Utility;TextEditor;
+Keywords=code;text;LaTeX;PDF;notebook;markdown;
+MimeType=text/plain;text/markdown;text/x-tex;application/x-tex;text/x-bibtex;application/pdf;application/x-ipynb+json;text/csv;text/tab-separated-values;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-csharp;text/x-go;text/x-java;text/x-kotlin;text/x-lua;text/x-python;text/x-python3;text/rust;text/javascript;application/javascript;text/css;text/html;text/x-sql;application/sql;application/x-shellscript;application/x-php;application/x-perl;application/x-ruby;application/json;application/toml;application/yaml;application/x-yaml;application/xml;text/x-cmake;text/x-makefile;text/x-patch;text/x-log;image/png;image/jpeg;image/gif;image/webp;image/svg+xml;image/bmp;image/avif;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Exec=dewim --new-window

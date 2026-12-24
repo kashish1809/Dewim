@@ -1,0 +1,88 @@
+name: Package
+
+# Builds the Arch package and tests it installed. Nothing is published.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Arch package
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # git first, so that checkout makes a real clone, which the PKGBUILD needs.
+      - name: Install the tools
+        run: |
+          pacman -Syu --noconfirm --needed git nodejs npm rust namcap desktop-file-utils appstream \
+            webkitgtk-6.0 xorg-server-xvfb xdotool procps-ng
+          # makepkg refuses to run as root.
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
+          # Runs a command. If it fails, the end of its output becomes an
+          # annotation, which can be read without opening the log.
+          cat > /usr/local/bin/try <<'END'
+          #!/bin/bash
+          "$@" 2>&1 | tee /tmp/try.log
+          code=${PIPESTATUS[0]}
+          if ((code)); then
+            text=$(tail -n 40 /tmp/try.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=$1 failed::$text"
+          fi
+          exit $code
+          END
+          chmod +x /usr/local/bin/try
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check that every package name exists
+        run: |
+          chown -R builder: .
+          cd packaging
+          failed=0
+          # onlyoffice-bin is in the AUR. -Sp also finds names that another package provides, such as cargo.
+          names=$(sudo -H -u builder bash -c 'source ./PKGBUILD; printf "%s\n" "${depends[@]}" "${makedepends[@]}" "${optdepends[@]%%:*}"' | grep -vx onlyoffice-bin)
+          for name in $names; do
+            pacman -Sddp "$name" > /dev/null || { echo "::error title=Unknown package::$name"; failed=1; }
+          done
+          exit $failed
+
+      - name: Check the desktop entry and metainfo
+        run: |
+          try desktop-file-validate packaging/dewim.desktop
+          try appstreamcli validate --no-net packaging/dev.kashish1809.dewim.metainfo.xml
+
+      - name: Build the package
+        working-directory: packaging
+        run: try sudo -H -u builder makepkg -s --noconfirm
+
+      - name: Check the package with namcap
+        working-directory: packaging
+        run: |
+          sudo -H -u builder namcap PKGBUILD dewim-*.pkg.tar.zst | tee /tmp/namcap.log
+          sed 's/^/::warning title=namcap::/' /tmp/namcap.log
+          ! grep ' E: ' /tmp/namcap.log | sed 's/^/::error title=namcap::/' | grep .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dewim-arch-package
+          path: packaging/dewim-*.pkg.tar.zst
+          if-no-files-found: error
+
+      - name: Install the package
+        run: try pacman -U --noconfirm packaging/dewim-*.pkg.tar.zst
+
+      - name: Start it and open files
+        run: |
+          try sudo -H -u builder cargo install tauri-driver --locked
+          try sudo -H -u builder env PATH="/home/builder/.cargo/bin:$PATH" xvfb-run -a node packaging/test.mjs

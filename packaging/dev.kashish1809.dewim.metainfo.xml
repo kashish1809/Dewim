@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.kashish1809.dewim</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>Dewim</name>
+  <summary>Edit code, LaTeX, notebooks and documents</summary>
+  <developer id="dev.kashish1809">
+    <name>kashish1809</name>
+  </developer>
+  <description>
+    <p>One editor for code and for documents.</p>
+    <ul>
+      <li>Code with language servers, Git, a terminal and search in files</li>
+      <li>Neovim in a tab, with your own configuration and plugins</li>
+      <li>LaTeX with the PDF beside the source</li>
+      <li>Notebooks, Markdown, PDF files, images and tables</li>
+      <li>Office documents, opened in ONLYOFFICE with one button</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dewim.desktop</launchable>
+  <icon type="stock">dewim</icon>
+  <url type="homepage">https://github.com/kashish1809/Dewim</url>
+  <provides>
+    <binary>dewim</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+    <category>IDE</category>
+    <category>TextEditor</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-12-24"/>
+  </releases>
+</component>

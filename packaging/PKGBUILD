@@ -1,0 +1,69 @@
+# Maintainer: kashish1809 <https://github.com/kashish1809>
+#
+# makepkg -sif                     builds the last commit of the checkout this file is in
+# DEWIM_SOURCE=tag makepkg -sif    downloads and builds the release tag v$pkgver instead
+
+pkgname=dewim
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Editor for code, LaTeX, notebooks and office documents'
+arch=(x86_64 aarch64)
+url='https://github.com/kashish1809/Dewim'
+license=(AGPL-3.0-or-later) # its text comes with Arch's licenses package
+depends=(cairo gcc-libs gdk-pixbuf2 glib2 glibc gtk3 hicolor-icon-theme libsoup3 webkit2gtk-4.1)
+makedepends=(cargo git nodejs npm)
+optdepends=(
+  'git: Git panel'
+  'neovim: edit files in Neovim'
+  'ttf-jetbrains-mono-nerd: default font, with the icons Neovim plugins use'
+  'ripgrep: faster search in files'
+  'texlive-basic: LaTeX'
+  'texlive-binextra: build LaTeX with latexmk, jump between PDF and source, count words'
+  'texlive-latexextra: more LaTeX packages'
+  'texlive-fontsrecommended: more LaTeX fonts'
+  'python: run notebooks'
+  'libreoffice-fresh: view office documents'
+  'onlyoffice-bin: edit office documents (AUR)'
+  'docker: edit office documents inside Dewim (experimental)'
+  'rust-analyzer: language server for Rust'
+  'pyright: language server for Python'
+  'clang: language server for C and C++'
+  'gopls: language server for Go'
+  'typescript-language-server: language server for TypeScript and JavaScript'
+  'texlab: language server for LaTeX'
+)
+# A release build has no debug symbols to split off, and Cargo does its own link-time optimisation.
+options=(!debug !lto)
+
+if [[ $DEWIM_SOURCE == tag ]]; then
+  source=("dewim::git+$url.git#tag=v$pkgver")
+else
+  # Naming the commit makes makepkg follow the checkout when you switch branches.
+  _checkout=$(git -C "${startdir:-$PWD}" rev-parse --show-toplevel)
+  source=("dewim::git+file://$_checkout#commit=$(git -C "$_checkout" rev-parse HEAD)")
+fi
+sha256sums=(SKIP)
+
+prepare() {
+  cd dewim
+  npm install --no-audit --no-fund
+  cargo fetch --manifest-path src-tauri/Cargo.toml --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd dewim
+  export CARGO_TARGET_DIR="$srcdir/target"
+  npm run tauri build -- --no-bundle
+}
+
+package() {
+  install -Dm755 target/release/dewim -t "$pkgdir/usr/bin"
+  cd dewim/packaging
+  install -Dm644 dewim.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 dev.kashish1809.dewim.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  local icons="$pkgdir/usr/share/icons/hicolor" size
+  for size in 16 22 24 32 48 64 128 256 512; do
+    install -Dm644 "icons/$size.png" "$icons/${size}x$size/apps/dewim.png"
+  done
+  install -Dm644 icons/dewim.svg -t "$icons/scalable/apps"
+}
