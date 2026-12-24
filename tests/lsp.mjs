@@ -8,7 +8,7 @@ import { chromium } from "playwright-core";
 
 const PORT = 1473;
 const LIMIT = 130_000; // for all steps of one server
-const FUNCTION_COLOR = "rgb(122, 162, 247)"; // "function" in src/theme.ts
+const FUNCTION_COLOR = "rgb(236, 236, 236)"; // "function" in src/theme.ts
 
 /**
  * One small project per server: `main` calls the function `name` with 4 as its
