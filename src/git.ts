@@ -1,0 +1,228 @@
+// Git side panel: branch, commit, staged and changed files, recent commits.
+
+import "./git.css";
+import * as monaco from "monaco-editor";
+import { call } from "./api";
+import { h, type App } from "./types";
+
+interface FileState { path: string; index: string; work: string; from?: string }
+interface Status {
+  repo: boolean;
+  top: string;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  files: FileState[];
+}
+interface Commit { hash: string; short: string; author: string; time: number; subject: string }
+interface Branch { name: string; current: boolean }
+
+const isConflict = (f: FileState) => f.index === "U" || f.work === "U" || ["AA", "DD"].includes(f.index + f.work);
+const isStaged = (f: FileState) => !isConflict(f) && !" ?".includes(f.index);
+const isChanged = (f: FileState) => isConflict(f) || f.work !== " ";
+// After a rename, both names belong to the change.
+const pathsOf = (files: FileState[]) => files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path]));
+const NAMES: Record<string, string> = {
+  M: "Modified", A: "Added", D: "Deleted", R: "Renamed", C: "Copied", T: "Type changed", "?": "Untracked", "!": "Conflict",
+};
+
+export function init(app: App): void {
+  const el = h("div", { class: "git" });
+  // Kept between refreshes, so typing is never lost.
+  const message = h("textarea", { class: "git-message", rows: 3, placeholder: "Commit message (Ctrl+Enter to commit)" });
+  message.setAttribute("aria-label", "Commit message");
+  let state: Status | null = null;
+  let turn = 0;
+  let busy = false;
+
+  async function refresh() {
+    const root = app.root();
+    const mine = ++turn;
+    if (!root) return note("Open a folder to use Git.");
+    try {
+      const s = await call<Status>("git.status", { root });
+      const [log, branches] = s.repo
+        ? await Promise.all([call<Commit[]>("git.log", { root, limit: 30 }), call<Branch[]>("git.branches", { root })])
+        : [[], []];
+      if (mine !== turn) return;
+      state = s;
+      if (s.repo) render(s, log, branches);
+      else note("This folder is not a Git repository.", button("Initialize repository", () => act("init")));
+    } catch (err) {
+      if (mine === turn) note((err as Error).message, button("Try again", refresh));
+    }
+  }
+
+  function note(text: string, action?: HTMLElement) {
+    state = null;
+    el.replaceChildren(h("p", { class: "git-note" }, text), action ? h("div", { class: "git-row" }, action) : "");
+  }
+
+  /** Run one Git command at a time, then refresh. True when it worked. */
+  async function act(cmd: string, args: Record<string, unknown> = {}, doneText = ""): Promise<boolean> {
+    const root = app.root();
+    if (!root || busy) return false;
+    busy = true;
+    el.classList.add("git-busy");
+    try {
+      await call(`git.${cmd}`, { root, ...args });
+      if (doneText) app.toast(doneText);
+      return true;
+    } catch (err) {
+      app.toast((err as Error).message, "error");
+      return false;
+    } finally {
+      busy = false;
+      el.classList.remove("git-busy");
+      refresh();
+    }
+  }
+
+  async function commit() {
+    if (!state?.repo) return;
+    if (!message.value.trim()) return message.focus();
+    if (!state.files.some(isStaged)) return app.toast("Stage the changes you want to commit first.");
+    if (await act("commit", { message: message.value })) message.value = "";
+  }
+  message.onkeydown = (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      commit();
+    }
+  };
+
+  const pull = () => act("pull", {}, "Pulled");
+  const push = () => act("push", {}, "Pushed");
+
+  function button(text: string, run: () => unknown, title = text, cls = "") {
+    const b = h("button", { class: cls, title, onclick: () => run() }, text);
+    b.setAttribute("aria-label", title);
+    return b;
+  }
+  const icon = (text: string, title: string, run: () => unknown) => button(text, run, title, "git-icon");
+
+  function render(s: Status, log: Commit[], branches: Branch[]) {
+    const typing = document.activeElement === message;
+    const scroll = el.scrollTop;
+    const staged = s.files.filter(isStaged);
+    const changed = s.files.filter(isChanged);
+    el.replaceChildren(
+      branchRow(s, branches),
+      h("div", { class: "git-row" },
+        button(s.behind ? `Pull ${s.behind}` : "Pull", pull, "Pull (fast-forward only)"),
+        button(s.ahead ? `Push ${s.ahead}` : "Push", push, "Push"),
+        icon("↻", "Refresh", refresh)),
+      message,
+      h("div", { class: "git-row" }, button("Commit", commit, "Commit staged changes (Ctrl+Enter)")),
+      section("Staged", staged, true),
+      section("Changes", changed, false),
+      h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
+      ...(log.length ? log.map((c) =>
+        h("div", { class: "git-commit", title: `${c.short} · ${c.author} · ${new Date(c.time * 1000).toLocaleString()}` },
+          h("span", { class: "git-hash" }, c.short), h("span", { class: "git-name" }, c.subject)))
+        : [h("p", { class: "git-note" }, "No commits yet")]),
+    );
+    el.scrollTop = scroll;
+    if (typing) message.focus();
+  }
+
+  function branchRow(s: Status, branches: Branch[]) {
+    const names = branches.map((b) => b.name);
+    // A new repository's branch, or a detached HEAD, is not in the list.
+    if (s.branch && !names.includes(s.branch)) names.unshift(s.branch);
+    const pick = h("select", { class: "git-branch", title: s.upstream ? `Tracks ${s.upstream}` : "Not pushed to a remote yet" },
+      ...names.map((n) => h("option", { value: n }, n)));
+    pick.setAttribute("aria-label", "Branch");
+    pick.value = s.branch ?? "";
+    pick.onchange = () => act("checkout", { branch: pick.value });
+    const row = h("div", { class: "git-row" }, pick,
+      h("span", { class: "git-sync", title: `${s.ahead} to push, ${s.behind} to pull` }, `↑${s.ahead} ↓${s.behind}`),
+      icon("+", "New branch", () => {
+        const name = h("input", { type: "text", class: "git-branch", placeholder: "New branch name", spellcheck: false });
+        name.setAttribute("aria-label", "New branch name");
+        name.onkeydown = (e) => {
+          if (e.key === "Enter" && name.value.trim()) act("create_branch", { branch: name.value.trim() });
+          if (e.key === "Escape") refresh();
+        };
+        row.replaceChildren(name, icon("×", "Cancel", refresh));
+        name.focus();
+      }));
+    return row;
+  }
+
+  function section(title: string, files: FileState[], staged: boolean) {
+    const all = staged ? icon("−", "Unstage all", () => act("unstage", { paths: pathsOf(files) }))
+      : icon("+", "Stage all", () => act("stage", { paths: files.map((f) => f.path) }));
+    return h("div", {},
+      h("div", { class: "git-head" }, h("span", {}, `${title} (${files.length})`), files.length ? all : null),
+      ...files.map((f) => fileRow(f, staged)));
+  }
+
+  function fileRow(f: FileState, staged: boolean): HTMLElement {
+    const letter = isConflict(f) ? "!" : staged ? f.index : f.work;
+    const slash = f.path.lastIndexOf("/");
+    const row = h("div", { class: "git-file" });
+    const name = h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
+      h("span", { class: `git-letter git-${letter === "?" ? "new" : letter === "!" ? "conflict" : letter}` }, letter),
+      h("span", { class: "git-name" }, f.path.slice(slash + 1)),
+      h("span", { class: "git-dir" }, slash > 0 ? f.path.slice(0, slash) : ""));
+    name.onclick = () => openDiff(f, staged);
+    const normal = () => row.replaceChildren(name,
+      ...(staged ? [icon("−", `Unstage ${f.path}`, () => act("unstage", { paths: pathsOf([f]) }))] : [
+        // Git can't bring back an untracked file, so there is no discard for it.
+        ...(letter === "?" || letter === "!" ? [] : [icon("↶", `Discard changes in ${f.path}`, ask)]),
+        icon("+", `Stage ${f.path}`, () => act("stage", { paths: [f.path] })),
+      ]));
+    // Asked in the row itself: discarding can't be undone.
+    const ask = () => {
+      const no = button("Keep", normal, `Keep changes in ${f.path}`);
+      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${f.path.slice(slash + 1)}?`),
+        button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "git-danger"), no);
+      no.focus();
+    };
+    normal();
+    return row;
+  }
+
+  async function openDiff(f: FileState, staged: boolean) {
+    const root = app.root();
+    if (!root) return;
+    let texts: { before: string; after: string };
+    try {
+      texts = await call("git.diff_texts", { root, path: f.path, from: staged ? f.from : undefined, staged });
+    } catch (err) {
+      return app.toast((err as Error).message, "error");
+    }
+    const box = h("div", { class: "git-diff" });
+    // The file name in the address gives Monaco the language.
+    const uri = (side: string) =>
+      monaco.Uri.from({ scheme: "git-diff", authority: side, path: `/${f.path}`, query: String(++diffs) });
+    const original = monaco.editor.createModel(texts.before, undefined, uri("before"));
+    const modified = monaco.editor.createModel(texts.after, undefined, uri("after"));
+    const editor = monaco.editor.createDiffEditor(box, {
+      readOnly: true, originalEditable: false, automaticLayout: true, minimap: { enabled: false },
+    });
+    editor.setModel({ original, modified });
+    app.setPreview(`${f.path} (${staged ? "staged" : "changes"})`, box, () => {
+      editor.dispose();
+      original.dispose();
+      modified.dispose();
+    });
+  }
+  let diffs = 0;
+
+  app.addPanel("side", "git", "Git", el, refresh);
+  app.on("folder", () => {
+    message.value = "";
+    note("Loading…");
+    refresh();
+  });
+  app.on("save", refresh);
+  window.addEventListener("focus", () => { if (!busy) refresh(); });
+  app.addCommand({ id: "git.show", title: "Show Git", keys: "Ctrl+Shift+G", run: () => app.showPanel("git") });
+  app.addCommand({ id: "git.pull", title: "Git: pull", run: pull });
+  app.addCommand({ id: "git.push", title: "Git: push", run: push });
+  refresh();
+}

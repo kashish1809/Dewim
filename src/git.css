@@ -1,0 +1,25 @@
+.git { height: 100%; overflow: auto; padding: 8px 0; }
+.git-busy { opacity: 0.6; pointer-events: none; }
+.git-row { display: flex; align-items: center; gap: 6px; padding: 0 8px 6px; }
+.git-branch { flex: 1; min-width: 0; }
+.git-branch, .git-message { padding: 4px 6px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; font: inherit; }
+.git-message { display: block; width: calc(100% - 16px); margin: 0 8px 6px; resize: vertical; }
+.git-sync { color: var(--muted); white-space: nowrap; }
+.git-note { padding: 0 8px; margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+.git-head { display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 2px 8px; margin-top: 4px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.git-icon { background: transparent; color: var(--muted); padding: 1px 6px; font-size: 13px; }
+.git-icon:hover { background: var(--border); color: var(--text); }
+.git-danger { background: var(--error, #f7768e); }
+.git-file { display: flex; align-items: center; gap: 2px; padding-right: 8px; }
+.git-file:hover { background: var(--hover); }
+.git-open { flex: 1; min-width: 0; display: flex; gap: 6px; padding: 3px 0 3px 8px; background: none; color: var(--text); font: inherit; text-align: left; }
+.git-letter { width: 12px; flex: none; color: var(--warn, #e0af68); font-weight: 600; }
+.git-A, .git-new { color: var(--ok, #9ece6a); }
+.git-D, .git-conflict { color: var(--error, #f7768e); }
+.git-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-file > .git-name { flex: 1; padding: 3px 8px; }
+.git-dir { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.git-commit { display: flex; gap: 6px; padding: 2px 8px; }
+.git-hash { color: var(--muted); font-family: monospace; font-size: 12px; }
+.git-diff { width: 100%; height: 100%; }
+.git :focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
