@@ -73,7 +73,8 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 1px 5px; fon
   background: var(--panel);
   border-right: 1px solid var(--border);
 }
-#rail button { writing-mode: vertical-rl; padding: 10px 4px; }
+#rail button { display: flex; padding: 8px; }
+#rail .oo-rail { writing-mode: vertical-rl; padding: 10px 6px; }
 #rail button[aria-pressed="true"] { background: var(--hover); color: var(--accent); }
 #sidebar { width: 250px; min-width: 150px; background: var(--panel); display: flex; }
 #side-body, #side-body > * { flex: 1; min-width: 0; min-height: 0; }
@@ -129,6 +130,9 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 1px 5px; fon
 #welcome { display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); }
 #welcome h1 { color: var(--text); font-weight: 300; font-size: 40px; margin: 0; }
 #welcome .hint { margin-top: 24px; }
+#recent { display: flex; flex-direction: column; margin-top: 16px; min-width: 260px; }
+#recent button { display: flex; justify-content: space-between; gap: 24px; padding: 5px 8px; font-size: 13px; color: var(--text); }
+#recent small { color: var(--muted); }
 
 /* Bottom panel and preview */
 #bottom { height: 240px; min-height: 80px; display: flex; flex-direction: column; background: var(--panel); }

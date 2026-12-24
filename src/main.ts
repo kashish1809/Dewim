@@ -10,6 +10,8 @@ import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
 import { getSetting, loadSettings, onSetting } from "./settings";
 import { registerLatex } from "./latex-lang";
+import { icon } from "./icons";
+import { defineThemes } from "./theme";
 import * as docs from "./docs";
 import { languageName, openDoc, type Doc } from "./docs";
 import * as files from "./files";
@@ -58,6 +60,7 @@ interface Group {
 }
 
 registerLatex();
+defineThemes();
 /** In display order; each tab belongs to one group. */
 const tabs: Tab[] = [];
 const groups: Group[] = [];
@@ -67,7 +70,7 @@ let active: Tab | null = null;
 let root: string | null = null;
 
 function addGroup(el: HTMLElement, bar: HTMLElement, content: HTMLElement, editorBox: HTMLElement): Group {
-  const editor = monaco.editor.create(editorBox, { automaticLayout: true, model: null, theme: "vs-dark", "semanticHighlighting.enabled": true });
+  const editor = monaco.editor.create(editorBox, { automaticLayout: true, model: null, theme: "dewim-dark", "semanticHighlighting.enabled": true });
   const g: Group = { el, bar, content, editorBox, editor, active: null };
   // Not on the tab bar: drawing it again between press and release would lose the click.
   content.addEventListener("focusin", () => focusGroup(g));
@@ -453,7 +456,8 @@ const app: App = {
   addViewer: (matches, create) => void viewers.push({ matches, create }),
 
   addPanel(where, id, title, el, onShow) {
-    const tab = h("button", { class: "flat", onclick: () => togglePanel(id) }, title);
+    const image = where === "side" ? icon(id) : null;
+    const tab = h("button", { class: "flat", title, "aria-label": title, onclick: () => togglePanel(id) }, image ?? title);
     tab.dataset.panel = id;
     el.hidden = true;
     $(where === "side" ? "rail" : "bottom-tabs").append(tab);
@@ -506,11 +510,36 @@ async function openFolder(path: string) {
   document.title = `${basename(path)} - Dewim`;
   showTrustNotice(!trusted);
   fire("folder", path);
+  addRecent(path);
   renderTabs();
   remember();
 }
 
 let trusted = false;
+
+function recentFolders(): string[] {
+  try {
+    const list = JSON.parse(localStorage.recent ?? "[]");
+    return Array.isArray(list) ? list.filter((p) => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function addRecent(path: string) {
+  try {
+    localStorage.recent = JSON.stringify([path, ...recentFolders().filter((p) => p !== path)].slice(0, 6));
+  } catch {} // storage is only a convenience
+  showRecent();
+}
+
+function showRecent() {
+  $("recent").replaceChildren(
+    ...recentFolders()
+      .filter((p) => p !== root)
+      .map((path) => h("button", { class: "flat", title: path, onclick: () => openFolder(path) }, basename(path), h("small", {}, files.dirname(path)))),
+  );
+}
 
 function showTrustNotice(visible: boolean) {
   $("notice").hidden = !visible;
@@ -705,7 +734,7 @@ for (const grip of document.querySelectorAll<HTMLElement>(".grip")) {
 function applySettings() {
   const theme = getSetting<string>("theme", "dark");
   document.documentElement.dataset.theme = theme;
-  monaco.editor.setTheme(theme === "light" ? "vs" : "vs-dark");
+  monaco.editor.setTheme(theme === "light" ? "dewim-light" : "dewim-dark");
   const options = {
     fontFamily: getSetting("fontFamily", '"JetBrainsMono Nerd Font", "JetBrains Mono", monospace'),
     fontSize: getSetting("fontSize", 14),
@@ -739,6 +768,7 @@ async function start() {
   onSetting(applySettings);
   useNvim = getSetting("neovim", false);
   await restore();
+  showRecent();
   renderTabs();
 }
 
