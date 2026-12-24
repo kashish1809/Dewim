@@ -18,3 +18,13 @@
 .pdf-text > :not(.markedContent), .pdf-text .markedContent span:not(.markedContent) { --font-height: 0; --scale-x: 1; --rotate: 0deg; font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
 .pdf-text .markedContent { display: contents; }
 .pdf-text ::selection { background: #3d6fd966; }
+
+.pdf-find[hidden] { display: none; }
+.pdf-bar.pdf-find input { width: 220px; text-align: left; }
+.pdf-found { flex: 1; color: var(--muted); }
+.pdf-links, .pdf-hits { position: absolute; inset: 0; pointer-events: none; }
+.pdf-link { position: absolute; padding: 0; min-width: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer; pointer-events: auto; }
+.pdf-link:hover { background: #3d6fd933; }
+.pdf-link:focus-visible { outline: 2px solid var(--accent); }
+.pdf-hit { position: absolute; background: #ffd54a80; border-radius: 2px; mix-blend-mode: multiply; }
+.pdf-hit-now { background: #ff9632b0; }

@@ -1,9 +1,20 @@
 import "./pdf.css";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { call } from "./api";
+import { findIn, hitRects, itemAt, readText, type Hit, type PageText } from "./pdf-find";
+import { linkLayer, type Place } from "./pdf-links";
 import { h, type App, type View } from "./types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
+
+// Character maps, standard fonts and decoders, put there by vite.config.ts. Without them most PDFs still work.
+const assets = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).toString();
+const ASSETS = {
+  cMapUrl: assets("cmaps"), cMapPacked: true, standardFontDataUrl: assets("standard_fonts"),
+  wasmUrl: assets("wasm"), iccUrl: assets("iccs"),
+};
+
+let app: App | null = null;
 
 export interface PdfView extends View {
   /** Read the file again, keeping scroll and zoom. */
@@ -20,6 +31,8 @@ interface Page {
   /** Scale it was drawn at; 0 when not drawn. */
   drawn: number;
   task: pdfjs.RenderTask | null;
+  /** The elements of its text layer, while drawn. */
+  spans: HTMLElement[];
 }
 
 const CSS_PER_POINT = 96 / 72;
@@ -42,7 +55,13 @@ export async function createPdfView(path: string): Promise<PdfView> {
     button("−", "Zoom out (Ctrl+-)", () => zoom(scale / 1.2)), percent,
     button("+", "Zoom in (Ctrl+=)", () => zoom(scale * 1.2)),
     button("Fit width", "Fit the page width (Ctrl+0)", fitWidth));
-  const el = h("div", { class: "pdf-view" }, bar, box);
+  const query = h("input", { placeholder: "Find", "aria-label": "Find in this PDF", spellcheck: false, oninput: () => search(true) });
+  const found = h("span", { class: "pdf-found", role: "status" });
+  const finder = h("div", { class: "pdf-bar pdf-find", hidden: true }, query, found,
+    button("↑", "Previous match (Shift+Enter)", () => step(-1)),
+    button("↓", "Next match (Enter)", () => step(1)),
+    button("×", "Close (Escape)", closeFind));
+  const el = h("div", { class: "pdf-view" }, bar, finder, box);
 
   // ---------- Loading ----------
 
@@ -50,7 +69,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
     const mine = ++loads;
     const raw = atob(await call<string>("files.read_base64", { path }));
     const data = Uint8Array.from(raw, (c) => c.charCodeAt(0));
-    const next = await pdfjs.getDocument({ data }).promise;
+    const next = await pdfjs.getDocument({ data, ...ASSETS }).promise;
     const sizes = [];
     for (let i = 1; i <= next.numPages; i++) {
       const page = await next.getPage(i);
@@ -63,7 +82,9 @@ export async function createPdfView(path: string): Promise<PdfView> {
     seen.disconnect();
     near.clear();
     doc = next;
-    pages = sizes.map(({ width, height }) => ({ el: h("div", { class: "pdf-page" }), width, height, drawn: 0, task: null }));
+    pages = sizes.map(({ width, height }) => ({ el: h("div", { class: "pdf-page" }), width, height, drawn: 0, task: null, spans: [] }));
+    texts = [];
+    hits = [];
     layout();
     box.replaceChildren(...pages.map((p) => p.el));
     box.scrollTo(left, top);
@@ -71,6 +92,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
     count.textContent = `/ ${pages.length}`;
     updateNumber();
     old?.loadingTask.destroy();
+    if (!finder.hidden) search(false);
   }
 
   // ---------- Drawing ----------
@@ -88,6 +110,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
         near.delete(page);
         page.task?.cancel();
         page.drawn = 0;
+        page.spans = [];
         page.el.replaceChildren();
       }
     }
@@ -108,9 +131,14 @@ export async function createPdfView(path: string): Promise<PdfView> {
       await page.task.promise;
       const container = h("div", { class: "pdf-text" });
       container.style.setProperty("--total-scale-factor", String(at));
-      await new pdfjs.TextLayer({ textContentSource: proxy.streamTextContent(), container, viewport }).render();
+      const text = new pdfjs.TextLayer({ textContentSource: proxy.streamTextContent(), container, viewport });
+      await text.render();
+      const links = await linkLayer(from, proxy, follow, copyLink);
       // The old picture stays until the new one is ready, so zooming doesn't flicker.
-      if (page.drawn === at && doc === from) page.el.replaceChildren(canvas, container);
+      if (page.drawn !== at || doc !== from) return;
+      page.el.replaceChildren(canvas, container, links);
+      page.spans = text.textDivs;
+      showHits(page);
     } catch (err) {
       if ((err as Error).name !== "RenderingCancelledException" && doc === from) console.error(err);
     }
@@ -170,6 +198,116 @@ export async function createPdfView(path: string): Promise<PdfView> {
     updateNumber();
   }
 
+  // ---------- Links ----------
+
+  const visited: Place[] = [];
+  function follow(to: Place) {
+    const i = current(0);
+    visited.push({ page: i, y: (box.scrollTop - pages[i].el.offsetTop) / scale });
+    show(to, 10);
+  }
+
+  function show({ page, y }: Place, margin = 0) {
+    const target = pages[page];
+    if (target) box.scrollTop = target.el.offsetTop + y * scale - margin;
+    box.focus();
+  }
+
+  async function copyLink(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      app?.toast(`Copied ${url}`);
+    } catch {
+      app?.toast(`Couldn't copy the address: ${url}`, "error");
+    }
+  }
+
+  // ---------- Find ----------
+
+  let texts: PageText[] = []; // read when first searched
+  let hits: Hit[] = [];
+  let at = -1;
+  let searches = 0;
+
+  /** Find the query again. `jump` moves to the first match from the current page on. */
+  async function search(jump: boolean) {
+    const mine = ++searches;
+    const from = doc;
+    const next: Hit[] = [];
+    if (query.value.trim()) found.textContent = "Searching…";
+    for (let i = 0; from && query.value.trim() && i < pages.length; i++) {
+      const text = texts[i] ?? await readText(from, i).catch(() => ({ text: "", items: [] }));
+      if (mine !== searches || doc !== from) return;
+      texts[i] = text;
+      next.push(...findIn(text.text, query.value).map(([start, end]) => ({ page: i, start, end })));
+    }
+    hits = next;
+    const here = current();
+    at = jump ? hits.findIndex((hit) => hit.page >= here) : Math.min(at, hits.length - 1);
+    if (at < 0 && hits.length) at = 0;
+    showMatch(jump);
+  }
+
+  function step(by: number) {
+    if (!hits.length) return;
+    at = (at + by + hits.length) % hits.length;
+    showMatch(true);
+  }
+
+  function showMatch(jump: boolean) {
+    found.textContent = hits.length ? `${at + 1} of ${hits.length}` : query.value.trim() ? "No matches" : "";
+    near.forEach(showHits);
+    const hit = hits[at];
+    if (!jump || !hit) return;
+    const page = pages[hit.page];
+    const { x, y } = itemAt(texts[hit.page], hit.start);
+    const [left, top] = [page.el.offsetLeft + x * scale, page.el.offsetTop + y * scale];
+    if (top < box.scrollTop + 40 || top > box.scrollTop + box.clientHeight - 20) box.scrollTop = top - box.clientHeight / 3;
+    if (left < box.scrollLeft || left > box.scrollLeft + box.clientWidth - 60) box.scrollLeft = left - box.clientWidth / 3;
+  }
+
+  function showHits(page: Page) {
+    page.el.querySelector(".pdf-hits")?.remove();
+    const index = pages.indexOf(page);
+    if (finder.hidden || !page.spans.length || !texts[index]) return;
+    const layer = h("div", { class: "pdf-hits" });
+    const r = page.el.getBoundingClientRect();
+    hits.forEach((hit, i) => {
+      if (hit.page !== index) return;
+      for (const b of hitRects(texts[index], page.spans, hit.start, hit.end)) {
+        const mark = h("div", { class: i === at ? "pdf-hit pdf-hit-now" : "pdf-hit" });
+        mark.style.left = `${((b.left - r.left) / r.width) * 100}%`;
+        mark.style.top = `${((b.top - r.top) / r.height) * 100}%`;
+        mark.style.width = `${(b.width / r.width) * 100}%`;
+        mark.style.height = `${(b.height / r.height) * 100}%`;
+        layer.append(mark);
+      }
+    });
+    page.el.append(layer);
+  }
+
+  function openFind() {
+    finder.hidden = false;
+    query.focus();
+    query.select();
+    search(false);
+  }
+
+  function closeFind() {
+    finder.hidden = true;
+    searches++;
+    near.forEach(showHits);
+    box.focus();
+  }
+
+  finder.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeFind();
+    else if (e.key === "Enter" && e.target === query) step(e.shiftKey ? -1 : 1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+
   box.addEventListener("scroll", updateNumber, { passive: true });
   box.addEventListener("wheel", (e) => {
     if (!e.ctrlKey) return;
@@ -178,6 +316,13 @@ export async function createPdfView(path: string): Promise<PdfView> {
     zoom(scale * Math.exp(-e.deltaY / 400), e.clientX - r.left, e.clientY - r.top);
   }, { passive: false });
   el.addEventListener("keydown", (e) => {
+    const back = e.altKey && e.key === "ArrowLeft" ? visited.pop() : undefined;
+    const find = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f";
+    if (back || find) {
+      e.preventDefault();
+      e.stopPropagation();
+      return back ? show(back) : openFind();
+    }
     if (!(e.ctrlKey || e.metaKey) || !"-=+0".includes(e.key)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -235,6 +380,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
   return view;
 }
 
-export function init(app: App): void {
+export function init(a: App): void {
+  app = a;
   app.addViewer((path) => /\.pdf$/i.test(path), createPdfView);
 }
