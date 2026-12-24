@@ -16,6 +16,8 @@ use std::{
 };
 
 const KERNEL: &str = include_str!("jupyter_kernel.py");
+/// Gives the kernel's code a name, so its frames can be left out of tracebacks.
+const BOOT: &str = "import sys; exec(compile(sys.argv[1], '<dewim>', 'exec'))";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Kernel {
@@ -120,7 +122,7 @@ fn find_python(notebook: &Path) -> PathBuf {
 fn start(id: i64, path: &str, python: PathBuf) -> Res {
     let dir = Path::new(path).parent().filter(|d| d.is_dir()).ok_or("The notebook's folder doesn't exist.")?;
     let mut child = Command::new(&python)
-        .args(["-c", KERNEL])
+        .args(["-c", BOOT, KERNEL])
         .current_dir(dir)
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
@@ -278,6 +280,32 @@ mod tests {
         send(id, "d", "import os; os._exit(3)");
         wait("jupyter-exit", id, "");
         assert!(handle("run", &obj! { "id" => id, "cell" => "e", "code" => "1" }).is_err());
+    }
+
+    #[test]
+    fn interrupt_reaches_child_programs() {
+        let id = begin();
+        send(id, "a", "print('go', flush=True)\n!sleep 30");
+        wait("jupyter-output", id, "a");
+        thread::sleep(Duration::from_millis(200));
+        let t = Instant::now();
+        handle("interrupt", &obj! { "id" => id }).unwrap();
+        wait("jupyter-done", id, "a");
+        assert!(t.elapsed() < Duration::from_secs(5));
+        let last = outputs(id, "a").pop().unwrap().to_string();
+        assert!(last.contains("KeyboardInterrupt") && !last.contains("dewim"), "{last}");
+        handle("stop", &obj! { "id" => id }).unwrap();
+    }
+
+    #[test]
+    fn prefers_the_nearest_virtual_environment() {
+        let dir = std::env::temp_dir().join(format!("dewim-venv-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".venv/bin")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join(".venv/bin/python"), "").unwrap();
+        assert_eq!(find_python(&dir.join("sub/n.ipynb")), dir.join(".venv/bin/python"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(find_python(&dir.join("sub/n.ipynb")), PathBuf::from("python3"));
     }
 
     #[test]
