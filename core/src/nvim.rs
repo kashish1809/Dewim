@@ -82,6 +82,11 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let done = nvim.call("nvim_command", vec![a.str_arg("command")?.into()], PROMPT_TIMEOUT)?;
             Ok(finished(done.is_some()))
         }
+        // The file it shows now, which can be another than the last one Dewim opened.
+        "path" => {
+            let name = nvim.call("nvim_buf_get_name", vec![0.into()], TIMEOUT)?;
+            Ok(name.map(|n| n.text()).filter(|n| n.starts_with('/')).into())
+        }
         "open" => nvim.open(a.str_arg("path")?, a.get("line").as_i64(), a.get("col").as_i64()),
         "paste" => {
             let args = vec![a.str_arg("text")?.into(), true.into(), (-1).into()];

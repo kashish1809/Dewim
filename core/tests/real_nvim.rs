@@ -30,6 +30,8 @@ fn edits_and_saves_a_file() {
     }
     for _ in 0..50 {
         if fs::read_to_string(&file).unwrap() == "one\ntwo <x> é\n" {
+            let shown = step("nvim.path", Json::Null);
+            assert_eq!(shown.as_str().map(|p| fs::canonicalize(p).unwrap()), Some(fs::canonicalize(&file).unwrap()));
             step("nvim.stop", Json::Null);
             fs::remove_dir_all(&dir).unwrap();
             return;
