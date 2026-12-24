@@ -1,2 +1,3 @@
 .oo-button { display: inline-flex; align-items: center; gap: 6px; }
 .oo-rail { margin-top: auto; order: 1; }
+#rail .oo-rail.oo-icon { writing-mode: horizontal-tb; padding: 8px; }

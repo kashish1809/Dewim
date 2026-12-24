@@ -26,12 +26,12 @@ export function init(app: App): void {
 
   app.addCommand({
     id: "office.start",
-    title: "Office: start the document server",
+    title: "Office: start the document server (experimental)",
     run: async () => {
       try {
         const s = await call<Status>("office.status");
         if (s.docker !== "ok") return app.toast(s.hint, "error");
-        if (!s.image) return app.toast("Open an office document and choose “Set up editing” first.");
+        if (!s.image) return app.toast("Open an office document and choose “Edit inside Dewim” first.");
         app.toast("Starting the document server…");
         await call("office.start");
         app.toast("The document server is ready.");
@@ -79,6 +79,13 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
   let realPath = path;
   let pdf: (View & { reload(): Promise<void> }) | null = null;
   let dirty = false;
+  /** Whether the document has loaded in the editor. */
+  let ready = false;
+  /** Counts the editor's reports of new changes, to notice typing during a save. */
+  let edits = 0;
+  /** The editor holds changes the document server doesn't have. Alone in a
+   *  document, it sends them only every ten minutes or on Ctrl+S inside it. */
+  let unsent = false;
   let busy = false;
   let closed = false;
 
@@ -98,9 +105,12 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     kind: "Office",
     isDirty: () => dirty,
     save: async () => {
-      if (!frame) return;
+      if (!frame || !ready) return;
+      for (let i = 0; unsent && i < 15; i++) await new Promise((r) => setTimeout(r, 200));
+      if (unsent) throw new Error("the latest changes are still in the editor. Click in the document and press Ctrl+S there.");
+      const before = edits;
       await call("office.save", { path });
-      setDirty(false);
+      if (edits === before) setDirty(false);
     },
     focus: () => (frame ? frame.focus() : pdf?.focus?.()),
     dispose: () => {
@@ -119,10 +129,15 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     if (!frame || e.source !== frame.contentWindow || e.origin !== origin) return;
     const m = e.data;
     if (m?.source !== "dewim-office") return;
-    if (m.type === "dirty") {
+    if (m.type === "ready") ready = true;
+    else if (m.type === "dirty") {
       // "false" only means the changes reached the document server, not the
       // file, so the dirty mark stays until the file is written.
-      if (m.value === true) setDirty(true);
+      unsent = m.value === true;
+      if (unsent) {
+        edits++;
+        setDirty(true);
+      }
     } else if (m.type === "error") {
       say(`The editor reported: ${m.value}. If it can't download the file, a firewall may block Docker. With ufw, run: sudo ufw allow in on docker0`, true);
     }
@@ -130,13 +145,19 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
   window.addEventListener("message", onMessage);
 
   const off = [
-    on<{ path: string; copy: string | null }>("office-saved", (p) => {
+    on<{ path: string; copy: string | null; by: "button" | "command" | "close" }>("office-saved", (p) => {
       if (p.path !== realPath) return;
-      setDirty(false);
+      // After Ctrl+S in the editor, more may have been typed before the file was
+      // written. Asking for a save again tells: usually there is nothing new.
+      // For "command", view.save is waiting and decides.
+      if (p.by === "button" && !unsent) view.save!().catch((err) => say(`Not saved: ${message(err)}`, true));
+      if (p.by === "close" && !unsent) setDirty(false);
       if (p.copy) say(`Saved as ${baseName(p.copy)}. The original was kept, because its format can't be written or another program changed it.`);
     }),
     on<{ path: string; message: string }>("office-error", (p) => {
-      if (p.path === realPath) say(`Not saved: ${p.message}`, true);
+      if (p.path !== realPath) return;
+      say(`Not saved: ${p.message}`, true);
+      if (frame) setDirty(true);
     }),
     on<{ line: string }>("office-progress", (p) => {
       if (busy) say(p.line);
@@ -155,7 +176,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     body.replaceChildren(frame);
     actions.replaceChildren();
     bar.hidden = true;
-    view.kind = "Office";
+    view.kind = "Office (experimental editor)";
     view.onChange?.();
   }
 
@@ -167,7 +188,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
     say("Read-only view");
     actions.replaceChildren(
       onlyofficeButton(() => path, "Open in ONLYOFFICE"),
-      h("button", { class: "flat", onclick: () => setUp() }, status.image ? "Edit inside Dewim" : "Set up editing inside Dewim"),
+      h("button", { class: "flat", onclick: () => setUp() }, "Edit inside Dewim (experimental)"),
     );
     const mtime = () => call<number | null>("files.mtime", { path }).catch(() => null);
     shown = await mtime();
@@ -200,7 +221,7 @@ async function createOfficeView(app: App, path: string, asks: boolean): Promise<
       return;
     }
     if (s.image) return install(false);
-    say("Editing uses ONLYOFFICE Document Server, which runs in Docker on this computer only. The download is 2 to 4 GB and happens once.");
+    say("Editing inside Dewim is experimental, so keep a copy of important files. It uses ONLYOFFICE Document Server, which runs in Docker on this computer only. The download is 2 to 4 GB and happens once.");
     actions.replaceChildren(h("button", { onclick: () => install(true) }, "Download and start"));
   }
 

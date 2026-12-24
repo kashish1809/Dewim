@@ -54,7 +54,10 @@ struct Doc {
     copy: Option<PathBuf>,
     /// Sessions whose unsaved changes the user chose to throw away.
     discarded: Vec<String>,
-    saves: u64,
+    /// The session whose latest forced save is on disk.
+    written: Option<String>,
+    /// The mark of the last finished office.save.
+    saved: Option<String>,
     error: Option<String>,
 }
 
@@ -384,7 +387,7 @@ fn open(path: &str) -> Res {
             id.clone()
         }
         None => {
-            docs.insert(new_id.clone(), Doc { path, key: new_key, mtime, copy: None, discarded: vec![], saves: 0, error: None });
+            docs.insert(new_id.clone(), Doc { path, key: new_key, mtime, copy: None, discarded: vec![], written: None, saved: None, error: None });
             new_id
         }
     };
@@ -459,6 +462,7 @@ fn editor_page(id: &str) -> Option<String> {
             "customization" => obj! {
                 "forcesave" => true, "autosave" => true, "compactHeader" => true,
                 "feedback" => false, "help" => false, "uiTheme" => "theme-dark",
+                "features" => obj! { "featuresTips" => false },
             },
         },
     };
@@ -500,6 +504,10 @@ fn callback(id: &str, req: &http::Message) -> Result<(), String> {
         None => crypto::verify(req.auth.strip_prefix("Bearer ").unwrap_or(""), &secret),
     }
     .ok_or("bad signature")?;
+    // Since 10.0 a token names its purpose. One made for a download is no report.
+    if signed.get("operation").as_str().is_some_and(|o| o != "callback") {
+        return Err("bad signature".into());
+    }
     let msg = if signed.get("payload").is_null() { &signed } else { signed.get("payload") };
     match msg.get("status").as_i64() {
         Some(1 | 4) => Ok(()),
@@ -514,8 +522,17 @@ fn callback(id: &str, req: &http::Message) -> Result<(), String> {
 
 fn store(id: &str, msg: &Json, last: bool) -> Result<(), String> {
     let key = msg.str_arg("key")?;
-    if lock(&STATE).as_ref().and_then(|x| x.docs.get(id)).is_some_and(|d| d.discarded.iter().any(|k| k == key)) {
-        return Ok(());
+    let new_key = crypto::random_hex(16)?;
+    if let Some(d) = lock(&STATE).as_mut().and_then(|x| x.docs.get_mut(id)) {
+        if d.discarded.iter().any(|k| k == key) {
+            return Ok(());
+        }
+        if last && key == d.key && msg.get("notmodified").as_bool() == Some(true) && d.written.as_deref() == Some(key) {
+            // Closed with nothing new since the last forced save. Writing the
+            // same document again could only get in another program's way.
+            (d.key, d.copy) = (new_key, None);
+            return Ok(());
+        }
     }
     // Always fetched from our own document server, whatever host the address names.
     let url = msg.str_arg("url")?;
@@ -525,7 +542,6 @@ fn store(id: &str, msg: &Json, last: bool) -> Result<(), String> {
     if data.is_empty() {
         return Err("the saved document was empty".into());
     }
-    let new_key = crypto::random_hex(16)?;
 
     let mut st = lock(&STATE);
     let d = st.as_mut().and_then(|x| x.docs.get_mut(id)).ok_or("not open")?;
@@ -551,10 +567,19 @@ fn store(id: &str, msg: &Json, last: bool) -> Result<(), String> {
     if last && current {
         (d.key, d.copy) = (new_key, None);
     }
-    d.saves += 1;
+    d.written = Some(key.to_string());
     d.error = None;
+    // Only office.save knows which changes its save holds, so say what this was.
+    let by = match msg.get("forcesavetype").as_i64() {
+        _ if last => "close",
+        Some(0) => "command",
+        _ => "button",
+    };
+    if let Some(mark) = msg.get("userdata").as_str() {
+        d.saved = Some(mark.to_string());
+    }
     let copy = (target != d.path).then(|| target.to_string_lossy().into_owned());
-    let event = obj! { "path" => d.path.to_string_lossy().into_owned(), "copy" => copy };
+    let event = obj! { "path" => d.path.to_string_lossy().into_owned(), "copy" => copy, "by" => by };
     drop(st);
     SAVED.notify_all();
     emit("office-saved", &event);
@@ -591,38 +616,46 @@ fn note_error(id: &str, e: &str) {
     let mut st = lock(&STATE);
     let Some(d) = st.as_mut().and_then(|x| x.docs.get_mut(id)) else { return };
     d.error = Some(e.to_string());
+    d.written = None;
     let event = obj! { "path" => d.path.to_string_lossy().into_owned(), "message" => e };
     drop(st);
     SAVED.notify_all();
     emit("office-error", &event);
 }
 
-/// Ask the document server to save now, and wait until the file is written.
+/// Save what the document server has received so far, and wait until the file
+/// is written. Changes still in the editor are not included: see office.ts.
 fn save(path: &str) -> Res {
+    // One at a time: while a save is on its way, the server answers "nothing changed".
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = lock(&ONE);
     let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
-    let (id, key, before, secret) = {
+    let mark = crypto::random_hex(8)?;
+    let (id, key, secret) = {
         let mut st = lock(&STATE);
         let x = st.as_mut().ok_or("This document is not open in the editor.")?;
         let (id, d) = x.docs.iter_mut().find(|(_, d)| d.path == path).ok_or("This document is not open in the editor.")?;
         d.error = None;
-        (id.clone(), d.key.clone(), d.saves, x.secret.clone())
+        (id.clone(), d.key.clone(), x.secret.clone())
     };
-    let command = obj! { "c" => "forcesave", "key" => key };
-    let body = obj! { "token" => crypto::sign(&command, &secret), "c" => "forcesave", "key" => command.get("key").as_str() };
+    // "operation" is new in 10.0, where servers may insist on it. The report
+    // brings "userdata" back, which tells this save from one made in the editor.
+    let command = obj! { "c" => "forcesave", "key" => key, "userdata" => &mark, "operation" => "command" };
+    let body = obj! { "token" => crypto::sign(&command, &secret) };
     let port = DS_PORT.load(Ordering::SeqCst);
     // The address since ONLYOFFICE 8.2; older images are not supported.
     let out = http::request(port, "/command", Some(&body.to_string()), Duration::from_secs(30))?;
     match Json::parse(&String::from_utf8_lossy(&out))?.get("error").as_i64() {
         Some(0) => {}
-        // 4: nothing changed since the last save. 1: no one is editing this document.
-        Some(4 | 1) => return Ok(Json::Null),
+        Some(4) => return Ok(Json::Null), // nothing changed since the last save
+        Some(1) => return Err("The document server no longer has this document open. Copy your changes, then close the tab and open the file again.".into()),
         code => return Err(format!("The document server refused to save (error {}).", code.unwrap_or(-1))),
     }
     let end = Instant::now() + Duration::from_secs(45);
     let mut st = lock(&STATE);
     loop {
         let d = st.as_ref().and_then(|x| x.docs.get(&id)).ok_or("not open")?;
-        if d.saves > before {
+        if d.saved.as_ref() == Some(&mark) {
             return Ok(Json::Null);
         }
         if let Some(e) = &d.error {

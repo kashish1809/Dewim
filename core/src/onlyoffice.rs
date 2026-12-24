@@ -9,7 +9,21 @@ use std::{
     thread,
 };
 
+/// The program and its icon share a name. The first is used by the official
+/// packages, onlyoffice-bin (AUR and CachyOS, made from the .deb) and Snap; the
+/// second is an alias in some builds; the last is Flatpak's.
 const NAMES: &[&str] = &["onlyoffice-desktopeditors", "desktopeditors", "org.onlyoffice.desktopeditors"];
+/// Where icons live below a data directory, best size for a button first.
+const ICONS: &[(&str, &str)] = &[
+    ("icons/hicolor/48x48/apps", "png"),
+    ("icons/hicolor/64x64/apps", "png"),
+    ("icons/hicolor/128x128/apps", "png"),
+    ("icons/hicolor/256x256/apps", "png"),
+    ("icons/hicolor/scalable/apps", "svg"),
+    ("icons/hicolor/32x32/apps", "png"),
+    ("pixmaps", "png"),
+    ("pixmaps", "svg"),
+];
 const MISSING: &str = "ONLYOFFICE isn't installed. Install it with: paru -S onlyoffice-bin";
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
@@ -26,6 +40,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 fn data_dirs() -> Vec<PathBuf> {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut dirs = vec![home.join(".local/share"), home.join(".local/share/flatpak/exports/share")];
+    dirs.extend(env::var_os("XDG_DATA_DIRS").iter().flat_map(env::split_paths));
     dirs.extend(["/usr/share", "/usr/local/share", "/var/lib/flatpak/exports/share"].map(PathBuf::from));
     dirs
 }
@@ -47,11 +62,11 @@ fn program(dirs: &[PathBuf]) -> Option<PathBuf> {
 /// The installed app's own icon as a data: URL, so Dewim ships no logo.
 fn icon(dirs: &[PathBuf]) -> Option<String> {
     for dir in dirs {
-        for size in ["48x48", "64x64", "128x128", "256x256", "32x32"] {
+        for (place, kind) in ICONS {
             for name in NAMES {
-                let file = dir.join(format!("icons/hicolor/{size}/apps/{name}.png"));
-                if let Ok(data) = fs::read(file) {
-                    return Some(format!("data:image/png;base64,{}", base64(&data)));
+                if let Ok(data) = fs::read(dir.join(format!("{place}/{name}.{kind}"))) {
+                    let mime = if *kind == "svg" { "svg+xml" } else { kind };
+                    return Some(format!("data:image/{mime};base64,{}", base64(&data)));
                 }
             }
         }
@@ -89,6 +104,9 @@ mod tests {
         fs::create_dir_all(&icons).unwrap();
         assert!(program(&[dir.clone()]).is_none() && icon(&[dir.clone()]).is_none());
 
+        fs::create_dir_all(dir.join("pixmaps")).unwrap();
+        fs::write(dir.join("pixmaps/desktopeditors.svg"), "foo").unwrap();
+        assert_eq!(icon(&[dir.clone()]).unwrap(), "data:image/svg+xml;base64,Zm9v");
         fs::write(icons.join("onlyoffice-desktopeditors.png"), "foo").unwrap();
         assert_eq!(icon(&[dir.clone()]).unwrap(), "data:image/png;base64,Zm9v");
 
