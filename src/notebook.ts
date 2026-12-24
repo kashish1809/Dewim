@@ -232,7 +232,8 @@ class NotebookView implements View {
   private closed = false;
   private unlisten: (() => void)[];
 
-  constructor(private app: App, private path: string, private nb: Notebook) {
+  /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
+  constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
     this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
     const button = (text: string, title: string, onclick: () => void) => h("button", { title, onclick }, text);
     this.el.append(
@@ -449,7 +450,7 @@ class NotebookView implements View {
   }
 
   private async restart() {
-    if (this.kernel === null) return;
+    if (this.kernel === null || this.starting) return;
     this.halt();
     this.state.textContent = "Restarting Python…";
     try {
@@ -474,12 +475,15 @@ class NotebookView implements View {
   isDirty() { return this.version !== this.savedVersion; }
 
   async save() {
+    const onDisk = await call<number | null>("files.mtime", { path: this.path });
+    if (onDisk !== null && onDisk !== this.mtime &&
+      !(await ask("This notebook was changed by another program. Overwrite it?", "Overwrite"))) return;
     const version = this.version;
     const cells = this.cells.map(({ data }) => {
       if (!data.outputs) return data;
       return { ...data, outputs: data.outputs.map((o) => (typeof o.text === "string" ? { ...o, text: lines(o.text) } : o)) };
     });
-    await call("files.write", { path: this.path, text: JSON.stringify({ ...this.nb, cells }, null, 1) + "\n" });
+    this.mtime = await call<number>("files.write", { path: this.path, text: JSON.stringify({ ...this.nb, cells }, null, 1) + "\n" });
     this.savedVersion = version;
     this.onChange?.();
   }
@@ -497,6 +501,9 @@ class NotebookView implements View {
 export function init(app: App): void {
   app.addViewer(
     (path) => /\.ipynb$/i.test(path),
-    async (path) => new NotebookView(app, path, parse(await call<string>("files.read", { path }))),
+    async (path) => {
+      const mtime = await call<number | null>("files.mtime", { path });
+      return new NotebookView(app, path, parse(await call<string>("files.read", { path })), mtime);
+    },
   );
 }

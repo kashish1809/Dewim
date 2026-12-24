@@ -230,6 +230,8 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
   for (const s of steps) {
     if (s.kind === "create") {
       const path = pathOf(s.uri);
+      // An existing file stays as it is, and later edits apply to its text.
+      if (s.options?.ignoreIfExists && (await call("files.mtime", { path })) !== null) continue;
       texts.set(path, "");
       work.push(() =>
         call("files.create_file", { path }).catch((e) => {
