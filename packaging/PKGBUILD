@@ -10,7 +10,7 @@ pkgdesc='Editor for code, LaTeX, notebooks and office documents'
 arch=(x86_64 aarch64)
 url='https://github.com/kashish1809/Dewim'
 license=(AGPL-3.0-or-later) # its text comes with Arch's licenses package
-depends=(cairo gcc-libs gdk-pixbuf2 glib2 glibc gtk3 hicolor-icon-theme libsoup3 webkit2gtk-4.1)
+depends=(cairo dbus gdk-pixbuf2 glib2 glibc gtk3 hicolor-icon-theme libgcc libsoup3 webkit2gtk-4.1)
 makedepends=(cargo git nodejs npm)
 optdepends=(
   'git: Git panel'
@@ -24,6 +24,7 @@ optdepends=(
   'python: run notebooks'
   'libreoffice-fresh: view office documents'
   'onlyoffice-bin: edit office documents (AUR)'
+  't3code-bin: run coding agents (AUR)'
   'docker: edit office documents inside Dewim (experimental)'
   'rust-analyzer: language server for Rust'
   'pyright: language server for Python'
