@@ -1,32 +1,28 @@
-# Dewim roadmap
+# Roadmap
 
-## 1. Code editor core ✅
-Folder tree, tabs, Monaco editor, open/save via Rust commands.
+## Done
 
-## 2. Neovim mode ✅ (first version)
-Embedded `nvim --embed` with your own config and plugins.
-- [ ] Mouse clicks and drag (`nvim_input_mouse`)
-- [ ] Font and size settings, ligatures
-- [ ] Faster drawing: only redraw changed rows
-- [ ] Optional: `ext_cmdline` / `ext_popupmenu` so the command line and completion menu use Dewim's own UI
+- Code editor with tabs, language servers, search, quick open and command palette
+- Neovim in a tab, with your own config
+- LaTeX: build, problem list, PDF beside the source, jumps both ways
+- Office documents: ONLYOFFICE editing and a read-only LibreOffice view
+- Notebooks, Markdown preview, terminal, Git panel, settings
 
-## 3. LaTeX
-- Build with `latexmk` from a Rust command; show errors in a panel
-- PDF preview pane with pdf.js, auto-reload on build
-- SyncTeX: click in the PDF to jump to the source line and back
-- Monaco mode: LaTeX syntax + `texlab` language server
-- Neovim mode: already covered by `vimtex` if you use it
+## To check on a real desktop
 
-## 4. Office documents (.docx, .xlsx, .pptx)
-- Run ONLYOFFICE Document Server locally (Docker)
-- Rust side serves the file to it and handles its save callback
-- Open office files in a pane through ONLYOFFICE's JavaScript API
-- Lighter fallback for viewing only: render .docx to HTML
+These parts are written and tested with stand-ins, but have not run against the real thing yet:
 
-## 5. Everything else
-- Markdown with live preview
-- Built-in terminal (`portable-pty` in Rust + xterm.js)
-- Language servers for Monaco mode (rust-analyzer, basedpyright…)
-- Jupyter notebooks
-- Git panel (status, diff, commit)
-- Settings file and command palette
+- ONLYOFFICE editing: the download, the container, and saving back to the file
+- Language servers other than Pyright
+- Pull and push over SSH and HTTPS
+- Terminal copy and paste
+
+## Next
+
+- Workspace trust: ask before starting language servers in a new folder
+- Split editors
+- Watch files for changes instead of checking when the window gets focus
+- Stage part of a file
+- Inlay hints and semantic colours from language servers
+- `ipywidgets` and other interactive notebook output
+- Windows and macOS (the terminal is Linux only for now)
