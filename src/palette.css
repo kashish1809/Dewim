@@ -1,0 +1,11 @@
+.palette-back { position: fixed; inset: 0; z-index: 100; display: flex; justify-content: center; align-items: flex-start; padding-top: 10vh; background: rgb(0 0 0 / 0.3); }
+.palette-box { width: min(620px, 90vw); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.4); overflow: hidden; }
+.palette-box input { width: 100%; padding: 9px 12px; background: var(--bg); color: var(--text); border: 0; border-bottom: 1px solid var(--border); font: inherit; outline: none; }
+.palette-box input:focus-visible { border-bottom-color: var(--accent); }
+.palette-list { max-height: 50vh; overflow: auto; padding: 4px 0; }
+.palette-item { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 4px 12px; cursor: pointer; }
+.palette-item:hover, .palette-item[aria-selected="true"] { background: var(--hover); }
+.palette-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-label mark { background: none; color: var(--accent); font-weight: 600; }
+.palette-item kbd { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.palette-empty { padding: 6px 12px; color: var(--muted); }
