@@ -33,6 +33,8 @@ import * as lsp from "./lsp";
 import * as watch from "./watch";
 import * as palette from "./palette";
 import * as settings from "./settings";
+import * as system from "./system";
+import { RUNNABLE } from "./run";
 
 const { basename } = files;
 const $ = (id: string) => document.getElementById(id)!;
@@ -115,7 +117,10 @@ const inGroup = (g: Group) => tabs.filter((t) => t.group === g);
 function renderTabs() {
   for (const g of groups) {
     const split = iconButton("split", "Split editor (Ctrl+\\)", () => (activate(g.active), app.runCommand("view.split")));
-    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, split)] : []));
+    // Neovim can switch files by itself, so there the button is always shown.
+    const canRun = g.active && (g.active === nvimTab || RUNNABLE.test(g.active.path ?? ""));
+    const run = canRun ? iconButton("play", "Run this file (F5)", () => (activate(g.active), app.runCommand("file.run"))) : null;
+    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, run, split)] : []));
     // Keep the open tab in sight when there are many.
     const shown = g.bar.querySelector<HTMLElement>(".tab.active");
     if (shown) g.bar.scrollLeft = Math.min(shown.offsetLeft - 8, Math.max(g.bar.scrollLeft, shown.offsetLeft + shown.offsetWidth + 48 - g.bar.clientWidth));
@@ -665,6 +670,18 @@ const builtIn: Command[] = [
       activate(text);
     },
   },
+  {
+    id: "file.run",
+    title: "Run this file",
+    keys: "F5",
+    async run() {
+      if (active && active === nvimTab) nvimPath = await call<string | null>("nvim.path");
+      const path = app.activePath();
+      if (!path || !RUNNABLE.test(path)) return app.toast("Open a code file to run it.");
+      await app.save();
+      if (!active?.view.isDirty?.()) terminal.runInTerminal(path); // else saving failed, which it already said
+    },
+  },
   { id: "tab.close", title: "Close tab", keys: "Ctrl+W", run: () => active && closeTab(active) },
   { id: "tab.next", title: "Next tab", keys: "Ctrl+PageDown", run: () => cycleTab(1) },
   { id: "tab.previous", title: "Previous tab", keys: "Ctrl+PageUp", run: () => cycleTab(-1) },
@@ -742,7 +759,7 @@ const normal = (keys: string) => {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (!(e.ctrlKey || e.metaKey || e.altKey) || e.getModifierState("AltGraph")) return;
+    if (!(e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key)) || e.getModifierState("AltGraph")) return;
     const keys = combo(e);
     // Neovim and the terminal need plain Ctrl keys (Ctrl+W, Ctrl+P…) and copy/paste for themselves.
     const inside = (e.target as Element | null)?.closest?.(".xterm") || (active === nvimTab && nvimTab?.view.el.contains(e.target as Node));
@@ -801,7 +818,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, watch]) {
+  for (const feature of [files, search, git, terminal, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

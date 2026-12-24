@@ -5,7 +5,8 @@ import "./terminal.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { call, on } from "./api";
-import { iconButton } from "./icons";
+import { fileIcon, icon, iconButton } from "./icons";
+import { duration, size, type Plan, type Usage } from "./run";
 import { h, type App } from "./types";
 
 interface Session {
@@ -19,7 +20,33 @@ interface Session {
   input: string;
   sending: boolean;
   closed: boolean;
+  /** For a tab that runs a file: its path, how the last run went, and a way to run it again. */
+  run?: Run;
+  again?: () => void;
 }
+
+interface Run {
+  path: string;
+  state: "compiling" | "running" | "ended";
+  started: number;
+  compiled: number | null;
+  code: number | null;
+  usage: Usage | null;
+  stopped: boolean;
+}
+
+/** Exit codes that mean the system ended the program. */
+const CRASHES: Record<number, string> = {
+  130: "Interrupted",
+  134: "Crashed: aborted",
+  136: "Crashed: impossible calculation",
+  137: "Killed",
+  139: "Crashed: used memory it doesn't own",
+};
+
+let runFile: (path: string) => void;
+/** Run a file in a terminal tab of its own, or again in the one it has. */
+export const runInTerminal = (path: string) => runFile(path);
 
 /** Colours for programs in the terminal, on the dark and the light panel. */
 const DARK = {
@@ -31,7 +58,7 @@ const LIGHT = {
   brightBlack: "#727775", brightRed: "#c4483b", brightGreen: "#25835a", brightYellow: "#9a6715", brightBlue: "#2f73ab", brightMagenta: "#9150b0", brightCyan: "#1f8290", brightWhite: "#1b1d1c",
 };
 
-type PtyEvent = { id: number; data?: string; code?: number | null };
+type PtyEvent = { id: number; data?: string; code?: number | null; usage?: Usage | null };
 
 export function init(app: App) {
   const sessions: Session[] = [];
@@ -44,13 +71,18 @@ export function init(app: App) {
   const list = h("div", { class: "terminal-tab-list", style: "display: contents" });
   const add = iconButton("plus", "New terminal", () => create());
   const body = h("div", { class: "terminal-body" });
-  const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add), body);
+  const result = h("div", { class: "run-result", role: "status" });
+  const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add, result), body);
 
   const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   function handle(s: Session, e: PtyEvent) {
     if (e.data !== undefined) return s.term.write(e.data);
     s.id = null;
+    if (s.run) {
+      Object.assign(s.run, { state: "ended", code: e.code ?? null, usage: e.usage ?? null });
+      return showResult();
+    }
     if (e.code === 0) return close(s);
     s.term.write(`\r\n\x1b[2m[Ended with code ${e.code ?? "unknown"}. Press Enter to start again.]\x1b[0m\r\n`);
   }
@@ -66,21 +98,86 @@ export function init(app: App) {
   async function open(s: Session) {
     opening++;
     try {
+      const plan = s.run ? await prepare(s, s.run) : null;
+      if (s.run && !plan) return;
       const { cols, rows } = s.term;
-      const id = await call<number>("pty.open", { cwd: app.root(), cols, rows });
+      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, cols, rows, measure: true } : { cwd: app.root(), cols, rows });
       if (s.closed) {
         call("pty.close", { id }).catch(console.error);
         return;
       }
       s.id = id;
+      if (s.run) {
+        Object.assign(s.run, { state: "running", started: performance.now() });
+        if (s.run.stopped) stopRun(s);
+        showResult();
+      }
       if (s.term.cols !== cols || s.term.rows !== rows) resize(s);
       for (const e of early.get(id) ?? []) handle(s, e);
     } catch (err) {
+      if (s.run) s.run.state = "ended";
+      showResult();
       s.term.write(`${err instanceof Error ? err.message : err}\r\nPress Enter to try again.\r\n`);
     } finally {
       if (--opening === 0) early.clear();
     }
     flush(s);
+  }
+
+  /** Find out how to run the file, compiling it if needed. Null when it can't run. */
+  async function prepare(s: Session, run: Run): Promise<Plan | null> {
+    Object.assign(run, { state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false });
+    showResult();
+    const plan = await call<Plan>("run.prepare", { path: run.path });
+    run.compiled = plan.compiled_ms;
+    if (plan.log) s.term.write(plan.log.replace(/\r?\n/g, "\r\n"));
+    if (s.closed) return null;
+    if (plan.cmd && !run.stopped) return plan;
+    run.state = "ended";
+    showResult();
+    return null;
+  }
+
+  let ticking = 0;
+
+  /** How the program in the open tab is doing, beside the tabs. */
+  function showResult() {
+    clearInterval(ticking);
+    const s = active;
+    const run = s?.run;
+    result.hidden = !run;
+    if (!s || !run) return;
+    const stat = (name: string, value: string | HTMLElement) => h("span", {}, name, h("b", {}, value));
+    const pill = (text: string, kind = "") => h("span", { class: `pill ${kind}`, role: "status" }, text);
+    const parts: HTMLElement[] = [];
+    if (run.state === "ended") {
+      const u = run.usage;
+      if (run.stopped) parts.push(pill("Stopped"));
+      else if (!u) parts.push(pill(run.compiled !== null ? "Didn't compile" : "Didn't start", "bad"));
+      else if (run.code === 0) parts.push(pill("Finished", "good"));
+      else parts.push(pill(CRASHES[run.code ?? 0] ?? `Ended with code ${run.code ?? "unknown"}`, "bad"));
+      if (u) parts.push(stat("Time", duration(u.ms)), stat("CPU time", duration(u.cpu_ms)));
+      if (u) parts.push(stat("Peak memory", u.peak_kb ? size(u.peak_kb * 1024) : "too quick to see"));
+    } else {
+      // Only the time changes while it runs, so that the button stays put under the pointer.
+      const time = h("span");
+      const tick = () => (time.textContent = `${((performance.now() - run.started) / 1000).toFixed(1)} s`);
+      tick();
+      ticking = window.setInterval(tick, 100);
+      parts.push(pill(run.state === "compiling" ? "Preparing" : "Running"), stat("Time", time));
+    }
+    if (run.compiled !== null && (run.usage || run.state === "running")) parts.push(stat("Compiled in", duration(run.compiled)));
+    parts.push(run.state === "ended"
+      ? iconButton("play", "Run again (F5)", () => runFile(run.path))
+      : iconButton("stop", "Stop (Shift+F5)", () => stopRun(s)));
+    result.replaceChildren(...parts);
+  }
+
+  function stopRun(s: Session) {
+    if (!s.run || s.run.state === "ended") return;
+    s.run.stopped = true;
+    if (s.id !== null) call("pty.close", { id: s.id }).catch(console.error);
+    else call("run.cancel", { path: s.run.path }).catch(console.error);
   }
 
   /** One write at a time, so keys can't overtake each other. */
@@ -99,7 +196,7 @@ export function init(app: App) {
     if (s.id !== null) call("pty.resize", { id: s.id, cols: s.term.cols, rows: s.term.rows }).catch(console.error);
   }
 
-  function create() {
+  function create(path?: string) {
     const term = new Terminal({
       fontFamily: css("--mono"),
       fontSize: 13,
@@ -115,13 +212,14 @@ export function init(app: App) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    const name = `Terminal ${++count}`;
+    const name = path ? path.slice(path.lastIndexOf("/") + 1) : `Terminal ${++count}`;
     const screen = h("div", { class: "terminal-screen" });
     const tab = h("div", { class: "terminal-tab" },
-      h("button", { onclick: () => show(s) }, name),
+      h("button", { onclick: () => show(s) }, path ? fileIcon(path, 13) : icon("terminal", 13), name),
       iconButton("x", `Close ${name}`, () => close(s)),
     );
     const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false };
+    if (path) s.run = { path, state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false };
     sessions.push(s);
     list.append(tab);
     body.append(screen);
@@ -133,6 +231,7 @@ export function init(app: App) {
     const start = () => {
       starting = true;
       s.input = "";
+      if (s.run) term.reset();
       open(s).finally(() => (starting = false));
     };
     term.onData((data) => {
@@ -146,6 +245,11 @@ export function init(app: App) {
     term.onResize(() => resize(s));
     term.attachCustomKeyEventHandler((e) => {
       if (e.ctrlKey && e.code === "Backquote") return false; // toggles the panel
+      if (s.run && e.key === "F5" && !e.ctrlKey && !e.altKey) {
+        if (e.type === "keydown") e.shiftKey ? stopRun(s) : runFile(s.run.path);
+        e.preventDefault();
+        return false;
+      }
       if (e.ctrlKey && e.shiftKey && e.code === "KeyC") {
         if (e.type === "keydown" && term.hasSelection()) {
           navigator.clipboard.writeText(term.getSelection()).catch(() => app.toast("Couldn't copy.", "error"));
@@ -156,9 +260,34 @@ export function init(app: App) {
       // Let the browser paste, which xterm.js then handles.
       return !(e.ctrlKey && e.shiftKey && e.code === "KeyV");
     });
+    if (s.run) s.again = () => void (starting || start());
     start();
     term.focus();
   }
+
+  app.addCommand({
+    id: "run.stop",
+    title: "Stop the running program",
+    keys: "Shift+F5",
+    run: () => {
+      const s = active?.run ? active : sessions.find((s) => s.run && s.run.state !== "ended");
+      if (s) stopRun(s);
+    },
+  });
+
+  runFile = async (path) => {
+    app.showPanel("terminal");
+    const s = sessions.find((s) => s.run?.path === path);
+    if (!s) return create(path);
+    show(s);
+    // The old run has to end before the next one starts, or its exit would be taken for the new one's.
+    const busy = () => s.run!.state !== "ended";
+    if (busy()) {
+      stopRun(s);
+      for (let i = 0; busy() && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+    }
+    if (!s.closed) s.again?.();
+  };
 
   function show(s: Session) {
     active = s;
@@ -167,6 +296,7 @@ export function init(app: App) {
       other.tab.classList.toggle("active", other === s);
     }
     refit();
+    showResult();
     s.term.focus();
   }
 
@@ -174,6 +304,7 @@ export function init(app: App) {
     if (s.closed) return;
     s.closed = true;
     if (s.id !== null) call("pty.close", { id: s.id }).catch(console.error);
+    else if (s.run?.state === "compiling") stopRun(s);
     const at = sessions.indexOf(s);
     sessions.splice(at, 1);
     s.term.dispose();
@@ -183,6 +314,7 @@ export function init(app: App) {
     if (active !== s) return;
     active = null;
     if (next) show(next);
+    else showResult();
   }
 
   function refit() {
