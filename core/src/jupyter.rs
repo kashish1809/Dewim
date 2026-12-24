@@ -122,7 +122,7 @@ fn end(k: &Kernel) {
 }
 
 /// The nearest virtual environment at or above the notebook, else python3.
-fn find_python(notebook: &Path) -> PathBuf {
+pub(crate) fn find_python(notebook: &Path) -> PathBuf {
     for dir in notebook.ancestors().skip(1) {
         for env in [".venv", "venv"] {
             let p = dir.join(env).join("bin/python");
@@ -177,7 +177,7 @@ fn start(id: i64, path: &str, python: PathBuf) -> Res {
                 Some("output") => crate::emit("jupyter-output", &obj! { "id" => id, "cell" => cell, "output" => msg.get("output").clone() }),
                 Some("done") => crate::emit(
                     "jupyter-done",
-                    &obj! { "id" => id, "cell" => cell, "count" => msg.get("count").clone(), "ok" => msg.get("ok").clone() },
+                    &obj! { "id" => id, "cell" => cell, "count" => msg.get("count").clone(), "ok" => msg.get("ok").clone(), "ms" => msg.get("ms").clone() },
                 ),
                 _ => {}
             }

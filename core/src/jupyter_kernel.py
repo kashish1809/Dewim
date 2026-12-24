@@ -322,6 +322,7 @@ while True:
     req = todo.get()
     count += 1
     S.cell, S.used, ok = req["cell"], 0, True
+    start = time.perf_counter()
     try:
         running = True
         run(req["code"], count)
@@ -330,7 +331,8 @@ while True:
     except BaseException as e:
         running, ok = False, False
         report(e)
+    ms = (time.perf_counter() - start) * 1000
     for c in captures:
         c.drain()
     S.flush()
-    S.send({"event": "done", "cell": req["cell"], "count": count, "ok": ok})
+    S.send({"event": "done", "cell": req["cell"], "count": count, "ok": ok, "ms": round(ms, 3)})

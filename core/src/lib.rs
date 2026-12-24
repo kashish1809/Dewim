@@ -14,8 +14,10 @@ pub mod nvim;
 pub mod office;
 pub mod onlyoffice;
 pub mod pty;
+pub mod run;
 pub mod search;
 pub mod settings;
+pub mod system;
 pub mod t3code;
 pub mod trust;
 pub mod watch;
@@ -59,8 +61,10 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
         "pty" => pty::handle(name, args),
+        "run" => run::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
+        "system" => system::handle(name, args),
         "t3code" => t3code::handle(name, args),
         "trust" => trust::handle(name, args),
         "watch" => watch::handle(name, args),
@@ -77,6 +81,7 @@ pub fn shutdown() {
     nvim::shutdown();
     office::shutdown();
     pty::shutdown();
+    run::shutdown();
     t3code::shutdown();
     watch::shutdown();
 }
