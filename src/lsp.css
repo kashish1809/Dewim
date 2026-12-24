@@ -1,0 +1,7 @@
+.lsp-servers { padding: 10px 12px; overflow: auto; height: 100%; }
+.lsp-servers table { width: 100%; border-collapse: collapse; }
+.lsp-servers th { text-align: left; color: var(--muted); font-weight: 500; }
+.lsp-servers th, .lsp-servers td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--border); }
+.lsp-servers code { user-select: all; color: var(--muted); }
+.lsp-installed { color: var(--ok, var(--accent)); }
+.lsp-missing { color: var(--muted); }
