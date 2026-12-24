@@ -1293,7 +1293,11 @@ async function consider(m: Model) {
   if (info?.installed) await launch(server, root!);
   else if (info && !hinted.has(server)) {
     hinted.add(server);
-    app.status(`For code intelligence here, install ${server}: ${info.install}`);
+    const id = m.getLanguageId();
+    const name = monaco.languages.getLanguages().find((l) => l.id === id)?.aliases?.[0] ?? id;
+    const hint = `For ${name} code intelligence, install ${server}: ${info.install}`;
+    app.status(hint);
+    setTimeout(() => document.getElementById("status-text")!.textContent === hint && app.status(""), 15_000);
   }
 }
 
