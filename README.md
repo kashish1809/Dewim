@@ -9,7 +9,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Code | Monaco (the editor inside VS Code), tabs, split view, language servers, diagnostics, rename, formatting |
 | Neovim | Real Neovim in a tab, with your own `~/.config/nvim` and plugins |
 | LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source, templates, word count |
-| Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim and edit them with the ONLYOFFICE button |
+| Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim, and edit them in ONLYOFFICE with its button |
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
 | Markdown | Live preview with tables, highlighted code and maths |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
@@ -50,7 +50,7 @@ Install only what you need for the rest (Neovim must be 0.8 or newer):
 sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd       # Neovim, plugin icons
 sudo pacman -S --needed texlive-basic texlive-latexextra texlive-binextra texlive-fontsrecommended   # LaTeX
 sudo pacman -S --needed libreoffice-fresh                    # view office documents in Dewim
-paru -S onlyoffice-bin                                       # edit them with the ONLYOFFICE button
+paru -S onlyoffice-bin                                       # edit them in ONLYOFFICE, with its button
 sudo pacman -S --needed ripgrep                              # faster search
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
@@ -58,9 +58,7 @@ sudo pacman -S --needed gdb                                  # debug C, C++ and 
 
 ### Office documents
 
-Open a document and press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
-
-To edit inside Dewim's own window instead, choose **Set up editing inside Dewim**. That needs Docker and a one-time download of 2 to 4 GB, and is still experimental: now and then ONLYOFFICE shows an error when it opens a document. Close the tab and open it again.
+Dewim shows office documents read-only, as LibreOffice renders them. To edit one, press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
 
 ### T3 Code
 
@@ -133,7 +131,6 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
-- ONLYOFFICE runs in its own frame and only on `127.0.0.1`.
 
 ## License
 

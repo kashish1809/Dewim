@@ -82,7 +82,6 @@ pub fn shutdown() {
     latex::shutdown();
     lsp::shutdown();
     nvim::shutdown();
-    office::shutdown();
     pty::shutdown();
     run::shutdown();
     t3code::shutdown();

@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends /tmp/onlyoffice.deb xvfb xdotool imagemagick libxcb-shape0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xfixes0 libxcb-cursor0
       # Ubuntu blocks the sandbox that Chromium-based programs use; Arch doesn't.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: xvfb-run -a -s "-screen 0 1300x850x24" node tests/office.mjs desktop
+      - run: xvfb-run -a -s "-screen 0 1300x850x24" node tests/office.mjs
         env:
           SHOTS: shots
       - uses: actions/upload-artifact@v4
@@ -44,22 +44,3 @@ jobs:
           name: desktop
           path: shots
 
-  editor:
-    name: Editor inside Dewim (experimental)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm install --no-audit --no-fund
-      - run: npm run build
-      - run: node tests/office.mjs editor
-        env:
-          SHOTS: shots
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: editor
-          path: shots

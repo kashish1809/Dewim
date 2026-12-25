@@ -15,7 +15,7 @@
       <li>Neovim in a tab, with your own configuration and plugins</li>
       <li>LaTeX with the PDF beside the source</li>
       <li>Notebooks, Markdown, PDF files, images and tables</li>
-      <li>Office documents, opened in ONLYOFFICE with one button</li>
+      <li>Office documents, viewed in Dewim and opened in ONLYOFFICE with one button</li>
     </ul>
   </description>
   <launchable type="desktop-id">dewim.desktop</launchable>

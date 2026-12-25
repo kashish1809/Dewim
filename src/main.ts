@@ -191,8 +191,6 @@ function allowDrop(el: HTMLElement, g: Group | null, before?: Tab) {
 function moveTab(tab: Tab, to: Group, before?: Tab) {
   const from = tab.group;
   if (from !== to) {
-    // Moving a frame reloads it, which would drop what isn't saved yet.
-    if (isDirty(tab) && tab.view.el.querySelector("iframe")) return app.toast("Save this document before moving it.");
     const twin = tab.doc && tabs.find((t) => t.group === to && t.doc === tab.doc);
     const i = inGroup(from).indexOf(tab);
     if (from.active === tab) keepScroll(from);

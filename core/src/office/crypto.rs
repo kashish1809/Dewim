@@ -1,7 +1,4 @@
-//! SHA-256, HMAC and HS256 JSON Web Tokens, checked against published vectors.
-
-use crate::Json;
-use std::{fs, io::Read};
+//! SHA-256, for naming cached previews, checked against published vectors.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
@@ -53,84 +50,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&sha256(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = k.map(|b| b ^ 0x36).to_vec();
-    inner.extend_from_slice(msg);
-    let mut outer = k.map(|b| b ^ 0x5c).to_vec();
-    outer.extend_from_slice(&sha256(&inner));
-    sha256(&outer)
-}
-
 pub fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn b64url(data: &[u8]) -> String {
-    crate::files::base64(data).trim_end_matches('=').replace('+', "-").replace('/', "_")
-}
-
-fn b64url_decode(s: &str) -> Option<Vec<u8>> {
-    let (mut out, mut acc, mut bits) = (vec![], 0u32, 0);
-    for c in s.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'-' => 62,
-            b'_' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6 | v as u32) & 0xffffff;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
-/// Compare without revealing, through timing, how much of a guess was right.
-pub fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-pub fn sign(payload: &Json, secret: &str) -> String {
-    let head = b64url(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let text = format!("{head}.{}", b64url(payload.to_string().as_bytes()));
-    let sig = b64url(&hmac(secret.as_bytes(), text.as_bytes()));
-    format!("{text}.{sig}")
-}
-
-/// The payload, when the signature is ours and the token has not expired.
-pub fn verify(token: &str, secret: &str) -> Option<Json> {
-    let (text, sig) = token.rsplit_once('.')?;
-    let (head, body) = text.split_once('.')?;
-    let json = |s: &str| Json::parse(std::str::from_utf8(&b64url_decode(s)?).ok()?).ok();
-    if json(head)?.get("alg").as_str() != Some("HS256")
-        || !same(&b64url_decode(sig)?, &hmac(secret.as_bytes(), text.as_bytes()))
-    {
-        return None;
-    }
-    let payload = json(body)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
-    // A minute of slack: the container's clock may differ a little.
-    if payload.get("exp").as_f64().is_some_and(|e| e + 60.0 < now) {
-        return None;
-    }
-    Some(payload)
-}
-
-pub fn random_hex(bytes: usize) -> Result<String, String> {
-    let mut b = vec![0; bytes];
-    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| e.to_string())?;
-    Ok(hex(&b))
 }
 
 #[cfg(test)]
@@ -146,32 +67,5 @@ mod tests {
             hex(&sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
-    }
-
-    #[test]
-    fn hmac_vectors() {
-        // RFC 4231, cases 1, 2 and 6 (key longer than a block).
-        assert_eq!(hex(&hmac(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
-        assert_eq!(
-            hex(&hmac(b"Jefe", b"what do ya want for nothing?")),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-        assert_eq!(
-            hex(&hmac(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")),
-            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-        );
-    }
-
-    #[test]
-    fn jwt_accepts_the_known_token_and_rejects_changes() {
-        // The well-known jwt.io example.
-        let t = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
-        assert_eq!(verify(t, "your-256-bit-secret").unwrap().get("name").as_str(), Some("John Doe"));
-        assert!(verify(t, "other").is_none());
-        assert!(verify(&t.replace("eyJzdWIi", "eyJzdWIj"), "your-256-bit-secret").is_none());
-        let p = obj! { "a" => "é?>", "n" => 5 };
-        assert_eq!(verify(&sign(&p, "s"), "s"), Some(p));
-        assert!(verify(&sign(&obj! { "exp" => 1000 }, "s"), "s").is_none());
-        assert!(verify("a.b", "s").is_none());
     }
 }

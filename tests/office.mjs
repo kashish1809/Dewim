@@ -1,7 +1,6 @@
-// Checks Dewim against the real ONLYOFFICE programs, with the app in Chrome.
+// Checks Dewim against the real ONLYOFFICE desktop app, with the app in Chrome.
 //   npm run build
-//   xvfb-run -a node tests/office.mjs desktop    needs ONLYOFFICE's desktop app and xdotool
-//   node tests/office.mjs editor                 needs Docker, downloads the document server
+//   xvfb-run -a node tests/office.mjs    needs ONLYOFFICE's desktop app and xdotool
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +9,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { crc32 } from "node:zlib";
 import { chromium } from "playwright-core";
 
-const part = process.argv[2];
-if (!["desktop", "editor"].includes(part)) throw new Error("say which part: desktop or editor");
 const PORT = 1431;
 const dir = mkdtempSync(join(tmpdir(), "dewim-office-"));
 const shots = process.env.SHOTS ?? join(dir, "shots");
@@ -64,8 +61,6 @@ const docx = (text) => zip({
   "_rels/.rels": `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
   "word/document.xml": `${XML}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`,
 });
-/** The words in a document on disk. One word may be split over several elements. */
-const words = (name) => run("unzip", "-p", file(name), "word/document.xml").replace(/<[^>]+>/g, "");
 
 // ---- Dewim, and checking ----
 
@@ -88,16 +83,7 @@ const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(15000);
 const problems = [];
 page.on("pageerror", (e) => problems.push(e.message));
-/** Errors on the console of the page and of ONLYOFFICE's frames. */
-const logged = [];
-page.on("console", (m) => m.type() === "error" && logged.push(m.text().slice(0, 300)));
 page.on("dialog", (d) => d.accept());
-// What the editor's page tells Dewim.
-await page.addInitScript(() => {
-  if (window !== top) return;
-  window.told = [];
-  window.addEventListener("message", (e) => e.data?.source === "dewim-office" && window.told.push(e.data));
-});
 
 const escape = (text) => text.replace(/%/g, "%25").replace(/\r?\n/g, "%0A");
 let failed = 0;
@@ -111,11 +97,10 @@ async function check(name, test) {
     failed++;
     const text = String(err.message ?? err).split("\n").slice(0, 24).join(" ").replace(/\x1b\[\d+m/g, "");
     const said = await page.locator(".office:visible .office-text, #toasts").allInnerTexts().catch(() => []);
-    const told = await page.evaluate(() => JSON.stringify(window.told.slice(-6))).catch(() => "");
-    console.log(`::error title=${name}::${escape(`${text} | on screen: ${said.join(" / ")} | editor: ${told}`)}`);
+    console.log(`::error title=${name}::${escape(`${text} | on screen: ${said.join(" / ")}`)}`);
     return false;
   } finally {
-    await page.screenshot({ path: join(shots, `${part}-${name.replace(/\W+/g, "-")}.png`) }).catch(() => {});
+    await page.screenshot({ path: join(shots, `desktop-${name.replace(/\W+/g, "-")}.png`) }).catch(() => {});
   }
 }
 async function until(what, seconds, test) {
@@ -194,6 +179,10 @@ async function desktop() {
     console.log(`::notice title=ONLYOFFICE windows::${escape(`${JSON.stringify(titles())}; files beside the document: ${readdirSync(dir).join(", ")}; program: ${app.map((p) => p.args[0]).join(", ")}`)}`);
   });
 
+  await check("No script errors", async () => {
+    if (problems.length) throw new Error([...new Set(problems)].join(" | "));
+  });
+
   await check("ONLYOFFICE stays open when Dewim stops", async () => {
     if (!app.length) throw new Error("it never started");
     server.kill();
@@ -207,93 +196,8 @@ async function desktop() {
   for (const { pid } of holders()) process.kill(pid);
 }
 
-// ---- The editor inside Dewim ----
-
-async function editor() {
-  writeFileSync(file("letter.docx"), docx("Hello from Dewim"));
-  await openFolder();
-
-  const wrapper = page.locator("iframe.office-frame:visible");
-  const inside = page.frameLocator("iframe.office-frame:visible").frameLocator("iframe");
-  const told = (type) => page.evaluate((t) => window.told.some((m) => m.type === t), type);
-  const dirty = async (name) => ((await tab(name).getAttribute("class")) ?? "").includes("dirty");
-
-  /** Wait until the document can be edited, and click into it. */
-  async function enter(seconds = 120) {
-    await until("the editor to load the document", seconds, () => told("ready"));
-    const canvas = inside.locator("#editor_sdk");
-    await canvas.waitFor();
-    // Its loading cover goes shortly after the document is ready.
-    await inside.locator("#loading-mask, .asc-loadmask").first().waitFor({ state: "hidden", timeout: 30000 }).catch(() => {});
-    await sleep(2000);
-    const box = await canvas.boundingBox();
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
-    await sleep(500);
-  }
-  /** What is on top of the document, and what has the focus. */
-  const describe = () => inside.locator("body").evaluate((body) => {
-    const about = (e) => (e ? `${e.tagName}#${e.id}.${String(e.className).slice(0, 60)}` : "nothing");
-    const box = document.querySelector("#editor_sdk").getBoundingClientRect();
-    const seen = (e) => e.offsetParent !== null || getComputedStyle(e).position === "fixed";
-    const windows = [...body.querySelectorAll(".asc-window, .modal, .synch-tip-root, .asc-synchronizetip, [role=dialog], [role=alert]")].filter(seen);
-    return JSON.stringify({
-      top: about(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 3)),
-      focus: about(document.activeElement),
-      windows: windows.map((w) => `${about(w)}: ${w.innerText.replace(/\s+/g, " ").slice(0, 200)}`),
-      header: document.querySelector("#toolbar, .toolbar")?.innerText.replace(/\s+/g, " ").slice(0, 150),
-    });
-  }).catch((err) => `can't look inside: ${err.message.split("\n")[0]}`);
-  const saved = (name, word, seconds = 40) =>
-    until(() => `"${word}" in ${name}, which has: ${words(name).slice(0, 200)}`, seconds, () => words(name).includes(word));
-  const clean = (name) => until("the unsaved mark to go", 40, async () => !(await dirty(name)));
-
-  const up = await check("Set up editing with the buttons", async () => {
-    await node("letter.docx").click();
-    await page.getByRole("button", { name: "Edit inside Dewim (experimental)" }).click();
-    const download = page.getByRole("button", { name: "Download and start" });
-    await download.or(wrapper).first().waitFor({ timeout: 60000 });
-    if (await download.isVisible()) await download.click();
-    const again = page.getByRole("button", { name: "Try again" });
-    await wrapper.or(again).first().waitFor({ timeout: 900000 });
-    if (await again.isVisible()) throw new Error("setting up failed");
-  });
-  const real = up && (await check("The editor opens the document", () => enter()));
-  if (real) {
-    await check("Typing and Ctrl+S change the file", async () => {
-      // The editor says it is ready a little before it takes keys, so try again until it does.
-      for (let i = 1; ; i++) {
-        await page.keyboard.press("Control+Home");
-        await page.keyboard.type("Zanzibar ", { delay: 40 });
-        try {
-          await until("the unsaved mark", 8, () => dirty("letter.docx"));
-          break;
-        } catch (err) {
-          if (i === 5) {
-            const log = run("sh", "-c", "docker logs dewim-onlyoffice 2>&1 | tail -5; docker exec dewim-onlyoffice sh -c 'grep -hiE \"error|warn\" /var/log/onlyoffice/documentserver/*/*.log | tail -8'");
-            throw new Error(`${err.message}; ${await describe()}; console: ${logged.slice(-6).join(" ~ ")}; server: ${log.slice(-1800)}`);
-          }
-          const box = await inside.locator("#editor_sdk").boundingBox();
-          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3);
-        }
-      }
-      await page.keyboard.press("Control+s");
-      await saved("letter.docx", "Zanzibar");
-      await clean("letter.docx");
-      if (!words("letter.docx").includes("Hello from Dewim")) throw new Error(`the old text is gone: ${words("letter.docx").slice(0, 200)}`);
-    });
-  } else {
-    console.log(`::error title=Document server log::${escape(run("docker", "logs", "--tail", "25", "dewim-onlyoffice").slice(-1500) || "none")}`);
-  }
-
-  await check("No script errors", async () => {
-    if (problems.length) throw new Error([...new Set(problems)].join(" | "));
-  });
-}
-
-await (part === "desktop" ? desktop() : editor());
+await desktop();
 await browser.close();
 if (server.exitCode === null && !server.killed) server.kill();
 await stopped;
-// It was made with this test's secret, so Dewim itself couldn't use it.
-if (part === "editor") run("docker", "rm", "-f", "dewim-onlyoffice");
 process.exit(failed ? 1 : 0);
