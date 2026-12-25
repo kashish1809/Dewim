@@ -65,6 +65,11 @@ await check("The window opens", async () => {
 });
 if (id) {
   await check("The backend answers and the tree fills", () => until("a.py", "return !!document.querySelector('.files .node[title$=\"a.py\"]')"));
+  await check("A new folder asks whether to trust it", async () => {
+    await until("the trust question", "return !!document.querySelector('dialog.trust button[value=no]')");
+    await js("document.querySelector('dialog.trust button[value=no]').click()");
+    await until("restricted mode", "return !document.querySelector('dialog.trust') && !document.querySelector('#status-trust').hidden");
+  });
   await check("Monaco shows and saves a file", async () => {
     await open("a.py");
     await until("the text", "return document.querySelector('#editor .view-lines')?.innerText.includes('x')");
@@ -101,8 +106,8 @@ if (id) {
     await check("T3 Code opens in its own window, without access to Dewim", async () => {
       const main = await send("GET", `/${id}/window`);
       await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, altKey: true, bubbles: true }))");
-      await until("the trust question", "return !!document.querySelector('dialog.ask button[value=ok]')");
-      await js("document.querySelector('dialog.ask button[value=ok]').click()");
+      await until("the trust question", "return !!document.querySelector('dialog.trust button[value=yes]')");
+      await js("document.querySelector('dialog.trust button[value=yes]').click()");
       let other;
       for (let i = 0; i < 400 && !other; i++) {
         await sleep(250);

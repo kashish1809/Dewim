@@ -107,7 +107,7 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; backg
 
 /* Shell */
 #app { flex: 1; display: flex; min-height: 0; }
-#rail, #sidebar, .group, #bottom, #preview, #notice { background: var(--panel); border: 1px solid var(--border); border-radius: var(--round); }
+#rail, #sidebar, .group, #bottom, #preview { background: var(--panel); border: 1px solid var(--border); border-radius: var(--round); }
 #rail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px; margin-right: 8px; }
 #rail button { width: 34px; min-height: 34px; padding: 0; background: none; border-color: transparent; color: var(--muted); }
 #rail button:hover { background: var(--hover); color: var(--text); }
@@ -158,11 +158,6 @@ body.resizing iframe { pointer-events: none; }
 .files .empty { padding: 0 8px; color: var(--muted); text-wrap: pretty; }
 .files .leaf { width: 14px; flex: none; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-
-/* Notice above the editor */
-#notice { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 8px 10px 8px 14px; color: var(--soft); }
-#notice .icon { color: var(--warn); }
-#notice span { flex: 1; text-wrap: pretty; }
 
 /* Editor groups and tabs */
 #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -218,6 +213,8 @@ body.resizing iframe { pointer-events: none; }
 #status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #status-path { flex: 1; }
 #status-branch { display: flex; align-items: center; gap: 5px; color: var(--soft); }
+#status-trust { flex: none; gap: 5px; min-height: 20px; margin-left: -4px; padding: 0 8px; background: var(--warn-bg); border: 0; border-radius: 6px; color: var(--warn); font-size: 12px; font-weight: 500; }
+#status-trust:hover { background: color-mix(in srgb, var(--warn-bg) 75%, var(--warn)); color: var(--warn); }
 #toasts { position: fixed; right: 16px; bottom: 40px; display: flex; flex-direction: column; gap: 8px; z-index: 100; max-width: 420px; }
 .toast { padding: 10px 14px; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
 .toast.error { background: var(--error-bg); border-color: transparent; color: var(--error); }
@@ -228,3 +225,36 @@ dialog.ask::backdrop { background: #0009; }
 dialog.ask p { margin-bottom: 14px; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
 dialog.ask input { width: 100%; }
 dialog.ask footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+/* Whether to trust a folder (src/trust.ts) */
+dialog.trust {
+  width: min(480px, calc(100vw - 32px)); padding: 0; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); font-size: 14px;
+}
+dialog.trust[open] { animation: trust-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+dialog.trust::backdrop { background: #0009; backdrop-filter: blur(3px); animation: trust-fade 0.2s ease-out; }
+@keyframes trust-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
+@keyframes trust-fade { from { opacity: 0; } }
+dialog.trust form { display: flex; flex-direction: column; gap: 14px; padding: 24px; }
+.trust-badge { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--warn-bg); color: var(--warn); }
+dialog.trust h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
+.trust-lead { margin-top: -6px; color: var(--soft); line-height: 1.5; text-wrap: pretty; }
+.trust-folder { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: var(--raise); border: 1px solid var(--border); border-radius: 10px; }
+.trust-folder .icon { color: var(--muted); }
+.trust-folder div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.trust-folder strong, .trust-folder small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trust-folder strong { font-weight: 600; }
+.trust-folder small { color: var(--muted); font-family: var(--mono); font-size: 11.5px; }
+.trust-why { padding: 2px 0 2px 12px; border-left: 2px solid var(--warn); color: var(--soft); line-height: 1.45; }
+.trust-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.trust-mode { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.trust-mode.yes { background: color-mix(in srgb, var(--ok-bg) 45%, transparent); border-color: color-mix(in srgb, var(--ok) 25%, var(--border)); }
+.trust-mode h3 { margin-bottom: 7px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+.trust-mode.yes h3, .trust-mode.yes .icon { color: var(--ok); }
+.trust-mode ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.trust-mode li { display: flex; align-items: flex-start; gap: 7px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
+.trust-mode li .icon { margin-top: 2px; color: var(--muted); }
+.trust-parent { display: flex; align-items: center; gap: 8px; color: var(--soft); font-size: 13px; cursor: pointer; }
+.trust-parent strong { color: var(--text); font-weight: 600; }
+dialog.trust footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+@media (max-width: 460px) { .trust-modes { grid-template-columns: 1fr; } }

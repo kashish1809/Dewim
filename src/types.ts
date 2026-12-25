@@ -31,6 +31,8 @@ export interface App {
   cursor(): { line: number; col: number } | null;
   /** Whether the user trusts the open folder, so programs may run code from it. */
   trusted(): boolean;
+  /** Ask whether to trust the open folder, unless it already is; `why` says what waits for it. */
+  askTrust(why?: string): Promise<boolean>;
   /** Open a file in a tab; line and col start at 1. */
   openFile(path: string, line?: number, col?: number): Promise<void>;
   /** Save the active tab. */

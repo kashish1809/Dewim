@@ -169,7 +169,7 @@ async function testServer(server, p) {
     await page.waitForTimeout(1000);
     const early = (await texts("#toasts")) + (await texts("#status-text"));
     if (early) throw new Error(`message before the folder is trusted: ${early}`);
-    await page.locator("#notice button", { hasText: "Trust folder" }).click();
+    await page.locator("dialog.trust button[value=yes]").click();
     await page.keyboard.press("Control+Shift+m");
     await page.locator(".lsp-problem").first().waitFor({ timeout: 90_000 });
   });

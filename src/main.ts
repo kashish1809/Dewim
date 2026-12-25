@@ -17,6 +17,7 @@ import { defineThemes, themeName } from "./theme";
 import * as docs from "./docs";
 import { languageName, openDoc, type Doc } from "./docs";
 import * as files from "./files";
+import * as trust from "./trust";
 import * as search from "./search";
 import * as git from "./git";
 import * as terminal from "./terminal";
@@ -440,6 +441,7 @@ const app: App = {
     return p ? { line: p.lineNumber, col: p.column } : null;
   },
   trusted: () => trusted,
+  askTrust,
 
   async openFile(path, line, col) {
     // Two quick clicks must not open the same file twice.
@@ -562,11 +564,12 @@ async function openFolder(path: string) {
   trusted = await call<boolean>("trust.get", { root: path }).catch(() => false);
   root = path;
   document.title = `${basename(path)} - Dewim`;
-  showTrustNotice(!trusted);
+  showTrust();
   fire("folder", path);
   addRecent(path);
   renderTabs();
   remember();
+  if (!trusted) void askTrust(); // not awaited: the folder's files open behind the question
 }
 
 let trusted = false;
@@ -596,23 +599,42 @@ function showRecent() {
   );
 }
 
-function showTrustNotice(visible: boolean) {
-  $("notice").hidden = !visible;
-  $("notice").replaceChildren(
-    icon("shield", 18),
-    h("span", {}, "Do you trust the files in this folder? Language servers can run code from it, so they stay off until you do."),
-    h("button", { class: "primary", onclick: () => app.runCommand("folder.trust") }, "Trust folder"),
-    h("button", { class: "flat", onclick: () => ($("notice").hidden = true) }, "Not now"),
-  );
+/** The open question, so that a second asker waits for the same answer. */
+let asking: Promise<boolean> | null = null;
+
+/** Ask whether to trust the open folder, unless it already is. */
+function askTrust(why?: string): Promise<boolean> {
+  if (!root) return Promise.resolve(false);
+  if (trusted) return Promise.resolve(true);
+  const folder = root;
+  asking ??= trust.askTrust(folder, why).then(async (answer) => {
+    if (answer.trust && root === folder) await setTrust(true, answer.parent ? files.dirname(folder) : folder);
+    return trusted && root === folder;
+  }).finally(() => (asking = null));
+  return asking;
 }
 
-async function setTrust(on: boolean) {
-  if (!root) return app.toast("Open a folder first.");
-  await call("trust.set", { root, trusted: on });
-  trusted = on;
-  showTrustNotice(false);
-  if (on) fire("trust", root);
-  else app.toast("This folder is no longer trusted. Running language servers stop when you restart Dewim.");
+/** The status bar says when the folder is restricted; clicking there asks again. */
+function showTrust() {
+  const button = $("status-trust");
+  button.hidden = !root || trusted;
+  button.replaceChildren(icon("shield", 13), "Restricted");
+  button.title = "This folder isn't trusted, so language servers and agents are off. Click to decide.";
+  button.onclick = () => void askTrust();
+}
+
+async function setTrust(on: boolean, where = root) {
+  if (!root || !where) return app.toast("Open a folder first.");
+  try {
+    await call("trust.set", { root: where, trusted: on });
+    trusted = await call<boolean>("trust.get", { root });
+  } catch (err) {
+    return app.toast(`Couldn't change the folder's trust: ${message(err)}`, "error");
+  }
+  showTrust();
+  if (trusted) fire("trust", root);
+  if (on && trusted) app.toast(where === root ? "Folder trusted. Language servers can start." : `Every folder in ${basename(where)} is trusted now.`);
+  if (!on) app.toast("This folder is no longer trusted. Running language servers stop when you restart Dewim.");
 }
 
 let restoring = true;

@@ -54,6 +54,14 @@ await page.goto("http://127.0.0.1:1421/");
 await page.evaluate((root) => (localStorage.session = JSON.stringify({ root, files: [] })), dir);
 await page.reload();
 
+await check("A new folder asks whether to trust it", async () => {
+  const dialog = page.locator("dialog.trust");
+  await dialog.getByText(basename(dir), { exact: true }).waitFor();
+  await dialog.locator("button[value=no]").click();
+  await dialog.waitFor({ state: "detached" });
+  await page.locator("#status-trust", { hasText: "Restricted" }).waitFor();
+});
+
 await check("Monaco edits and saves", async () => {
   await node("a.py").click();
   await page.locator("#editor .view-line").first().click();
@@ -101,8 +109,9 @@ await check("Split editor shows one file on both sides", async () => {
 });
 
 await check("Folder trust is remembered", async () => {
-  await page.locator("#notice button", { hasText: "Trust folder" }).click();
-  await page.locator("#notice").waitFor({ state: "hidden" });
+  await page.locator("#status-trust").click();
+  await page.locator("dialog.trust button[value=yes]").click();
+  await page.locator("#status-trust").waitFor({ state: "hidden" });
   const trusted = await page.evaluate((root) =>
     fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "trust.get", args: { root } }) }).then((r) => r.json()), dir);
   if (trusted.ok !== true) throw new Error(JSON.stringify(trusted));
