@@ -13,6 +13,7 @@
 - An Arch package, and opening files with the `dewim` command
 - T3 Code for coding agents
 - Running a file with its time and memory, and CPU and memory use in the status bar
+- A debugger for Python, C, C++ and Rust
 
 ## To check on a real desktop
 

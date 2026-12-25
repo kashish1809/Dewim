@@ -6,6 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { call, on } from "./api";
 import { fileIcon, icon, iconButton } from "./icons";
+import * as debug from "./debug";
 import { duration, size, type Plan, type Usage } from "./run";
 import { h, type App } from "./types";
 
@@ -20,6 +21,8 @@ interface Session {
   input: string;
   sending: boolean;
   closed: boolean;
+  /** The N in "Terminal N", for a plain terminal tab. */
+  number?: number;
   /** For a tab that runs a file: its path, how the last run went, and a way to run it again. */
   run?: Run;
   again?: () => void;
@@ -63,7 +66,6 @@ type PtyEvent = { id: number; data?: string; code?: number | null; usage?: Usage
 export function init(app: App) {
   const sessions: Session[] = [];
   let active: Session | null = null;
-  let count = 0;
   // Output can arrive before pty.open has told us the id.
   const early = new Map<number, PtyEvent[]>();
   let opening = 0;
@@ -212,13 +214,19 @@ export function init(app: App) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    const name = path ? path.slice(path.lastIndexOf("/") + 1) : `Terminal ${++count}`;
+    // A closed terminal's number is free again: the new tab takes the lowest free one.
+    let number: number | undefined;
+    if (!path) {
+      const taken = new Set(sessions.map((s) => s.number));
+      for (number = 1; taken.has(number); number++);
+    }
+    const name = path ? path.slice(path.lastIndexOf("/") + 1) : `Terminal ${number}`;
     const screen = h("div", { class: "terminal-screen" });
     const tab = h("div", { class: "terminal-tab" },
       h("button", { onclick: () => show(s) }, path ? fileIcon(path, 13) : icon("terminal", 13), name),
       iconButton("x", `Close ${name}`, () => close(s)),
     );
-    const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false };
+    const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false, number };
     if (path) s.run = { path, state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false };
     sessions.push(s);
     list.append(tab);
@@ -270,6 +278,7 @@ export function init(app: App) {
     title: "Stop the running program",
     keys: "Shift+F5",
     run: () => {
+      if (debug.active()) return debug.stop();
       const s = active?.run ? active : sessions.find((s) => s.run && s.run.state !== "ended");
       if (s) stopRun(s);
     },

@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod json;
 pub mod cli;
+pub mod debug;
 pub mod desktop_app;
 pub mod files;
 pub mod git;
@@ -47,6 +48,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
     let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
     match module {
         "cli" => cli::handle(name, args),
+        "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
@@ -75,6 +77,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
 /// Stop child processes. Called when the window closes.
 pub fn shutdown() {
     cli::shutdown(); // first, so that no later start hands its files to a closing window
+    debug::shutdown();
     jupyter::shutdown();
     latex::shutdown();
     lsp::shutdown();
@@ -84,4 +87,22 @@ pub fn shutdown() {
     run::shutdown();
     t3code::shutdown();
     watch::shutdown();
+}
+
+/// Events for unit tests. The emitter can be set only once, so every test
+/// that watches events subscribes here.
+#[cfg(test)]
+pub(crate) fn test_events() -> std::sync::mpsc::Receiver<(String, Json)> {
+    use std::sync::{mpsc, Mutex, Once};
+    static LISTENERS: Mutex<Vec<mpsc::Sender<(String, Json)>>> = Mutex::new(Vec::new());
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        set_emitter(|name, payload| {
+            let mut all = LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|tx| tx.send((name.to_owned(), payload.clone())).is_ok());
+        })
+    });
+    let (tx, rx) = mpsc::channel();
+    LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+    rx
 }

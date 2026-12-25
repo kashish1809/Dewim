@@ -219,7 +219,8 @@ mod tests {
             .get_or_init(|| {
                 let ev: Arc<Events> = Arc::default();
                 let sink = ev.clone();
-                crate::set_emitter(move |n, p| lock(&sink).push((n.into(), p.clone())));
+                let events = crate::test_events();
+                thread::spawn(move || events.into_iter().for_each(|e| lock(&sink).push(e)));
                 ev
             })
             .clone()

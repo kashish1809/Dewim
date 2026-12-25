@@ -1,0 +1,314 @@
+//! Debugging: runs a debug adapter and carries Debug Adapter Protocol messages
+//! between it and the frontend (src/debug.ts). Python files use
+//! debug_adapter.py, which needs only python3. C, C++ and Rust files are built
+//! with debug information and run under GDB's own adapter (GDB 14 or newer).
+
+use crate::{jupyter, lsp, run, Json, Res};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
+
+const PYTHON_ADAPTER: &str = include_str!("debug_adapter.py");
+/// Runs the adapter in a namespace of its own, so that the program can have __main__.
+const BOOT: &str = "import sys; exec(compile(sys.argv[1], '<dewim-debug>', 'exec'), {'__name__': '__dewim_debug__'})";
+
+struct Session {
+    id: i64,
+    /// Feeds the writer thread, so a stuck adapter can't block a caller.
+    out: Mutex<Option<Sender<Vec<u8>>>>,
+    process: Mutex<Process>,
+}
+
+struct Process {
+    child: Child,
+    /// Its process group was killed. Done once, as the id may be reused later.
+    group_ended: bool,
+}
+
+static SESSIONS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new());
+static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn handle(cmd: &str, a: &Json) -> Res {
+    match cmd {
+        "start" => start(&fs::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?),
+        "send" => {
+            let msg = a.get("message");
+            if !matches!(msg, Json::Obj(_)) {
+                return Err("message must be an object".into());
+            }
+            let s = find(a.int_arg("id")?).ok_or("The debugger has stopped.")?;
+            let sent = lock(&s.out).as_ref().is_some_and(|tx| tx.send(lsp::frame(msg)).is_ok());
+            if sent { Ok(Json::Null) } else { Err("The debugger has stopped.".into()) }
+        }
+        "stop" => {
+            if let Some(s) = find(a.int_arg("id")?) {
+                s.stop(Duration::from_millis(500));
+            }
+            Ok(Json::Null)
+        }
+        _ => Err(format!("unknown command debug.{cmd}")),
+    }
+}
+
+pub fn shutdown() {
+    let all: Vec<_> = lock(&SESSIONS).drain(..).collect();
+    for s in all {
+        s.stop(Duration::from_millis(200));
+    }
+}
+
+fn find(id: i64) -> Option<Arc<Session>> {
+    lock(&SESSIONS).iter().find(|s| s.id == id).cloned()
+}
+
+/// {id, adapter, launch, compiled_ms, log}. The frontend sends `launch` as the
+/// arguments of the launch request. `id` is null when the program doesn't
+/// compile; `log` says why.
+fn start(path: &Path) -> Res {
+    let file = path.to_string_lossy().into_owned();
+    let dir = path.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let (mut cmd, adapter, launch, compiled_ms, log) = if ext == "py" {
+        let mut cmd = Command::new(jupyter::find_python(path));
+        cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8");
+        (cmd, "python", obj! { "program" => file, "cwd" => dir.clone() }, Json::Null, String::new())
+    } else {
+        let plan = run::prepare_debug(path)?;
+        let log = plan.get("log").as_str().unwrap_or("").to_owned();
+        let program = plan.get("cmd").as_arr().and_then(|c| c.first()).and_then(Json::as_str).map(str::to_owned);
+        let Some(program) = program else {
+            return Ok(obj! { "id" => Json::Null, "compiled_ms" => plan.get("compiled_ms").clone(), "log" => log });
+        };
+        // rust-gdb is GDB with Rust's pretty printers, for Vec, String and the like.
+        let names: &[&str] = if ext == "rs" { &["rust-gdb", "gdb"] } else { &["gdb"] };
+        let mut cmd = Command::new(run::program(names)?);
+        // No downloads of debug information for the system's libraries: they make every start slow.
+        cmd.args(["-q", "-iex", "set debuginfod enabled off", "-i", "dap"]);
+        let cwd = plan.get("cwd").as_str().unwrap_or(&dir).to_owned();
+        (cmd, "gdb", obj! { "program" => program, "cwd" => cwd }, plan.get("compiled_ms").clone(), log)
+    };
+
+    // Own process group, so that the program goes with the adapter.
+    cmd.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the debugger: {e}"))?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Couldn't connect to the debugger.".into());
+    };
+    let (tx, rx) = channel::<Vec<u8>>();
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let s = Arc::new(Session { id, out: Mutex::new(Some(tx)), process: Mutex::new(Process { child, group_ended: false }) });
+    lock(&SESSIONS).push(s.clone());
+
+    thread::spawn(move || {
+        for m in rx {
+            if stdin.write_all(&m).and_then(|_| stdin.flush()).is_err() {
+                break;
+            }
+        }
+        // Dropping stdin here tells the adapter to end.
+    });
+    // GDB says on stderr what went wrong, for example that it is too old for DAP.
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            crate::emit("debug-log", &obj! { "id" => id, "text" => line });
+        }
+    });
+    thread::spawn(move || {
+        let mut r = BufReader::new(stdout);
+        while let Ok(Some(body)) = lsp::read_message(&mut r) {
+            if let Ok(message) = Json::parse(&String::from_utf8_lossy(&body)) {
+                crate::emit("debug-message", &obj! { "id" => id, "message" => message });
+            }
+        }
+        // End of output or broken framing: either way the session is over.
+        *lock(&s.out) = None;
+        let code = s.finish(Duration::from_secs(2));
+        lock(&SESSIONS).retain(|x| x.id != id);
+        crate::emit("debug-exit", &obj! { "id" => id, "code" => code });
+    });
+    Ok(obj! { "id" => id, "adapter" => adapter, "launch" => launch, "compiled_ms" => compiled_ms, "log" => log })
+}
+
+impl Session {
+    /// Close the adapter's input, which ends it, then make sure of it.
+    fn stop(&self, limit: Duration) {
+        lock(&SESSIONS).retain(|x| x.id != self.id);
+        *lock(&self.out) = None;
+        self.finish(limit);
+    }
+
+    /// Wait for the adapter, killing it when it takes too long. The program
+    /// and anything else in its process group go too.
+    fn finish(&self, limit: Duration) -> Option<i64> {
+        let mut p = lock(&self.process);
+        let end = Instant::now() + limit;
+        let code = loop {
+            match p.child.try_wait() {
+                Ok(Some(st)) => break Some(st.code().unwrap_or(-1) as i64),
+                Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(15)),
+                _ => break None,
+            }
+        };
+        if !p.group_ended {
+            p.group_ended = true;
+            extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            // Safe: signals only the group made for this adapter.
+            unsafe { kill(-(p.child.id() as i32), 9) };
+        }
+        if code.is_none() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+        code
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    /// Sends DAP requests to a session and reads what comes back, without the frontend.
+    struct Client {
+        id: i64,
+        seq: i64,
+        events: Receiver<(String, Json)>,
+    }
+
+    impl Client {
+        fn send(&mut self, command: &str, arguments: Json) -> i64 {
+            self.seq += 1;
+            let message = obj! { "seq" => self.seq, "type" => "request", "command" => command, "arguments" => arguments };
+            handle("send", &obj! { "id" => self.id, "message" => message }).unwrap();
+            self.seq
+        }
+
+        /// The next message for this session that `want` accepts.
+        fn wait(&self, what: &str, mut want: impl FnMut(&Json) -> bool) -> Json {
+            let end = Instant::now() + Duration::from_secs(60);
+            while let Some(left) = end.checked_duration_since(Instant::now()) {
+                let Ok((name, p)) = self.events.recv_timeout(left) else { break };
+                assert!(!(name == "debug-exit" && p.get("id").as_i64() == Some(self.id)), "the adapter ended before {what}");
+                if name == "debug-message" && p.get("id").as_i64() == Some(self.id) && want(p.get("message")) {
+                    return p.get("message").clone();
+                }
+            }
+            panic!("timed out waiting for {what}");
+        }
+
+        fn request(&mut self, command: &str, arguments: Json) -> Json {
+            let seq = self.send(command, arguments);
+            let m = self.wait(command, |m| m.get("type").as_str() == Some("response") && m.get("request_seq").as_i64() == Some(seq));
+            assert_eq!(m.get("success").as_bool(), Some(true), "{command}: {m:?}");
+            m.get("body").clone()
+        }
+    }
+
+    /// Starts `file`, stops at `line`, and returns the client, the frame's
+    /// variables by name, and the program's output so far.
+    fn stop_at(path: &Path, line: i64) -> (Client, Vec<(String, String)>) {
+        let rx = crate::test_events();
+        let started = handle("start", &obj! { "path" => path.to_string_lossy().into_owned() }).unwrap();
+        let id = started.get("id").as_i64().unwrap_or_else(|| panic!("didn't build: {started:?}"));
+        let mut c = Client { id, seq: 0, events: rx };
+        c.request("initialize", obj! { "adapterID" => "dewim", "linesStartAt1" => true, "columnsStartAt1" => true, "pathFormat" => "path" });
+        // Adapters answer the launch request before or after configurationDone,
+        // and before or after the first stop: note it whenever it comes.
+        let launch = c.send("launch", started.get("launch").clone());
+        let mut launched = false;
+        let is_launch = |m: &Json| m.get("type").as_str() == Some("response") && m.get("request_seq").as_i64() == Some(launch);
+        let is_event = |m: &Json, name: &str| m.get("type").as_str() == Some("event") && m.get("event").as_str() == Some(name);
+        c.wait("initialized", |m| {
+            launched |= is_launch(m);
+            is_event(m, "initialized")
+        });
+        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => vec![obj! { "line" => line }] });
+        let done = c.send("configurationDone", obj! {});
+        let mut stopped = Json::Null;
+        c.wait("the launch and the first stop", |m| {
+            launched |= is_launch(m);
+            if is_event(m, "stopped") {
+                stopped = m.clone();
+            }
+            assert!(m.get("request_seq").as_i64() != Some(done) || m.get("success").as_bool() == Some(true), "{m:?}");
+            launched && !stopped.is_null()
+        });
+        let thread = stopped.get("body").get("threadId").as_i64().unwrap_or(1);
+        let frames = c.request("stackTrace", obj! { "threadId" => thread });
+        let top = frames.get("stackFrames").as_arr().unwrap()[0].clone();
+        assert_eq!(top.get("line").as_i64(), Some(line), "{frames:?}");
+        let scopes = c.request("scopes", obj! { "frameId" => top.get("id").clone() });
+        let mut vars = vec![];
+        for scope in scopes.get("scopes").as_arr().unwrap() {
+            if scope.get("expensive").as_bool() == Some(true) {
+                continue;
+            }
+            let list = c.request("variables", obj! { "variablesReference" => scope.get("variablesReference").clone() });
+            for v in list.get("variables").as_arr().unwrap() {
+                vars.push((v.get("name").as_str().unwrap().to_owned(), v.get("value").as_str().unwrap_or("").to_owned()));
+            }
+        }
+        (c, vars)
+    }
+
+    fn finish(mut c: Client) -> String {
+        c.request("continue", obj! { "threadId" => 1 });
+        let mut output = String::new();
+        let exited = c.wait("exited", |m| {
+            if m.get("event").as_str() == Some("output") {
+                output.push_str(m.get("body").get("output").as_str().unwrap_or(""));
+            }
+            m.get("event").as_str() == Some("exited")
+        });
+        assert_eq!(exited.get("body").get("exitCode").as_i64(), Some(0));
+        let _ = handle("stop", &obj! { "id" => c.id });
+        output
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("dewim-debug-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn python_stops_at_a_breakpoint() {
+        let dir = folder("py");
+        let path = dir.join("prog.py");
+        fs::write(&path, "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(2, 3))\n").unwrap();
+        let (c, vars) = stop_at(&path, 2);
+        assert!(vars.contains(&("a".into(), "2".into())) && vars.contains(&("b".into(), "3".into())), "{vars:?}");
+        assert!(finish(c).contains('5'));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn c_stops_at_a_breakpoint() {
+        if run::program(&["gdb"]).is_err() || run::program(&["gcc"]).is_err() {
+            return eprintln!("skipped: gdb or gcc isn't installed");
+        }
+        let dir = folder("c");
+        let path = dir.join("prog.c");
+        fs::write(&path, "#include <stdio.h>\nint add(int a, int b) {\n  int total = a + b;\n  return total;\n}\nint main(void) {\n  printf(\"%d\\n\", add(2, 3));\n  return 0;\n}\n").unwrap();
+        let (c, vars) = stop_at(&path, 3);
+        assert!(vars.contains(&("a".into(), "2".into())) && vars.contains(&("b".into(), "3".into())), "{vars:?}");
+        assert!(finish(c).contains('5'));
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

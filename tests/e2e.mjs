@@ -185,6 +185,50 @@ await check("Terminal runs commands", async () => {
   await page.locator("#bottom-close").click();
 });
 
+await check("A closed terminal's number is used again", async () => {
+  await page.keyboard.press("Control+`");
+  const names = () => page.locator(".terminal-tab > button:not(.icon-button)").allInnerTexts();
+  const add = page.locator(".terminal-tabs button[title='New terminal']");
+  await until("Terminal 1", async () => (await names()).includes("Terminal 1"));
+  await add.click();
+  await add.click();
+  await page.locator(".terminal-tab button[title='Close Terminal 2']").click();
+  await add.click();
+  const seen = await names();
+  if (seen.join() !== "Terminal 1,Terminal 3,Terminal 2") throw new Error(`the tabs are ${seen.join(", ")}`);
+  await page.locator(".terminal-tab button[title='Close Terminal 2']").click();
+  await page.locator(".terminal-tab button[title='Close Terminal 3']").click();
+  await page.locator("#bottom-close").click();
+});
+
+await check("Debugger stops at a breakpoint, shows variables and steps", async () => {
+  writeFileSync(file("dbg.py"), "def add(a, b):\n    total = a + b\n    return total\n\nprint('sum', add(2, 3))\n");
+  await node("dbg.py").click();
+  await page.locator(".tab.active", { hasText: "dbg.py" }).waitFor();
+  await page.locator("#editor .view-line").nth(1).click();
+  await page.keyboard.press("F9");
+  await page.locator("#editor .debug-breakpoint").waitFor();
+  await page.keyboard.press("F6");
+  const status = page.locator(".debug-status");
+  const says = (re) => async () => re.test(await status.innerText());
+  await until("the stop", says(/breakpoint in add, dbg\.py line 2/));
+  await until("the variables", () => page.evaluate(() => [...document.querySelectorAll(".debug-var")].some((r) =>
+    r.querySelector(".debug-var-name")?.textContent === "a" && r.querySelector(".debug-var-value")?.textContent === "2")));
+  await page.locator(".debug-input").fill("a * 10 + b");
+  await page.locator(".debug-input").press("Enter");
+  await page.locator(".debug-line.result", { hasText: "23" }).waitFor();
+  await page.keyboard.press("F10");
+  await until("the step", says(/line 3/));
+  await page.keyboard.press("F5");
+  await until("the end", says(/ended with exit code 0/));
+  if (!(await page.locator(".debug-output").innerText()).includes("sum 5")) throw new Error("the program's output is missing");
+  await page.locator("#editor .view-line").nth(1).click();
+  await page.keyboard.press("F9"); // takes the breakpoint away again
+  await page.locator("#editor .debug-breakpoint").waitFor({ state: "detached" });
+  await page.locator("#bottom-close").click();
+  await page.locator("#rail button[data-panel='files']").click();
+});
+
 if (spawnSync("t3", ["--version"]).status === 0) {
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);

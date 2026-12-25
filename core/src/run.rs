@@ -19,7 +19,7 @@ static COMPILING: Mutex<Option<HashMap<PathBuf, i32>>> = Mutex::new(None);
 const PACKAGES: &[(&str, &str)] = &[
     ("cc", "gcc"), ("c++", "gcc"), ("rustc", "rustup"), ("cargo", "rustup"), ("go", "go"), ("node", "nodejs"), ("java", "jdk-openjdk"),
     ("ruby", "ruby"), ("php", "php"), ("lua", "lua"), ("perl", "perl"), ("Rscript", "r"), ("julia", "julia"), ("zig", "zig"), ("runghc", "ghc"),
-    ("fish", "fish"), ("zsh", "zsh"), ("bash", "bash"),
+    ("fish", "fish"), ("zsh", "zsh"), ("bash", "bash"), ("gdb", "gdb"),
 ];
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
@@ -50,7 +50,7 @@ fn stop(which: impl Fn(&PathBuf) -> bool) {
     }
 }
 
-fn program(names: &[&str]) -> Result<String, String> {
+pub(crate) fn program(names: &[&str]) -> Result<String, String> {
     let found = desktop_app::find(names).map(|p| p.to_string_lossy().into_owned());
     found.ok_or_else(|| {
         let name = names[names.len() - 1];
@@ -100,10 +100,33 @@ fn prepare(path: &Path) -> Res {
         }),
         "zig" => compile(path, &program(&["zig"])?, |out| vec!["build-exe".into(), "-OReleaseFast".into(), format!("-femit-bin={out}"), file.clone()]),
         "rs" => match dir.ancestors().find(|d| d.join("Cargo.toml").is_file()) {
-            Some(project) => cargo(path, project),
+            Some(project) => cargo(path, project, true),
             None => compile(path, &program(&["rustc"])?, |out| ["--edition=2021", "-O", "--color=always", "-o", out, &file].map(String::from).to_vec()),
         },
         _ => Err("Dewim doesn't know how to run this kind of file.".into()),
+    }
+}
+
+/// Like `prepare`, for the debugger: builds a C, C++ or Rust file with debug
+/// information and without optimisation, so that every line can be stopped on.
+pub fn prepare_debug(path: &Path) -> Res {
+    let file = path.to_string_lossy().into_owned();
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let out = || -> Result<PathBuf, String> {
+        let mut out = output(path)?.into_os_string();
+        out.push("-debug"); // never in place of the optimised program
+        Ok(out.into())
+    };
+    let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    match ext.as_str() {
+        "c" => compile_to(path, out()?, &program(&["gcc", "clang", "cc"])?, |o| args(&["-g", "-O0", "-Wall", &file, "-o", o, "-lm", "-pthread"])),
+        "cc" | "cpp" | "cxx" => compile_to(path, out()?, &program(&["g++", "clang++", "c++"])?, |o| args(&["-g", "-O0", "-Wall", "-std=c++20", &file, "-o", o, "-pthread"])),
+        "rs" => match dir.ancestors().find(|d| d.join("Cargo.toml").is_file()) {
+            Some(project) => cargo(path, project, false),
+            None => compile_to(path, out()?, &program(&["rustc"])?, |o| args(&["--edition=2021", "-g", "-C", "opt-level=0", "-o", o, &file])),
+        },
+        _ => Err("Dewim can debug Python, C, C++ and Rust files.".into()),
     }
 }
 
@@ -126,8 +149,11 @@ fn output(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn compile(path: &Path, compiler: &str, args: impl Fn(&str) -> Vec<String>) -> Res {
+    compile_to(path, output(path)?, compiler, args)
+}
+
+fn compile_to(path: &Path, out: PathBuf, compiler: &str, args: impl Fn(&str) -> Vec<String>) -> Res {
     let dir = path.parent().unwrap_or(Path::new("/"));
-    let out = output(path)?;
     // So that an old program never runs in place of one that didn't compile.
     let _ = fs::remove_file(&out);
     let out = out.to_string_lossy().into_owned();
@@ -135,10 +161,14 @@ fn compile(path: &Path, compiler: &str, args: impl Fn(&str) -> Vec<String>) -> R
     Ok(if ok { ready(vec![out], dir, Some(ms), log) } else { failed(dir, ms, log) })
 }
 
-/// Build the whole project, then run the program this file belongs to.
-fn cargo(path: &Path, project: &Path) -> Res {
+/// Build the whole project, then run the program this file belongs to. The
+/// debugger asks for the unoptimised build, which has debug information.
+fn cargo(path: &Path, project: &Path, release: bool) -> Res {
     let mut cmd = Command::new(program(&["cargo"])?);
-    cmd.args(["build", "--release", "--message-format=json-render-diagnostics"]).env("CARGO_TERM_COLOR", "always").current_dir(project);
+    cmd.args(["build", "--message-format=json-render-diagnostics"]).env("CARGO_TERM_COLOR", "always").current_dir(project);
+    if release {
+        cmd.arg("--release");
+    }
     let (ok, ms, out, log) = work(path, &mut cmd)?;
     if !ok {
         return Ok(failed(project, ms, log));

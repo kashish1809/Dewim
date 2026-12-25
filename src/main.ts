@@ -20,6 +20,7 @@ import * as files from "./files";
 import * as search from "./search";
 import * as git from "./git";
 import * as terminal from "./terminal";
+import * as debug from "./debug";
 import * as pdf from "./pdf";
 import * as latex from "./latex";
 import * as office from "./office";
@@ -86,6 +87,7 @@ function addGroup(el: HTMLElement, bar: HTMLElement, content: HTMLElement, edito
     fixedOverflowWidgets: true,
     padding: { top: 10, bottom: 10 },
     lineHeight: 1.6,
+    glyphMargin: true, // where breakpoints go (src/debug.ts)
     overviewRulerBorder: false,
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, useShadows: false },
   });
@@ -124,12 +126,14 @@ function renderTabs() {
     // Neovim can switch files by itself, so there the button is always shown.
     const canRun = g.active && (g.active === nvimTab || RUNNABLE.test(g.active.path ?? ""));
     const run = canRun ? iconButton("play", "Run this file (F5)", () => (activate(g.active), app.runCommand("file.run"))) : null;
+    const canDebug = g.active && g.active !== nvimTab && debug.DEBUGGABLE.test(g.active.path ?? "");
+    const debugIt = canDebug ? iconButton("bug", "Debug this file (F6)", () => (activate(g.active), app.runCommand("debug.start"))) : null;
     const on = codeColours();
     const colours = g.active && (g.active.doc || /\.ipynb$/i.test(g.active.path ?? ""))
       ? iconButton("palette", `Turn code colours ${on ? "off" : "on"}`, () => (activate(g.active), app.runCommand("view.colours")))
       : null;
     colours?.classList.toggle("on", on);
-    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, colours, run, split)] : []));
+    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, colours, debugIt, run, split)] : []));
     // Keep the open tab in sight when there are many.
     const shown = g.bar.querySelector<HTMLElement>(".tab.active");
     if (shown) g.bar.scrollLeft = Math.min(shown.offsetLeft - 8, Math.max(g.bar.scrollLeft, shown.offsetLeft + shown.offsetWidth + 48 - g.bar.clientWidth));
@@ -540,7 +544,7 @@ const app: App = {
   },
 };
 
-const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", outline: "outline" };
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", debug: "bug", outline: "outline" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
@@ -684,6 +688,7 @@ const builtIn: Command[] = [
     title: "Run this file",
     keys: "F5",
     async run() {
+      if (debug.paused()) return debug.resume(); // F5 continues a paused program, as in other editors
       if (active && active === nvimTab) nvimPath = await call<string | null>("nvim.path");
       const path = app.activePath();
       if (!path || !RUNNABLE.test(path)) return app.toast("Open a code file to run it.");
@@ -828,7 +833,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

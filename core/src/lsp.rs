@@ -373,13 +373,13 @@ fn look(root: &Path, path: &Path, out: &mut Files, max: usize) -> Result<(), Str
 
 // ---------- Framing ----------
 
-fn frame(msg: &Json) -> Vec<u8> {
+pub(crate) fn frame(msg: &Json) -> Vec<u8> {
     let body = msg.to_string();
     format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
 }
 
 /// The next message body, or None at the end of the stream.
-fn read_message(r: &mut impl Read) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read_message(r: &mut impl Read) -> Result<Option<Vec<u8>>, String> {
     let mut head = Vec::new();
     let mut b = [0u8];
     while !head.ends_with(b"\r\n\r\n") {

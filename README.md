@@ -15,6 +15,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
+| Debugging | Breakpoints, stepping, the call stack, variables, values on hover and a debug console, for Python (no extra packages needed), C, C++ and Rust (with GDB) |
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
 | Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings, live CPU and memory use in the status bar |
 
@@ -52,6 +53,7 @@ sudo pacman -S --needed libreoffice-fresh                    # view office docum
 paru -S onlyoffice-bin                                       # edit them with the ONLYOFFICE button
 sudo pacman -S --needed ripgrep                              # faster search
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
+sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
 ```
 
 ### Office documents
@@ -89,6 +91,9 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | Ctrl+Shift+N | Switch between Monaco and Neovim |
 | Ctrl+Shift+F | Search in files |
 | F5, Shift+F5 | Run the open file, stop it |
+| F6 | Debug the open file, or pause it while it runs |
+| F9 | Add or remove a breakpoint on the current line (or click left of the line number) |
+| F5, F10, F11, Shift+F11 | While debugging: continue, step over, step into, step out |
 | Ctrl+` | Terminal |
 | Ctrl+Alt+B | Build LaTeX |
 | Ctrl+Alt+J | Show the cursor's place in the PDF |
