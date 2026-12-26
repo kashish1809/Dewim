@@ -20,7 +20,11 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
         "list" => list(a.str_arg("path")?),
         "read" => read(a.str_arg("path")?),
-        "read_base64" => fs::read(a.str_arg("path")?).map(|b| base64(&b).into()).map_err(err),
+        "read_base64" => {
+            let path = a.str_arg("path")?;
+            regular(path)?;
+            fs::read(path).map(|b| base64(&b).into()).map_err(err)
+        }
         "write" => {
             let path = a.str_arg("path")?;
             write_atomic(Path::new(path), a.str_arg("text")?.as_bytes())?;
@@ -251,8 +255,14 @@ fn list(path: &str) -> Res {
     ))
 }
 
+/// Reading a pipe or a device could wait for ever.
+fn regular(path: &str) -> Result<fs::Metadata, String> {
+    let m = fs::metadata(path).map_err(err)?;
+    if m.is_file() { Ok(m) } else { Err("This is not a regular file.".into()) }
+}
+
 fn read(path: &str) -> Res {
-    if fs::metadata(path).map_err(err)?.len() > MAX_TEXT {
+    if regular(path)?.len() > MAX_TEXT {
         return Err("This file is over 50 MB, too large to open as text.".into());
     }
     String::from_utf8(fs::read(path).map_err(err)?)
@@ -262,20 +272,31 @@ fn read(path: &str) -> Res {
 
 /// Write to a temporary file next to the target, then rename over it, so a
 /// crash can't leave a half-written file. Keeps permissions, follows symlinks.
+#[cfg(unix)]
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let name = target.file_name().ok_or("bad file name")?.to_string_lossy().into_owned();
-    let tmp = target.with_file_name(format!(".{name}.dewim-{}", std::process::id()));
-    let res = fs::write(&tmp, data)
-        .and_then(|_| match fs::metadata(&target) {
-            Ok(m) => fs::set_permissions(&tmp, m.permissions()),
-            Err(_) => Ok(()),
-        })
-        .and_then(|_| fs::rename(&tmp, &target));
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
+    // The file's own permissions from the start, so a private file is never readable by others.
+    let mode = fs::metadata(&target).ok().map(|m| m.permissions().mode() & 0o7777);
+    for n in 0..1000 {
+        let tmp = target.with_file_name(format!(".{name}.dewim-{}-{n}", std::process::id()));
+        // A new file only: never a file or a link that is already there under this name.
+        let mut f = match fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(0o666)).open(&tmp) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            r => r.map_err(err)?,
+        };
+        let res = f
+            .write_all(data)
+            .and_then(|_| mode.map_or(Ok(()), |m| f.set_permissions(fs::Permissions::from_mode(m))))
+            .and_then(|_| fs::rename(&tmp, &target));
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        return res.map_err(err);
     }
-    res.map_err(err)
+    Err("Can't find a free name for a temporary file.".into())
 }
 
 pub fn mtime(path: &Path) -> Option<i64> {
@@ -298,6 +319,39 @@ pub fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_never_writes_through_a_link_left_in_its_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dewim-files-save-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (file, other) = (dir.join("notes.txt"), dir.join("other"));
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&other, "keep").unwrap();
+        // Someone left a link under the name of the temporary file.
+        std::os::unix::fs::symlink(&other, dir.join(format!(".notes.txt.dewim-{}-0", std::process::id()))).unwrap();
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        assert!(!fs::symlink_metadata(&file).unwrap().is_symlink());
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pipe_is_not_read() {
+        let dir = std::env::temp_dir().join(format!("dewim-files-pipe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pipe = dir.join("README.md");
+        let _ = fs::remove_file(&pipe);
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let path = pipe.to_string_lossy().into_owned();
+        assert!(handle("read", &obj! { "path" => path.clone() }).is_err());
+        assert!(handle("read_base64", &obj! { "path" => path }).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn base64_matches_known_values() {

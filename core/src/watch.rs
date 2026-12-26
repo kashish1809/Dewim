@@ -627,10 +627,11 @@ mod imp {
         }
     }
 
-    /// ".name.dewim-123", which files::write_atomic renames over the real file.
+    /// ".name.dewim-123-0", which files::write_atomic renames over the real file.
     fn own_temp(name: &OsStr) -> bool {
-        let Some((start, pid)) = name.to_str().and_then(|n| n.rsplit_once(".dewim-")) else { return false };
-        start.starts_with('.') && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())
+        let Some((start, end)) = name.to_str().and_then(|n| n.rsplit_once(".dewim-")) else { return false };
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        start.starts_with('.') && end.split_once('-').is_some_and(|(pid, n)| number(pid) && number(n))
     }
 
     /// The Git folders of the repository that `root` is in. A linked worktree has
