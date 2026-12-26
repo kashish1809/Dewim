@@ -118,6 +118,10 @@ async function openFolder() {
   await page.goto(`http://127.0.0.1:${PORT}/`);
   await page.evaluate((root) => (localStorage.session = JSON.stringify({ root, files: [] })), dir);
   await page.reload();
+  // A new folder asks whether to trust it; nothing here needs that.
+  const trust = page.locator("dialog.trust");
+  await trust.locator("button[value=no]").click();
+  await trust.waitFor({ state: "detached" });
 }
 
 // ---- The desktop app ----
