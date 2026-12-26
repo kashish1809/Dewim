@@ -45,6 +45,8 @@ interface Started {
   launch: Record<string, unknown>;
   compiled_ms: number | null;
   log: string;
+  /** GDB 14 and 15 run the program at the launch request, so breakpoints go first. */
+  configure_first: boolean;
 }
 
 type State = "starting" | "running" | "paused" | "ended";
@@ -618,14 +620,21 @@ export function init(app: App) {
         clientID: "dewim", clientName: "Dewim", adapterID: r.adapter, locale: "en",
         linesStartAt1: true, columnsStartAt1: true, pathFormat: "path", supportsVariableType: true,
       });
-      // Adapters answer the launch request before or after configurationDone.
       const initialized = s.once("initialized");
-      const launched = s.request("launch", r.launch);
-      launched.catch(() => {}); // reported below
-      await Promise.race([initialized, launched.then(() => initialized)]);
-      await Promise.all([...breakpoints.keys()].map((p) => send(s, p)));
-      await s.request("configurationDone");
-      await launched;
+      if (r.configure_first) {
+        await initialized;
+        await Promise.all([...breakpoints.keys()].map((p) => send(s, p)));
+        await s.request("configurationDone");
+        await s.request("launch", r.launch);
+      } else {
+        // Adapters answer the launch request before or after configurationDone.
+        const launched = s.request("launch", r.launch);
+        launched.catch(() => {}); // reported below
+        await Promise.race([initialized, launched.then(() => initialized)]);
+        await Promise.all([...breakpoints.keys()].map((p) => send(s, p)));
+        await s.request("configurationDone");
+        await launched;
+      }
       if (s.state === "starting") {
         s.state = "running";
         render();

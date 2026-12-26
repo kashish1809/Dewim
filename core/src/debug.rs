@@ -78,6 +78,7 @@ fn start(path: &Path) -> Res {
     let file = path.to_string_lossy().into_owned();
     let dir = path.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mut configure_first = false;
     let (mut cmd, adapter, launch, compiled_ms, log) = if ext == "py" {
         let mut cmd = Command::new(jupyter::find_python(path));
         cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8");
@@ -91,7 +92,9 @@ fn start(path: &Path) -> Res {
         };
         // rust-gdb is GDB with Rust's pretty printers, for Vec, String and the like.
         let names: &[&str] = if ext == "rs" { &["rust-gdb", "gdb"] } else { &["gdb"] };
-        let mut cmd = Command::new(run::program(names)?);
+        let gdb = run::program(names)?;
+        configure_first = gdb_version(&gdb).is_some_and(|major| major < 16);
+        let mut cmd = Command::new(gdb);
         // No downloads of debug information for the system's libraries: they make every start slow.
         cmd.args(["-q", "-iex", "set debuginfod enabled off", "-i", "dap"]);
         let cwd = plan.get("cwd").as_str().unwrap_or(&dir).to_owned();
@@ -139,7 +142,24 @@ fn start(path: &Path) -> Res {
         lock(&SESSIONS).retain(|x| x.id != id);
         crate::emit("debug-exit", &obj! { "id" => id, "code" => code });
     });
-    Ok(obj! { "id" => id, "adapter" => adapter, "launch" => launch, "compiled_ms" => compiled_ms, "log" => log })
+    Ok(obj! {
+        "id" => id, "adapter" => adapter, "launch" => launch, "compiled_ms" => compiled_ms, "log" => log,
+        "configure_first" => configure_first,
+    })
+}
+
+/// GDB's major version. GDB 14 and 15 run the program as soon as the launch
+/// request comes, so breakpoints have to be set and configurationDone sent first.
+/// Later versions wait for configurationDone, which they refuse before a launch.
+fn gdb_version(gdb: &str) -> Option<u32> {
+    let out = Command::new(gdb).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    major(String::from_utf8_lossy(&out.stdout).lines().next()?)
+}
+
+/// "GNU gdb (Ubuntu 15.1-1ubuntu1~24.04.1) 15.1" gives 15.
+fn major(line: &str) -> Option<u32> {
+    let last = line.split_whitespace().last()?;
+    last.split('.').next()?.parse().ok()
 }
 
 impl Session {
@@ -227,19 +247,28 @@ mod tests {
         let id = started.get("id").as_i64().unwrap_or_else(|| panic!("didn't build: {started:?}"));
         let mut c = Client { id, seq: 0, events: rx };
         c.request("initialize", obj! { "adapterID" => "dewim", "linesStartAt1" => true, "columnsStartAt1" => true, "pathFormat" => "path" });
+        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let breakpoints = obj! { "source" => source, "breakpoints" => vec![obj! { "line" => line }] };
+        if started.get("configure_first").as_bool() == Some(true) {
+            c.wait("initialized", |m| m.get("type").as_str() == Some("event") && m.get("event").as_str() == Some("initialized"));
+            c.request("setBreakpoints", breakpoints.clone());
+            c.request("configurationDone", obj! {});
+        }
         // Adapters answer the launch request before or after configurationDone,
         // and before or after the first stop: note it whenever it comes.
         let launch = c.send("launch", started.get("launch").clone());
         let mut launched = false;
         let is_launch = |m: &Json| m.get("type").as_str() == Some("response") && m.get("request_seq").as_i64() == Some(launch);
         let is_event = |m: &Json, name: &str| m.get("type").as_str() == Some("event") && m.get("event").as_str() == Some(name);
-        c.wait("initialized", |m| {
-            launched |= is_launch(m);
-            is_event(m, "initialized")
-        });
-        let source = obj! { "path" => path.to_string_lossy().into_owned() };
-        c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => vec![obj! { "line" => line }] });
-        let done = c.send("configurationDone", obj! {});
+        let mut done = -1;
+        if started.get("configure_first").as_bool() != Some(true) {
+            c.wait("initialized", |m| {
+                launched |= is_launch(m);
+                is_event(m, "initialized")
+            });
+            c.request("setBreakpoints", breakpoints);
+            done = c.send("configurationDone", obj! {});
+        }
         let mut stopped = Json::Null;
         c.wait("the launch and the first stop", |m| {
             launched |= is_launch(m);
@@ -285,6 +314,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dewim-debug-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn gdb_versions() {
+        assert_eq!(major("GNU gdb (Ubuntu 15.1-1ubuntu1~24.04.1) 15.1"), Some(15));
+        assert_eq!(major("GNU gdb (GDB) 16.3"), Some(16));
+        assert_eq!(major("GNU gdb (Fedora Linux) 14.2-1.fc40"), Some(14));
+        assert_eq!(major("GNU gdb"), None);
     }
 
     #[test]
