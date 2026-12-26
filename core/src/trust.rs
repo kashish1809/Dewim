@@ -24,7 +24,8 @@ pub fn require(root: &str) -> Result<(), String> {
     if is_trusted(root) { Ok(()) } else { Err("This folder isn't trusted yet.".into()) }
 }
 
-fn is_trusted(root: &str) -> bool {
+/// Whether the folder, or one above it, is trusted.
+pub(crate) fn is_trusted(root: &str) -> bool {
     file().and_then(|f| load(&f)).is_ok_and(|list| covers(&list, root))
 }
 

@@ -130,6 +130,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 ## Security
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
+- In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers).
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License

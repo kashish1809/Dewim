@@ -41,7 +41,7 @@ export function askTrust(root: string, why?: string): Promise<Answer> {
         h("div", { class: "trust-badge", "aria-hidden": "true" }, icon("shield", 22)),
         h("h2", { id: "trust-title" }, "Do you trust this folder?"),
         h("p", { id: "trust-lead", class: "trust-lead" },
-          "Language servers and coding agents can run code from a folder, such as its build scripts. Trust only folders whose code you know."),
+          "Language servers, coding agents and Git can run code from a folder, such as its build scripts and Git hooks. Trust only folders whose code you know."),
         h("div", { class: "trust-folder", title: root },
           icon("folder", 18),
           h("div", {}, h("strong", {}, basename(root)), h("small", {}, shorten(root)))),
@@ -56,7 +56,7 @@ export function askTrust(root: string, why?: string): Promise<Answer> {
             h("h3", {}, "Restricted"),
             h("ul", {},
               item("check", "Reading, editing, running and debugging"),
-              item("minus", "No language servers or agents")))),
+              item("minus", "No language servers, agents or Git hooks")))),
         parentBox
           ? h("label", { class: "trust-parent", for: "trust-parent" }, parentBox,
             h("span", {}, "Also trust every folder in ", h("strong", { title: parent }, basename(parent))))

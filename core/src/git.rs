@@ -1,7 +1,8 @@
 //! Git, through the git program. Opened repositories may be untrusted, so
-//! reading one must not run programs that its config names.
+//! reading one must not run programs that its config names. In a folder the
+//! user hasn't trusted, no git command runs them, nor the repository's hooks.
 
-use crate::{Json, Res};
+use crate::{trust, Json, Res};
 use std::{
     fs,
     hash::{DefaultHasher, Hasher},
@@ -146,8 +147,79 @@ fn run(dir: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
 }
 
 fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
+    let guard = if trust::is_trusted(dir) { Vec::new() } else { untrusted(dir)? };
+    spawn(dir, &guard, args, input, limit)
+}
+
+/// Settings for a repository the user hasn't trusted. Its hooks are programs,
+/// and its own config can name programs that even `git status` runs, such as
+/// a filter for files whose time changed. Settings given with -c come first.
+fn untrusted(dir: &str) -> Result<Vec<String>, String> {
+    let mut out = vec!["core.hooksPath=/dev/null".to_owned(), "protocol.ext.allow=never".to_owned()];
+    // Outside a repository this lists only the user's own config.
+    let list = text(&spawn(dir, &[], &["config", "--list", "--show-scope", "-z"], b"", QUICK)?);
+    let mut entries = vec![];
+    let mut parts = list.split('\0');
+    while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+        let (name, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        entries.push((scope, name, value));
+    }
+    let mut done = std::collections::HashSet::new();
+    for &(scope, name, _) in &entries {
+        if !matches!(scope, "local" | "worktree") || !done.insert(name) {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let helper = lower.starts_with("credential.") && lower.ends_with(".helper");
+        let Some(value) = neutral(&lower).or(helper.then_some("")) else { continue };
+        // -c reads up to the first =, so such a name can't be given.
+        if name.contains('=') {
+            return Err(format!("This repository's config has a setting Dewim can't make safe ({name}). Trust the folder to use Git here."));
+        }
+        out.push(format!("{name}={value}"));
+        if helper {
+            // An empty helper clears the list; the user's own helpers go back on it.
+            let own = entries.iter().filter(|(s, n, _)| matches!(*s, "system" | "global") && *n == name);
+            out.extend(own.map(|(_, n, v)| format!("{n}={v}")));
+        }
+    }
+    Ok(out)
+}
+
+/// What a setting from a repository's own config becomes, if it names a program
+/// for git to run. `name` is in lower case.
+fn neutral(name: &str) -> Option<&'static str> {
+    let (section, rest) = name.split_once('.')?;
+    let (sub, key) = match rest.rsplit_once('.') {
+        Some((sub, key)) => (Some(sub), key),
+        None => (None, rest),
+    };
+    Some(match (section, sub, key) {
+        // No filter: the file as it is.
+        ("filter", Some(_), "clean" | "smudge" | "process") => "",
+        ("filter", Some(_), "required") => "false",
+        ("diff", Some(_), "textconv" | "command") | ("diff", None, "external") => "",
+        // Git's own way of merging lines.
+        ("merge", Some(_), "driver") => "git merge-file %A %O %B",
+        ("core", None, "sshcommand") => "ssh",
+        ("core", None, "gitproxy") => "none",
+        ("core", None, "askpass" | "alternaterefscommand") => "",
+        ("gpg", None, "program") | ("gpg", Some("openpgp"), "program") => "gpg",
+        ("gpg", Some("x509"), "program") => "gpgsm",
+        ("gpg", Some("ssh"), "program") => "ssh-keygen",
+        ("remote", Some(_), "uploadpack") => "git-upload-pack",
+        ("remote", Some(_), "receivepack") => "git-receive-pack",
+        _ => return None,
+    })
+}
+
+fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.fsmonitor=false", "-C", dir])
+    cmd.args(["-c", "core.fsmonitor=false"]);
+    for c in config {
+        cmd.arg("-c").arg(c);
+    }
+    cmd.args(["-C", dir])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -1161,6 +1233,9 @@ mod tests {
         run(root, &["init", "-q"], QUICK).unwrap();
         identity(root);
         fs::write(dir.join("f"), "1\n").unwrap();
+        // Older than the index, so git keeps its size there and later compares contents.
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        fs::File::options().write(true).open(dir.join("f")).unwrap().set_modified(old).unwrap();
         handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
         handle("commit", &obj! { "root" => root, "message" => "m" }).unwrap();
         fs::write(dir.join("f"), "2\n").unwrap();
@@ -1182,6 +1257,45 @@ mod tests {
             assert!(handle(cmd, &args).unwrap_err().contains("filter \"x\""));
             assert!(!mark.exists(), "{cmd} ran a filter");
         }
+        // The same size and a new time: git reads the file through its filter to compare.
+        fs::write(dir.join("f"), "3\n").unwrap();
+        handle("status", &args).unwrap();
+        assert!(!mark.exists(), "status ran a filter");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_untrusted_repository_runs_no_hooks_or_programs_from_its_config() {
+        let dir = temp("hooks");
+        let root = dir.to_str().unwrap();
+        let mark = dir.join("ran");
+        run(root, &["init", "-q"], QUICK).unwrap();
+        identity(root);
+        let touch = format!("touch '{}'", mark.display());
+        let hook = dir.join(".git/hooks/pre-commit");
+        fs::write(&hook, format!("#!/bin/sh\n{touch}\n")).unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        for key in ["core.sshCommand", "credential.helper", "credential.https://example.com.helper", "merge.m.driver", "remote.origin.uploadpack"] {
+            run(root, &["config", key, &touch], QUICK).unwrap();
+        }
+        fs::write(dir.join("f"), "1\n").unwrap();
+        handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
+        handle("commit", &obj! { "root" => root, "message" => "m" }).unwrap();
+        assert!(!mark.exists(), "the pre-commit hook ran");
+        // The last value is the one git uses; helpers are a list.
+        let get = |key: &str| text(&run(root, &["config", "--get-all", key], QUICK).unwrap_or_default()).trim().to_owned();
+        let last = |key: &str| get(key).lines().last().unwrap_or("").to_owned();
+        assert_eq!(last("core.sshCommand"), "ssh");
+        assert_eq!(last("merge.m.driver"), "git merge-file %A %O %B");
+        assert_eq!(last("remote.origin.uploadpack"), "git-upload-pack");
+        // An empty value clears the helpers before it.
+        let helpers = |key: &str| {
+            let out = text(&run(root, &["config", "--get-all", key], QUICK).unwrap_or_default());
+            out.lines().rev().take_while(|l| !l.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert!(!helpers("credential.helper").concat().contains("touch"));
+        assert!(!helpers("credential.https://example.com.helper").concat().contains("touch"));
+        assert_eq!(last("core.hooksPath"), "/dev/null");
         fs::remove_dir_all(&dir).unwrap();
     }
 
