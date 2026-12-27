@@ -26,6 +26,14 @@ pub fn open(app: &App) -> tauri::Result<()> {
         builder = builder.position(x, y);
     }
     let window = builder.build()?;
+    // One page that never navigates: WebKit needn't keep pages or files cached for going back.
+    #[cfg(target_os = "linux")]
+    let _ = window.with_webview(|view| {
+        use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
+        if let Some(context) = view.inner().context() {
+            context.set_cache_model(CacheModel::DocumentViewer);
+        }
+    });
     if let Some(file) = file {
         remember(window, place, file);
     }

@@ -1282,9 +1282,29 @@ const activeEditor = () => {
   return same.find((e) => e.hasTextFocus()) ?? same[0] ?? null;
 };
 
+/** A server with none of its files open stops after this long, to give its memory back. */
+const IDLE_STOP = 5 * 60_000;
+const idle = new Map<string, number>();
+
+/** Stops the servers that no open file needs any more, once IDLE_STOP has passed. */
+function stopUnused(closing: Model) {
+  for (const [server, client] of clients) {
+    const used = monaco.editor.getModels().some((m) => m !== closing && !m.isDisposed() && fileInfo(m)?.[0] === server);
+    if (used || idle.has(server)) continue;
+    idle.set(server, window.setTimeout(() => {
+      idle.delete(server);
+      if (clients.get(server) !== client || monaco.editor.getModels().some((m) => fileInfo(m)?.[0] === server)) return;
+      clients.delete(server);
+      client.stop();
+    }, IDLE_STOP));
+  }
+}
+
 async function consider(m: Model) {
   const server = fileInfo(m)?.[0];
   if (!server) return;
+  clearTimeout(idle.get(server));
+  idle.delete(server);
   const client = clients.get(server);
   if (client) return client.open(m);
   const root = app.root();
@@ -1397,7 +1417,10 @@ export function init(a: App): void {
   });
 
   monaco.editor.onDidCreateModel(consider);
-  monaco.editor.onWillDisposeModel((m) => clients.forEach((c) => c.close(m)));
+  monaco.editor.onWillDisposeModel((m) => {
+    clients.forEach((c) => c.close(m));
+    stopUnused(m);
+  });
   monaco.editor.registerCommand(RUN, (_accessor, server: string, item: any) => {
     clients.get(server)?.run(item).catch((e) => app.toast(message(e), "error"));
   });

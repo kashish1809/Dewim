@@ -1,12 +1,18 @@
 import "./pdf.css";
-import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import type * as Pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { call } from "./api";
 import { findIn, hitRects, itemAt, readText, type Hit, type PageText } from "./pdf-find";
 import { linkLayer, type Place } from "./pdf-links";
 import { iconButton } from "./icons";
 import { h, type App, type View } from "./types";
 
-pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
+// PDF.js loads with the first PDF, so that a start without one doesn't pay for it.
+let loading: Promise<typeof Pdfjs> | null = null;
+const loadPdfjs = () =>
+  (loading ??= import("pdfjs-dist/legacy/build/pdf.mjs").then((pdfjs) => {
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
+    return pdfjs;
+  }));
 
 // Character maps, standard fonts and decoders, put there by vite.config.ts. Without them most PDFs still work.
 const assets = (dir: string) => new URL(`pdfjs/${dir}/`, document.baseURI).toString();
@@ -31,7 +37,7 @@ interface Page {
   height: number;
   /** Scale it was drawn at; 0 when not drawn. */
   drawn: number;
-  task: pdfjs.RenderTask | null;
+  task: Pdfjs.RenderTask | null;
   /** The elements of its text layer, while drawn. */
   spans: HTMLElement[];
 }
@@ -40,7 +46,7 @@ const CSS_PER_POINT = 96 / 72;
 const MAX_PIXELS = 16_000_000; // larger canvases fail or use too much memory
 
 export async function createPdfView(path: string): Promise<PdfView> {
-  let doc: pdfjs.PDFDocumentProxy | null = null;
+  let doc: Pdfjs.PDFDocumentProxy | null = null;
   let pages: Page[] = [];
   let scale = 1; // CSS pixels per point
   let fit = true;
@@ -69,7 +75,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
     const mine = ++loads;
     const raw = atob(await call<string>("files.read_base64", { path }));
     const data = Uint8Array.from(raw, (c) => c.charCodeAt(0));
-    const next = await pdfjs.getDocument({ data, ...ASSETS }).promise;
+    const next = await (await loadPdfjs()).getDocument({ data, ...ASSETS }).promise;
     const sizes = [];
     for (let i = 1; i <= next.numPages; i++) {
       const page = await next.getPage(i);
@@ -131,7 +137,7 @@ export async function createPdfView(path: string): Promise<PdfView> {
       await page.task.promise;
       const container = h("div", { class: "pdf-text" });
       container.style.setProperty("--total-scale-factor", String(at));
-      const text = new pdfjs.TextLayer({ textContentSource: proxy.streamTextContent(), container, viewport });
+      const text = new (await loadPdfjs()).TextLayer({ textContentSource: proxy.streamTextContent(), container, viewport });
       await text.render();
       const links = await linkLayer(from, proxy, follow, copyLink).catch(() => ""); // damaged links must not hide the page
       // The old picture stays until the new one is ready, so zooming doesn't flicker.
