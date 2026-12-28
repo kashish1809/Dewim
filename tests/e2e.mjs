@@ -76,7 +76,7 @@ await check("Command palette opens over Monaco", async () => {
   await page.keyboard.press("Control+Shift+p");
   await page.keyboard.type("settings");
   await page.keyboard.press("Enter");
-  await page.locator("#preview select").first().waitFor();
+  await page.locator("#preview .settings-choice").first().waitFor();
   await page.locator("#preview-close").click();
 });
 

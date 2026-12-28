@@ -1,10 +1,21 @@
-.settings { max-width: 560px; padding: 8px 20px 20px; }
-.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 52px; border-bottom: 1px solid var(--border); }
-.settings-row > span { font-weight: 500; }
-.settings-row input:not([type="checkbox"]), .settings-row select { width: min(220px, 50%); }
+.settings { max-width: 520px; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 20px; outline: none; }
+.settings-group > h3 { margin: 0 0 8px 2px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.settings-card { border: 1px solid var(--border); border-radius: var(--round-s); background: var(--raise); }
+.settings-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 6px 12px; }
+.settings-row + .settings-row { border-top: 1px solid var(--border); }
+.settings-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.settings-label small { color: var(--muted); font-size: 12px; }
+.settings-row input:not([type="checkbox"]) { flex: none; width: min(180px, 50%); }
+.settings-row input.settings-number { width: 64px; text-align: right; appearance: textfield; }
+.settings-number::-webkit-inner-spin-button, .settings-number::-webkit-outer-spin-button { appearance: none; margin: 0; }
+/* Dark and light, side by side */
+.settings-choice { display: flex; flex: none; padding: 2px; gap: 2px; border: 1px solid var(--border); border-radius: var(--round-s); background: var(--panel); }
+.settings-choice button { min-height: 24px; padding: 0 12px; border: 0; background: none; color: var(--muted); }
+.settings-choice button:hover { background: var(--hover); color: var(--text); }
+.settings-choice button[aria-checked="true"] { background: var(--selected); color: var(--text); }
 /* On and off switches */
-.settings-row input[type="checkbox"] { width: 34px; height: 20px; border-radius: 99px; background: var(--selected); position: relative; }
+.settings-row input[type="checkbox"] { width: 34px; height: 20px; border-radius: 99px; background: var(--line); position: relative; }
 .settings-row input[type="checkbox"]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform 0.12s; }
 .settings-row input[type="checkbox"]:checked { background: var(--ok-bg) !important; border-color: var(--ok); }
 .settings-row input[type="checkbox"]:checked::after { background: var(--ok); transform: translateX(14px); }
-.settings-file { margin-top: 16px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.settings-file { margin: -8px 2px 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }

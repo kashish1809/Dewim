@@ -52,14 +52,29 @@ function reportLoadError() {
 }
 
 function form(): HTMLElement {
-  const row = (label: string, input: HTMLElement) => h("label", { class: "settings-row" }, h("span", {}, label), input);
+  // A label, with an optional line under it, and its control on the right.
+  const row = (label: string, input: HTMLElement, hint = "") =>
+    // Only a field goes in a label: a label would also press the first of a row of buttons.
+    h(input instanceof HTMLInputElement ? "label" : "div", { class: "settings-row" },
+      h("span", { class: "settings-label" }, label, hint ? h("small", {}, hint) : null),
+      input);
+  const group = (title: string, ...rows: HTMLElement[]) =>
+    h("section", { class: "settings-group" }, h("h3", {}, title), h("div", { class: "settings-card" }, ...rows));
+  // Keeps a control in step when the value is changed elsewhere, such as from the command palette.
+  const follow = (el: HTMLElement, key: string, show: (v: unknown) => void) => {
+    const stop = onSetting((k, v) => {
+      if (k !== key) return;
+      if (!el.isConnected) return stop();
+      show(v);
+    });
+  };
   const text = (key: string, fallback: string, placeholder: string) => {
     const el = h("input", { type: "text", value: getSetting(key, fallback), placeholder, spellcheck: false });
     el.onchange = () => setSetting(key, el.value.trim() || fallback);
     return el;
   };
   const number = (key: string, fallback: number, min: number, max: number) => {
-    const el = h("input", { type: "number", min: String(min), max: String(max), value: String(getSetting(key, fallback)) });
+    const el = h("input", { type: "number", class: "settings-number", min: String(min), max: String(max), value: String(getSetting(key, fallback)) });
     el.onchange = () => {
       const n = Math.min(max, Math.max(min, Math.round(Number(el.value)) || fallback));
       el.value = String(n);
@@ -68,32 +83,40 @@ function form(): HTMLElement {
     return el;
   };
   const check = (key: string, fallback: boolean) => {
-    const el = h("input", { type: "checkbox", checked: getSetting(key, fallback) });
+    const el = h("input", { type: "checkbox", role: "switch", checked: getSetting(key, fallback) });
     el.onchange = () => setSetting(key, el.checked);
-    // It can also be changed elsewhere while this page is open.
-    const stop = onSetting((k, v) => {
-      if (k !== key) return;
-      el.checked = v === true;
-      if (!el.isConnected) stop();
-    });
+    follow(el, key, (v) => (el.checked = v === true));
     return el;
   };
-  const theme = h("select", {}, h("option", { value: "dark" }, "Dark"), h("option", { value: "light" }, "Light"));
-  theme.value = getSetting("theme", "dark");
-  theme.onchange = () => setSetting("theme", theme.value);
+  const choice = (key: string, fallback: string, options: [string, string][]) => {
+    const el = h("div", { class: "settings-choice", role: "radiogroup" });
+    const show = (value: unknown) => {
+      for (const b of el.children) b.setAttribute("aria-checked", String((b as HTMLElement).dataset.value === value));
+    };
+    for (const [value, text] of options) {
+      el.append(h("button", { type: "button", role: "radio", "data-value": value, onclick: () => setSetting(key, value) }, text));
+    }
+    show(getSetting(key, fallback));
+    follow(el, key, show);
+    return el;
+  };
 
   const file = h("p", { class: "settings-file" });
-  call<string>("settings.path").then((p) => (file.textContent = `Saved in ${p}`), () => {});
-  return h("form", { class: "settings", onsubmit: (e: Event) => e.preventDefault() },
-    row("Code font", text("fontFamily", "", "JetBrains Mono")),
-    row("Font size", number("fontSize", 14, 6, 60)),
-    row("Tab size", number("tabSize", 4, 1, 16)),
-    row("Word wrap", check("wordWrap", false)),
-    row("Minimap", check("minimap", true)),
-    row("Theme", theme),
-    row("Code colours", check("codeColors", true)),
-    row("Processor and memory use in the status bar", check("meters", true)),
-    row("Start in Neovim mode", check("neovim", false)),
+  call<string>("settings.path").then((p) => (file.textContent = p), () => {});
+  return h("form", { class: "settings", tabIndex: -1, onsubmit: (e: Event) => e.preventDefault() },
+    group("Appearance",
+      row("Theme", choice("theme", "dark", [["dark", "Dark"], ["light", "Light"]])),
+      row("Code colours", check("codeColors", true)),
+      row("Status bar meters", check("meters", true), "Processor and memory use"),
+    ),
+    group("Editor",
+      row("Font", text("fontFamily", "", "JetBrains Mono")),
+      row("Font size", number("fontSize", 14, 6, 60)),
+      row("Tab size", number("tabSize", 4, 1, 16)),
+      row("Word wrap", check("wordWrap", false)),
+      row("Minimap", check("minimap", true)),
+      row("Start in Neovim", check("neovim", false), "Open files in Neovim instead of the built-in editor"),
+    ),
     file,
   );
 }
@@ -108,7 +131,8 @@ export function init(a: App): void {
     run() {
       const el = form();
       a.setPreview("Settings", el);
-      el.querySelector("input")?.focus();
+      // Tab then starts at the first setting.
+      el.focus();
     },
   });
 }
