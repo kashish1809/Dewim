@@ -2,7 +2,8 @@
 // commits. A file opens beside the editor as a diff, or as hunks to pick lines from.
 
 import "./git.css";
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { loadMonaco, M, whenMonaco } from "./monaco";
 import { call } from "./api";
 import { ask, askText } from "./dialog";
 import { iconButton, type IconName } from "./icons";
@@ -430,14 +431,15 @@ export function init(app: App): void {
       app.toast((err as Error).message, "error");
       return null;
     }
+    await loadMonaco();
     const box = h("div", { class: "git-diff" });
     body.replaceChildren(box);
     // The file name in the address gives Monaco the language.
     const uri = (side: string) =>
-      monaco.Uri.from({ scheme: "git-diff", authority: side, path: `/${f.path}`, query: String(++diffs) });
-    const original = monaco.editor.createModel(texts.before, undefined, uri("before"));
-    const modified = monaco.editor.createModel(texts.after, undefined, uri("after"));
-    const editor = monaco.editor.createDiffEditor(box, {
+      M.Uri.from({ scheme: "git-diff", authority: side, path: `/${f.path}`, query: String(++diffs) });
+    const original = M.editor.createModel(texts.before, undefined, uri("before"));
+    const modified = M.editor.createModel(texts.after, undefined, uri("after"));
+    const editor = M.editor.createDiffEditor(box, {
       readOnly: true, originalEditable: false, automaticLayout: true, minimap: { enabled: false },
     });
     editor.setModel({ original, modified });
@@ -630,8 +632,10 @@ function initBlame(app: App) {
   }
 
   const watch = (e: monaco.editor.ICodeEditor) => void e.onDidChangeCursorPosition(later);
-  monaco.editor.getEditors().forEach(watch);
-  monaco.editor.onDidCreateEditor(watch);
+  whenMonaco(() => {
+    M.editor.getEditors().forEach(watch);
+    M.editor.onDidCreateEditor(watch);
+  });
   app.on("active", later);
   app.on("change", reset);
   app.on("save", reset);

@@ -1,8 +1,8 @@
 // The app shell: tabs, panels, commands and shortcuts. Features live in their
 // own modules and plug in through the App interface in types.ts.
 
-import * as monaco from "monaco-editor";
-import "./monaco-env";
+import type * as monaco from "monaco-editor";
+import { M, monacoLoaded, whenMonaco } from "./monaco";
 import "./fonts";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { call, inTauri, on, pickFolder } from "./api";
@@ -10,10 +10,8 @@ import { ask } from "./dialog";
 import { h, type App, type Command, type View } from "./types";
 import { NvimView } from "./nvim";
 import { getSetting, loadSettings, onSetting, setSetting } from "./settings";
-import { registerLatex } from "./latex-lang";
 import { fileIcon, icon, iconButton, type IconName } from "./icons";
-import { sharpenHighlighters } from "./highlight";
-import { defineThemes, themeName } from "./theme";
+import { themeName } from "./theme";
 import * as docs from "./docs";
 import { languageName, openDoc, type Doc } from "./docs";
 import * as files from "./files";
@@ -63,13 +61,11 @@ interface Group {
   bar: HTMLElement;
   content: HTMLElement;
   editorBox: HTMLElement;
-  editor: monaco.editor.IStandaloneCodeEditor;
+  /** Made when Monaco loads, with the first text file. */
+  editor: monaco.editor.IStandaloneCodeEditor | null;
   active: Tab | null;
 }
 
-registerLatex();
-sharpenHighlighters();
-defineThemes();
 /** In display order; each tab belongs to one group. */
 const tabs: Tab[] = [];
 const groups: Group[] = [];
@@ -79,7 +75,18 @@ let active: Tab | null = null;
 let root: string | null = null;
 
 function addGroup(el: HTMLElement, bar: HTMLElement, content: HTMLElement, editorBox: HTMLElement): Group {
-  const editor = monaco.editor.create(editorBox, {
+  const g: Group = { el, bar, content, editorBox, editor: null, active: null };
+  whenMonaco(() => createEditor(g));
+  // Not on the tab bar: drawing it again between press and release would lose the click.
+  content.addEventListener("focusin", () => focusGroup(g));
+  content.addEventListener("pointerdown", () => focusGroup(g));
+  for (const target of [bar, content]) allowDrop(target, g);
+  groups.push(g);
+  return g;
+}
+
+function createEditor(g: Group) {
+  const editor = M.editor.create(g.editorBox, {
     automaticLayout: true,
     model: null,
     theme: "dewim-dark",
@@ -92,14 +99,9 @@ function addGroup(el: HTMLElement, bar: HTMLElement, content: HTMLElement, edito
     overviewRulerBorder: false,
     scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, useShadows: false },
   });
-  const g: Group = { el, bar, content, editorBox, editor, active: null };
-  // Not on the tab bar: drawing it again between press and release would lose the click.
-  content.addEventListener("focusin", () => focusGroup(g));
-  content.addEventListener("pointerdown", () => focusGroup(g));
+  g.editor = editor;
   editor.onDidChangeCursorPosition(() => g === group && showPosition());
-  for (const target of [bar, content]) allowDrop(target, g);
-  groups.push(g);
-  return g;
+  applySettings();
 }
 
 /** The other side of the split, created when first needed. */
@@ -208,7 +210,7 @@ function moveTab(tab: Tab, to: Group, before?: Tab) {
 }
 
 const keepScroll = (g: Group) => {
-  if (g.active?.doc) g.active.scroll = g.editor.saveViewState();
+  if (g.active?.doc) g.active.scroll = g.editor?.saveViewState();
 };
 
 /** Show a tab in its group without moving the focus. */
@@ -217,8 +219,8 @@ function show(g: Group, tab: Tab | null) {
   g.active = tab;
   for (const t of inGroup(g)) if (!t.doc) t.view.el.hidden = t !== tab;
   g.editorBox.hidden = !tab?.doc;
-  g.editor.setModel(tab?.doc?.model ?? null);
-  if (tab?.scroll) g.editor.restoreViewState(tab.scroll);
+  g.editor?.setModel(tab?.doc?.model ?? null);
+  if (tab?.scroll) g.editor?.restoreViewState(tab.scroll);
 }
 
 function focusGroup(g: Group) {
@@ -293,7 +295,7 @@ async function textTab(path: string, g: Group): Promise<Tab> {
       kind: languageName(doc),
       isDirty: () => docs.isDirty(doc),
       save: () => docs.saveDoc(doc),
-      focus: () => tab.group.editor.focus(),
+      focus: () => tab.group.editor?.focus(),
       dispose: () => docs.closeDoc(doc),
     },
   };
@@ -308,7 +310,7 @@ function onEdit(doc: Doc) {
 const checkDisk = () => docs.checkDisk(renderTabs);
 
 function showPosition() {
-  const p = active?.doc && group.editor.getPosition();
+  const p = active?.doc && group.editor?.getPosition();
   $("status-pos").textContent = p ? `Line ${p.lineNumber}, column ${p.column}` : "";
 }
 
@@ -417,9 +419,10 @@ async function open(path: string, line?: number, col?: number, side?: Group) {
   activate(tab);
   if (line && tab.doc) {
     const pos = { lineNumber: line, column: col ?? 1 };
-    tab.group.editor.setPosition(pos);
-    tab.group.editor.revealPositionInCenterIfOutsideViewport(pos);
-    tab.group.editor.focus();
+    const editor = tab.group.editor;
+    editor?.setPosition(pos);
+    editor?.revealPositionInCenterIfOutsideViewport(pos);
+    editor?.focus();
   }
 }
 
@@ -435,7 +438,7 @@ const app: App = {
   activePath: () => (active === nvimTab && nvimTab ? nvimPath : active?.path ?? null),
   activeText: () => active?.doc?.model.getValue() ?? null,
   cursor() {
-    const p = active?.doc && group.editor.getPosition();
+    const p = active?.doc && group.editor?.getPosition();
     return p ? { line: p.lineNumber, col: p.column } : null;
   },
   trusted: () => trusted,
@@ -770,7 +773,7 @@ const builtIn: Command[] = [
       const nvim = await openNvim();
       if (nvim && path) {
         nvimPath = path;
-        await nvim.open(path, group.editor.getPosition()?.lineNumber);
+        await nvim.open(path, group.editor?.getPosition()?.lineNumber);
       }
     },
   },
@@ -840,7 +843,8 @@ const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono
 function applySettings() {
   const theme = getSetting<string>("theme", "dark");
   document.documentElement.dataset.theme = theme;
-  monaco.editor.setTheme(themeName(theme === "light", codeColours()));
+  if (!monacoLoaded()) return; // the rest is done when it loads
+  M.editor.setTheme(themeName(theme === "light", codeColours()));
   const options = {
     fontFamily: [getSetting("fontFamily", ""), MONO].filter(Boolean).join(", "),
     fontSize: getSetting("fontSize", 14),
@@ -848,7 +852,7 @@ function applySettings() {
     wordWrap: (getSetting("wordWrap", false) ? "on" : "off") as "on" | "off",
     minimap: { enabled: getSetting("minimap", true) },
   };
-  for (const g of groups) g.editor.updateOptions(options);
+  for (const g of groups) g.editor?.updateOptions(options);
 }
 
 async function start() {

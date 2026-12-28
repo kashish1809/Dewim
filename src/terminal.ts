@@ -1,9 +1,8 @@
 // The terminal panel: one or more shells, each in its own small tab.
 
-import "@xterm/xterm/css/xterm.css";
 import "./terminal.css";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { Terminal } from "@xterm/xterm";
 import { call, on } from "./api";
 import { fileIcon, icon, iconButton } from "./icons";
 import * as debug from "./debug";
@@ -46,6 +45,12 @@ const CRASHES: Record<number, string> = {
   137: "Killed",
   139: "Crashed: used memory it doesn't own",
 };
+
+let xterm: Promise<typeof import("./terminal-xterm")> | undefined;
+const loadXterm = () => (xterm ??= import("./terminal-xterm"));
+
+/** A blinking cursor repaints the screen twice a second, so it blinks only while you type. */
+const BLINK_FOR = 10_000;
 
 let runFile: (path: string) => void;
 /** Run a file in a terminal tab of its own, or again in the one it has. */
@@ -198,12 +203,23 @@ export function init(app: App) {
     if (s.id !== null) call("pty.resize", { id: s.id, cols: s.term.cols, rows: s.term.rows }).catch(console.error);
   }
 
+  /** Terminals still waiting for xterm.js to load. */
+  let pending = 0;
+
   function create(path?: string) {
+    pending++;
+    loadXterm().then(
+      (x) => createWith(x, path),
+      (err) => app.toast(`The terminal didn't load: ${(err as Error).message}`, "error"),
+    ).finally(() => pending--);
+  }
+
+  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), path?: string) {
     const term = new Terminal({
       fontFamily: css("--mono"),
       fontSize: 13,
       scrollback: 5000,
-      cursorBlink: true,
+      cursorBlink: false,
       theme: {
         background: css("--bg"),
         foreground: css("--text"),
@@ -242,7 +258,11 @@ export function init(app: App) {
       if (s.run) term.reset();
       open(s).finally(() => (starting = false));
     };
+    let still = 0;
     term.onData((data) => {
+      term.options.cursorBlink = true;
+      clearTimeout(still);
+      still = window.setTimeout(() => (term.options.cursorBlink = false), BLINK_FOR);
       if (s.id === null && !starting) {
         if (data === "\r") start();
         return;
@@ -341,7 +361,7 @@ export function init(app: App) {
   app.addPanel("bottom", "terminal", "Terminal", panel, () => {
     // Wait until the panel has its size.
     requestAnimationFrame(() => {
-      if (!active) create();
+      if (!active) pending || create();
       else show(active);
     });
   });

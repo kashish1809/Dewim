@@ -1,7 +1,8 @@
 // A small Language Server Protocol client for Monaco. The backend only runs
 // the servers and moves messages (core/src/lsp.rs); the protocol lives here.
 
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { M, monacoLoaded, whenMonaco } from "./monaco";
 import "./palette.css"; // the symbol search looks like the command palette
 import "./lsp.css";
 import { call, on } from "./api";
@@ -141,13 +142,13 @@ export function toCompletion(
   server: string,
 ): monaco.languages.CompletionItem {
   const e = item.textEdit;
-  const Rules = monaco.languages.CompletionItemInsertTextRule;
+  const Rules = M.languages.CompletionItemInsertTextRule;
   return {
     label: item.labelDetails
       ? { label: item.label, detail: item.labelDetails.detail, description: item.labelDetails.description }
       : item.label,
-    kind: monaco.languages.CompletionItemKind[COMPLETION_KINDS[(item.kind ?? 1) - 1] ?? "Text"],
-    tags: item.deprecated || item.tags?.includes(1) ? [monaco.languages.CompletionItemTag.Deprecated] : undefined,
+    kind: M.languages.CompletionItemKind[COMPLETION_KINDS[(item.kind ?? 1) - 1] ?? "Text"],
+    tags: item.deprecated || item.tags?.includes(1) ? [M.languages.CompletionItemTag.Deprecated] : undefined,
     detail: item.detail,
     documentation: toDoc(item.documentation),
     sortText: item.sortText,
@@ -165,17 +166,17 @@ export function toCompletion(
 const toEdit = (e: TextEdit) => ({ range: toRange(e.range), text: e.newText });
 
 function toMarker(d: Diagnostic): monaco.editor.IMarkerData {
-  const S = monaco.MarkerSeverity;
+  const S = M.MarkerSeverity;
   const code = d.code === undefined || d.code === null ? undefined : String(d.code);
   return {
     ...toRange(d.range),
     message: d.message,
     severity: [S.Error, S.Warning, S.Info, S.Hint][(d.severity ?? 1) - 1] ?? S.Info,
     source: d.source,
-    code: code && d.codeDescription ? { value: code, target: monaco.Uri.parse(d.codeDescription.href) } : code,
+    code: code && d.codeDescription ? { value: code, target: M.Uri.parse(d.codeDescription.href) } : code,
     tags: d.tags as monaco.MarkerTag[] | undefined, // same numbers in both
     relatedInformation: d.relatedInformation?.map((r) => ({
-      resource: monaco.Uri.parse(r.location.uri),
+      resource: M.Uri.parse(r.location.uri),
       message: r.message,
       ...toRange(r.location.range),
     })),
@@ -200,12 +201,12 @@ function toLinks(result: any): monaco.languages.LocationLink[] {
   return (Array.isArray(result) ? result : result ? [result] : []).map((l: any) =>
     l.targetUri
       ? {
-          uri: monaco.Uri.parse(l.targetUri),
+          uri: M.Uri.parse(l.targetUri),
           range: toRange(l.targetRange),
           targetSelectionRange: toRange(l.targetSelectionRange),
           originSelectionRange: l.originSelectionRange && toRange(l.originSelectionRange),
         }
-      : { uri: monaco.Uri.parse(l.uri), range: toRange(l.range) },
+      : { uri: M.Uri.parse(l.uri), range: toRange(l.range) },
   );
 }
 
@@ -214,7 +215,7 @@ export function toHint(i: any, server: string): monaco.languages.InlayHint {
     label: typeof i.label === "string" ? i.label : i.label.map((p: any) => ({
       label: p.value,
       tooltip: toDoc(p.tooltip),
-      location: p.location && { uri: monaco.Uri.parse(p.location.uri), range: toRange(p.location.range) },
+      location: p.location && { uri: M.Uri.parse(p.location.uri), range: toRange(p.location.range) },
       command: p.command && { id: RUN, title: p.command.title ?? "", arguments: [server, p.command] },
     })),
     position: { lineNumber: i.position.line + 1, column: i.position.character + 1 },
@@ -301,7 +302,7 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
     edit?.documentChanges ??
     Object.entries(edit?.changes ?? {}).map(([uri, edits]) => ({ textDocument: { uri }, edits }));
   const pathOf = (uri: string) => {
-    const path = monaco.Uri.parse(uri).fsPath;
+    const path = M.Uri.parse(uri).fsPath;
     if (!inFolder(path, root)) throw new Error(`Not changing ${path}: it is outside the open folder.`);
     return path;
   };
@@ -311,7 +312,7 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
   // on disk like files that aren't open. That needs its text to be saved.
   const moving = steps.filter((s) => s.kind === "rename").map((s) => pathOf(s.oldUri));
   const moves = (path: string) => moving.some((from) => under(path, from));
-  for (const m of monaco.editor.getModels()) {
+  for (const m of M.editor.getModels()) {
     if (m.uri.scheme !== "file" || !moves(m.uri.fsPath)) continue;
     if (m.getValue() !== (await call<string>("files.read", { path: m.uri.fsPath }))) {
       throw new Error(`Save ${basename(m.uri.fsPath)} first: this also gives it a new name.`);
@@ -332,8 +333,8 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
     return call<string>("files.read", { path });
   };
   for (const s of steps) {
-    const uri = monaco.Uri.parse(s.textDocument?.uri ?? s.uri ?? s.oldUri);
-    const model = s.kind || moves(uri.fsPath) ? null : monaco.editor.getModel(uri);
+    const uri = M.Uri.parse(s.textDocument?.uri ?? s.uri ?? s.oldUri);
+    const model = s.kind || moves(uri.fsPath) ? null : M.editor.getModel(uri);
     if (!model) onDisk = true;
     if (s.kind === "create") {
       const path = pathOf(s.uri);
@@ -554,8 +555,8 @@ export class Client {
   readonly diagnostics = new Map<string, Diagnostic[]>();
   private providers: monaco.IDisposable[] = [];
   /** Fire when the server says that its earlier answers are out of date. */
-  private hintsChanged = new monaco.Emitter<void>();
-  private tokensChanged = new monaco.Emitter<void>();
+  private hintsChanged = new M.Emitter<void>();
+  private tokensChanged = new M.Emitter<void>();
   /** Files the server wants to hear about, by registration. `kind` adds up 1: created, 2: changed, 4: deleted. */
   private watchers = new Map<string, { pattern: RegExp; kind: number }[]>();
   private progress = new Map<string | number, string>();
@@ -571,7 +572,7 @@ export class Client {
     }
     this.id = r.id;
     if (this.closing) return this.stop();
-    const rootUri = monaco.Uri.file(this.root).toString();
+    const rootUri = M.Uri.file(this.root).toString();
     const init = await this.request("initialize", {
       processId: r.pid,
       clientInfo: { name: "Dewim" },
@@ -586,7 +587,7 @@ export class Client {
     if (SETTINGS[this.server]) this.notify("workspace/didChangeConfiguration", { settings: SETTINGS[this.server] });
     this.ready = true;
     this.register();
-    monaco.editor.getModels().forEach((m) => this.open(m));
+    M.editor.getModels().forEach((m) => this.open(m));
   }
 
   /** End the server and forget everything it told us. */
@@ -602,7 +603,7 @@ export class Client {
     this.providers = [];
     for (const d of this.docs.values()) {
       d.detach();
-      if (!d.model.isDisposed()) monaco.editor.setModelMarkers(d.model, this.server, []);
+      if (!d.model.isDisposed()) M.editor.setModelMarkers(d.model, this.server, []);
     }
     this.docs.clear();
     this.diagnostics.clear();
@@ -677,7 +678,7 @@ export class Client {
 
   private notified(method: string, p: any) {
     if (method === "textDocument/publishDiagnostics") {
-      const uri = monaco.Uri.parse(p.uri);
+      const uri = M.Uri.parse(p.uri);
       if (p.diagnostics.length) this.diagnostics.set(uri.toString(), p.diagnostics);
       else this.diagnostics.delete(uri.toString());
       this.mark(uri);
@@ -704,7 +705,7 @@ export class Client {
           (i.section ? i.section.split(".") : []).reduce((o: any, k) => o?.[k], SETTINGS[this.server]) ?? null,
         );
       case "workspace/workspaceFolders":
-        return [{ uri: monaco.Uri.file(this.root).toString(), name: this.root.split("/").pop() }];
+        return [{ uri: M.Uri.file(this.root).toString(), name: this.root.split("/").pop() }];
       case "workspace/applyEdit":
         try {
           await applyWorkspaceEdit(p.edit, this.root, this);
@@ -731,7 +732,7 @@ export class Client {
         app.toast(`${this.server}: ${p.message}`, p.type === 1 ? "error" : "info");
         return null;
       case "window/showDocument": {
-        const uri = monaco.Uri.parse(p.uri);
+        const uri = M.Uri.parse(p.uri);
         if (p.external || uri.scheme !== "file") return { success: false };
         await app.openFile(uri.fsPath, (p.selection?.start.line ?? 0) + 1, (p.selection?.start.character ?? 0) + 1);
         return { success: true };
@@ -753,7 +754,7 @@ export class Client {
 
   private watch(id: string, watchers: { globPattern: any; kind?: number }[]) {
     const list = watchers.map(({ globPattern: g, kind }) => {
-      const folder = typeof g === "string" ? (/^(\/|\*\*)/.test(g) ? "" : this.root) : monaco.Uri.parse(g.baseUri.uri ?? g.baseUri).fsPath;
+      const folder = typeof g === "string" ? (/^(\/|\*\*)/.test(g) ? "" : this.root) : M.Uri.parse(g.baseUri.uri ?? g.baseUri).fsPath;
       return { pattern: globToRegExp(typeof g === "string" ? g : g.pattern, folder), kind: kind ?? 7 };
     });
     this.watchers.set(id, list);
@@ -766,7 +767,7 @@ export class Client {
     const all = [...this.watchers.values()].flat();
     const changes = list
       .filter((c) => all.some((w) => w.kind & (1 << (c.type - 1)) && w.pattern.test(c.path)))
-      .map((c) => ({ uri: monaco.Uri.file(c.path).toString(), type: c.type }));
+      .map((c) => ({ uri: M.Uri.file(c.path).toString(), type: c.type }));
     if (changes.length) this.notify("workspace/didChangeWatchedFiles", { changes });
   }
 
@@ -793,7 +794,7 @@ export class Client {
     this.notify("textDocument/didClose", { textDocument: { uri } });
   }
   saved(path: string) {
-    const doc = this.docs.get(monaco.Uri.file(path).toString());
+    const doc = this.docs.get(M.Uri.file(path).toString());
     const sync = this.caps.textDocumentSync;
     const save = typeof sync === "number" ? sync > 0 : sync?.save; // the short form includes saves
     if (!doc) return;
@@ -805,9 +806,9 @@ export class Client {
     });
   }
   private mark(uri: monaco.Uri) {
-    const model = monaco.editor.getModel(uri);
+    const model = M.editor.getModel(uri);
     const list = this.diagnostics.get(uri.toString()) ?? [];
-    if (model) monaco.editor.setModelMarkers(model, this.server, list.map(toMarker));
+    if (model) M.editor.setModelMarkers(model, this.server, list.map(toMarker));
   }
 
   // ----- Commands and code actions -----
@@ -830,7 +831,7 @@ export class Client {
 
   private register() {
     this.providers.forEach((p) => p.dispose());
-    const L = monaco.languages;
+    const L = M.languages;
     const c = this.caps;
     const exts = Object.keys(FILES).filter((e) => FILES[e][0] === this.server);
     const files = exts.map((e) => ({ scheme: "file", pattern: `**/*.${e}` }));
@@ -1038,7 +1039,7 @@ export class Client {
       },
       resolveRenameLocation: async (m, p, token) => {
         const w = m.getWordAtPosition(p);
-        const range = new monaco.Range(p.lineNumber, w?.startColumn ?? p.column, p.lineNumber, w?.endColumn ?? p.column);
+        const range = new M.Range(p.lineNumber, w?.startColumn ?? p.column, p.lineNumber, w?.endColumn ?? p.column);
         const word = { range, text: w?.word ?? "" };
         if (!this.caps.renameProvider.prepareProvider) return word;
         const no = (why: string) => ({ ...word, rejectReason: why });
@@ -1113,7 +1114,7 @@ function showProblems() {
   const byFile = new Map<string, Diagnostic[]>();
   for (const c of clients.values()) {
     for (const [uri, list] of c.diagnostics) {
-      const path = monaco.Uri.parse(uri).fsPath;
+      const path = M.Uri.parse(uri).fsPath;
       const shown = list.filter((d) => levelOf(d) < LEVELS.length); // hints only fade code out
       if (shown.length) byFile.set(path, [...(byFile.get(path) ?? []), ...shown]);
     }
@@ -1202,7 +1203,7 @@ function findSymbols() {
       // Some servers leave the place out until it is needed.
       const s = symbol.location.range ? symbol : (await client.request("workspaceSymbol/resolve", symbol)) ?? symbol;
       const start = s.location.range?.start;
-      await app.openFile(monaco.Uri.parse(s.location.uri).fsPath, start && start.line + 1, start && start.character + 1);
+      await app.openFile(M.Uri.parse(s.location.uri).fsPath, start && start.line + 1, start && start.character + 1);
     } catch (e) {
       app.toast(message(e), "error");
     }
@@ -1217,7 +1218,7 @@ function findSymbols() {
   };
   const run = async () => {
     search?.cancel();
-    const mine = (search = new monaco.CancellationTokenSource());
+    const mine = (search = new M.CancellationTokenSource());
     const query = input.value.trim();
     if (!query) {
       found = [];
@@ -1238,10 +1239,10 @@ function findSymbols() {
     if (!found.length) return say(error || "No symbols found");
     list.replaceChildren(...found.map(({ symbol: s }, i) => {
       const line = s.location.range ? `:${s.location.range.start.line + 1}` : "";
-      const row = h("div", { class: "palette-item", id: `lsp-symbol-${i}`, role: "option", title: monaco.Uri.parse(s.location.uri).fsPath },
+      const row = h("div", { class: "palette-item", id: `lsp-symbol-${i}`, role: "option", title: M.Uri.parse(s.location.uri).fsPath },
         h("span", { class: "palette-label" }, s.name,
-          h("span", { class: "lsp-container" }, [monaco.languages.SymbolKind[s.kind - 1], s.containerName].filter(Boolean).join(" in "))),
-        h("kbd", {}, shortPath(monaco.Uri.parse(s.location.uri).fsPath) + line));
+          h("span", { class: "lsp-container" }, [M.languages.SymbolKind[s.kind - 1], s.containerName].filter(Boolean).join(" in "))),
+        h("kbd", {}, shortPath(M.Uri.parse(s.location.uri).fsPath) + line));
       row.onmousedown = (e) => e.preventDefault(); // it would take the focus from the input
       row.onclick = () => choose(i);
       return row;
@@ -1277,8 +1278,9 @@ function findSymbols() {
 // ---------- Starting and stopping ----------
 
 const activeEditor = () => {
+  if (!monacoLoaded()) return null;
   // One file can be open on both sides of a split.
-  const same = monaco.editor.getEditors().filter((e) => e.getModel()?.uri.fsPath === app.activePath());
+  const same = M.editor.getEditors().filter((e) => e.getModel()?.uri.fsPath === app.activePath());
   return same.find((e) => e.hasTextFocus()) ?? same[0] ?? null;
 };
 
@@ -1289,11 +1291,11 @@ const idle = new Map<string, number>();
 /** Stops the servers that no open file needs any more, once IDLE_STOP has passed. */
 function stopUnused(closing: Model) {
   for (const [server, client] of clients) {
-    const used = monaco.editor.getModels().some((m) => m !== closing && !m.isDisposed() && fileInfo(m)?.[0] === server);
+    const used = M.editor.getModels().some((m) => m !== closing && !m.isDisposed() && fileInfo(m)?.[0] === server);
     if (used || idle.has(server)) continue;
     idle.set(server, window.setTimeout(() => {
       idle.delete(server);
-      if (clients.get(server) !== client || monaco.editor.getModels().some((m) => fileInfo(m)?.[0] === server)) return;
+      if (clients.get(server) !== client || M.editor.getModels().some((m) => fileInfo(m)?.[0] === server)) return;
       clients.delete(server);
       client.stop();
     }, IDLE_STOP));
@@ -1316,7 +1318,7 @@ async function consider(m: Model) {
   else if (info && !hinted.has(server)) {
     hinted.add(server);
     const id = m.getLanguageId();
-    const name = monaco.languages.getLanguages().find((l) => l.id === id)?.aliases?.[0] ?? id;
+    const name = M.languages.getLanguages().find((l) => l.id === id)?.aliases?.[0] ?? id;
     const hint = `For ${name} code intelligence, install ${server}: ${info.install}`;
     app.status(hint);
     setTimeout(() => document.getElementById("status-text")!.textContent === hint && app.status(""), 15_000);
@@ -1362,7 +1364,7 @@ async function restartAll() {
   chooseTypeScript();
   servers = fetchServers();
   await Promise.all(old.map((c) => c.stop()));
-  await Promise.all(monaco.editor.getModels().map(consider));
+  if (monacoLoaded()) await Promise.all(M.editor.getModels().map(consider));
 }
 
 async function fetchServers(server?: string): Promise<ServerInfo[]> {
@@ -1378,11 +1380,13 @@ async function fetchServers(server?: string): Promise<ServerInfo[]> {
 async function chooseTypeScript() {
   // Asked on its own, as Monaco reads the answer when the first such file opens.
   const own = !(await fetchServers(TS_SERVER))[0]?.installed;
-  const ts = monaco.languages.typescript;
-  for (const d of [ts.typescriptDefaults, ts.javascriptDefaults]) {
-    d.setDiagnosticsOptions({ noSemanticValidation: !own, noSyntaxValidation: !own, noSuggestionDiagnostics: !own });
-    if (!own) d.setModeConfiguration?.({});
-  }
+  whenMonaco(() => {
+    const ts = M.languages.typescript;
+    for (const d of [ts.typescriptDefaults, ts.javascriptDefaults]) {
+      d.setDiagnosticsOptions({ noSemanticValidation: !own, noSyntaxValidation: !own, noSuggestionDiagnostics: !own });
+      if (!own) d.setModeConfiguration?.({});
+    }
+  });
 }
 
 async function showServers() {
@@ -1416,22 +1420,26 @@ export function init(a: App): void {
     for (const c of [...clients.values()]) if (c.id === e.id) exited(c);
   });
 
-  monaco.editor.onDidCreateModel(consider);
-  monaco.editor.onWillDisposeModel((m) => {
-    clients.forEach((c) => c.close(m));
-    stopUnused(m);
-  });
-  monaco.editor.registerCommand(RUN, (_accessor, server: string, item: any) => {
-    clients.get(server)?.run(item).catch((e) => app.toast(message(e), "error"));
-  });
-  monaco.editor.registerEditorOpener({
-    async openCodeEditor(_source, uri, where) {
-      if (uri.scheme !== "file") return false;
-      const line = where && ("startLineNumber" in where ? where.startLineNumber : where.lineNumber);
-      const col = where && ("startColumn" in where ? where.startColumn : where.column);
-      await app.openFile(uri.fsPath, line, col);
-      return true;
-    },
+  // Monaco loads with the first text file.
+  whenMonaco(() => {
+    M.editor.onDidCreateModel(consider);
+    M.editor.onWillDisposeModel((m) => {
+      clients.forEach((c) => c.close(m));
+      stopUnused(m);
+    });
+    M.editor.registerCommand(RUN, (_accessor, server: string, item: any) => {
+      clients.get(server)?.run(item).catch((e) => app.toast(message(e), "error"));
+    });
+    M.editor.registerEditorOpener({
+      async openCodeEditor(_source, uri, where) {
+        if (uri.scheme !== "file") return false;
+        const line = where && ("startLineNumber" in where ? where.startLineNumber : where.lineNumber);
+        const col = where && ("startColumn" in where ? where.startColumn : where.column);
+        await app.openFile(uri.fsPath, line, col);
+        return true;
+      },
+    });
+    M.editor.getModels().forEach(consider);
   });
   app.on("save", (path) => {
     if (!path) return;
@@ -1442,7 +1450,7 @@ export function init(a: App): void {
     folded.clear();
     restartAll();
   });
-  app.on("trust", () => monaco.editor.getModels().forEach(consider));
+  app.on("trust", () => monacoLoaded() && M.editor.getModels().forEach(consider));
   window.addEventListener("files-changed", (e) => {
     const { paths, all } = (e as CustomEvent<{ paths?: string[]; all?: boolean } | null>).detail ?? {};
     const root = app.root();
@@ -1455,5 +1463,4 @@ export function init(a: App): void {
   app.addCommand({ id: "lsp.problems", title: "Show problems", keys: "Ctrl+Shift+M", run: () => app.showPanel(PANEL) });
   app.addCommand({ id: "lsp.symbols", title: "Go to symbol in project", keys: "Ctrl+T", run: findSymbols });
   app.addCommand({ id: "lsp.servers", title: "Show language servers", run: showServers });
-  monaco.editor.getModels().forEach(consider);
 }

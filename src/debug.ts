@@ -4,7 +4,8 @@
 // to core/src/debug_adapter.py for Python.
 
 import "./debug.css";
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { M, whenMonaco } from "./monaco";
 import { call, on } from "./api";
 import { icon, iconButton, type IconName } from "./icons";
 import { h, type App } from "./types";
@@ -181,15 +182,15 @@ export function init(app: App) {
     if (!m) return;
     const lines = (path && breakpoints.get(path)) || [];
     m.breakpoints.set(lines.map((line) => ({
-      range: new monaco.Range(line, 1, line, 1),
+      range: new M.Range(line, 1, line, 1),
       options: {
         glyphMarginClassName: "debug-breakpoint",
         glyphMarginHoverMessage: { value: "Breakpoint: click to remove it" },
-        stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+        stickiness: M.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
       },
     })));
     m.here.set(here && here.path === path ? [{
-      range: new monaco.Range(here.line, 1, here.line, 1),
+      range: new M.Range(here.line, 1, here.line, 1),
       options: { isWholeLine: true, className: here.top ? "debug-here" : "debug-here frame", glyphMarginClassName: here.top ? "debug-here-glyph" : "debug-here-glyph frame" },
     }] : []);
   }
@@ -204,14 +205,14 @@ export function init(app: App) {
     const debuggable = () => DEBUGGABLE.test(pathOf(e) ?? "");
     e.onMouseDown((ev) => {
       const path = pathOf(e);
-      if (ev.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN || !path || !debuggable()) return;
+      if (ev.target.type !== M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN || !path || !debuggable()) return;
       const line = ev.target.position?.lineNumber;
       if (line) toggle(path, line);
     });
     e.onMouseMove((ev) => {
-      const line = ev.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && debuggable() ? ev.target.position?.lineNumber : null;
+      const line = ev.target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && debuggable() ? ev.target.position?.lineNumber : null;
       const has = line && (breakpoints.get(pathOf(e)!) ?? []).includes(line);
-      marks.get(e)!.hint.set(line && !has ? [{ range: new monaco.Range(line, 1, line, 1), options: { glyphMarginClassName: "debug-breakpoint-hint" } }] : []);
+      marks.get(e)!.hint.set(line && !has ? [{ range: new M.Range(line, 1, line, 1), options: { glyphMarginClassName: "debug-breakpoint-hint" } }] : []);
     });
     e.onMouseLeave(() => marks.get(e)?.hint.clear());
     e.onDidChangeModel(() => draw(e));
@@ -225,13 +226,15 @@ export function init(app: App) {
     e.onDidDispose(() => marks.delete(e));
     draw(e);
   }
-  monaco.editor.getEditors().forEach(watch);
-  monaco.editor.onDidCreateEditor(watch);
+  whenMonaco(() => {
+    M.editor.getEditors().forEach(watch);
+    M.editor.onDidCreateEditor(watch);
+  });
 
   // Values under the mouse while paused.
   const WORDS = new Set(["def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "is", "import", "from", "as", "with", "try", "except", "finally", "lambda", "pass", "None", "True", "False",
     "int", "char", "float", "double", "void", "long", "short", "unsigned", "signed", "struct", "const", "static", "sizeof", "fn", "let", "mut", "pub", "use", "impl", "match", "loop", "break", "continue", "auto", "true", "false"]);
-  monaco.languages.registerHoverProvider(["python", "c", "cpp", "rust"], {
+  whenMonaco(() => M.languages.registerHoverProvider(["python", "c", "cpp", "rust"], {
     async provideHover(model, pos) {
       const s = session;
       if (!s || s.state !== "paused" || !s.frame) return null;
@@ -248,14 +251,14 @@ export function init(app: App) {
         if (s.stops !== stops || !r.result) return null;
         const shown = r.result.length > 2000 ? `${r.result.slice(0, 2000)}…` : r.result;
         return {
-          range: new monaco.Range(pos.lineNumber, start + 1, pos.lineNumber, word.endColumn),
+          range: new M.Range(pos.lineNumber, start + 1, pos.lineNumber, word.endColumn),
           contents: [{ value: "```" + model.getLanguageId() + "\n" + shown.replace(/```/g, "` ` `") + "\n```" }],
         };
       } catch {
         return null; // not something that has a value here
       }
     },
-  });
+  }));
 
   // ---------- The panel ----------
 

@@ -1,6 +1,7 @@
 // Monaco colours that match styles.css.
 
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { M } from "./monaco";
 
 /** Which colour each kind of token gets. A longer name wins over a shorter one. */
 const TOKENS = {
@@ -44,7 +45,7 @@ function define(light: boolean, c: Colours, colors: Record<string, string>) {
     colour === "comment" ? [] : names.split(" ").map((token) => ({ token, foreground: c[colour as keyof Colours] })));
   for (const on of [true, false]) {
     const brackets = on ? [c.type, c.keyword, c.function] : [c.text];
-    monaco.editor.defineTheme(themeName(light, on), {
+    M.editor.defineTheme(themeName(light, on), {
       base: light ? "vs" : "vs-dark",
       inherit: false, // or Monaco's own colours for some languages would show through
       rules: on ? [...styles, ...coloured] : styles,

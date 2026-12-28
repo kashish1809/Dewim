@@ -2,7 +2,8 @@
 // of plain text for most languages. Language servers know them all, but not
 // everybody has one for each language, so this tells them apart by how they look.
 
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { M } from "./monaco";
 
 interface Grammar {
   ignoreCase?: boolean;
@@ -48,9 +49,9 @@ function python(grammar: Grammar): Grammar {
 /** Has to run before the first file opens. */
 export function sharpenHighlighters() {
   type Language = monaco.languages.ILanguageExtensionPoint & { loader?: () => Promise<{ language: Grammar }> };
-  for (const { id, loader } of monaco.languages.getLanguages() as Language[]) {
+  for (const { id, loader } of M.languages.getLanguages() as Language[]) {
     if (!loader) continue;
-    monaco.languages.registerTokensProviderFactory(id, {
+    M.languages.registerTokensProviderFactory(id, {
       create: async () => {
         const { language } = await loader();
         return sharpen(id === "python" ? python(language) : language) as unknown as monaco.languages.IMonarchLanguage;

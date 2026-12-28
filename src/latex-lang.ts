@@ -1,4 +1,5 @@
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { M } from "./monaco";
 
 // Highlighting, folding and completion for LaTeX and BibTeX, which Monaco lacks.
 
@@ -65,7 +66,7 @@ let done = false;
 export function registerLatex(): void {
   if (done) return;
   done = true;
-  const { languages } = monaco;
+  const { languages } = M;
   languages.register({ id: "latex", extensions: [".tex", ".sty", ".cls", ".ltx"], aliases: ["LaTeX"] });
   languages.register({ id: "bibtex", extensions: [".bib"], aliases: ["BibTeX"] });
 
@@ -207,7 +208,7 @@ export function foldingRanges(lines: string[]): { start: number; end: number }[]
 /** All matches of a pattern's first group in the open files of these languages. */
 function collect(pattern: RegExp, ...ids: string[]): string[] {
   const found = new Set<string>();
-  for (const model of monaco.editor.getModels()) {
+  for (const model of M.editor.getModels()) {
     if (!ids.includes(model.getLanguageId())) continue;
     for (const m of model.getValue().matchAll(pattern)) found.add(m[1].trim());
   }
@@ -215,13 +216,13 @@ function collect(pattern: RegExp, ...ids: string[]): string[] {
 }
 
 function complete(model: monaco.editor.ITextModel, pos: monaco.Position): monaco.languages.CompletionList {
-  const { CompletionItemKind: Kind, CompletionItemInsertTextRule: Rule } = monaco.languages;
+  const { CompletionItemKind: Kind, CompletionItemInsertTextRule: Rule } = M.languages;
   const line = model.getLineContent(pos.lineNumber);
   const before = line.slice(0, pos.column - 1);
   const after = line.slice(pos.column - 1);
   // Replace what was typed, and the "}" that was closed automatically if asked to.
   const range = (typed: string, extra = 0) =>
-    new monaco.Range(pos.lineNumber, pos.column - typed.length, pos.lineNumber, pos.column + extra);
+    new M.Range(pos.lineNumber, pos.column - typed.length, pos.lineNumber, pos.column + extra);
 
   const key = /\\([a-zA-Z]*)\*?\s*(?:\[[^\]]*\]\s*)*\{([^{}]*)$/.exec(before);
   if (key) {

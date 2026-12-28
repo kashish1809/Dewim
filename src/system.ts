@@ -30,15 +30,21 @@ export function init(app: App): void {
   let card: HTMLElement | null = null;
   let timer = 0;
   let asking = false;
+  let shown = "";
 
   const button = h("button", { id: "status-system", title: "Processor and memory use of this computer", "aria-haspopup": "dialog", "aria-expanded": "false", onclick: () => (card ? close() : open()) });
   document.getElementById("status")!.append(button);
 
   function draw(u: Usage) {
-    button.replaceChildren(
-      h("span", {}, "CPU"), bar(u.cpu), h("b", {}, `${Math.round(u.cpu)}%`),
-      h("span", {}, "Memory"), bar(share(u.memory, u.memory_total)), h("b", {}, size(u.memory)),
-    );
+    // Drawing costs more than looking, so the bar is only drawn again when what it shows changes.
+    const now = `${Math.round(u.cpu)} ${Math.round(share(u.memory, u.memory_total))} ${size(u.memory)}`;
+    if (now !== shown) {
+      shown = now;
+      button.replaceChildren(
+        h("span", {}, "CPU"), bar(u.cpu), h("b", {}, `${Math.round(u.cpu)}%`),
+        h("span", {}, "Memory"), bar(share(u.memory, u.memory_total)), h("b", {}, size(u.memory)),
+      );
+    }
     if (!card || !u.parts) return;
     const stat = (name: string, value: string, of: string, part: number) =>
       h("div", { class: "system-stat" }, h("span", {}, name), h("p", {}, h("b", {}, value), ` ${of}`), bar(part));
@@ -63,8 +69,11 @@ export function init(app: App): void {
     const on = getSetting("meters", true);
     button.hidden = !on;
     if (!on) return close();
-    // Nobody looks at a hidden window, so it shouldn't cost anything.
-    if (!document.hidden && !asking) {
+    // Nobody looks at a hidden window, so it shouldn't cost anything. While another
+    // window has the focus, the meters wait, after a first look.
+    const away = document.hidden || (shown !== "" && !document.hasFocus() && !card);
+    if (away) return;
+    if (!asking) {
       asking = true;
       try {
         draw(await call<Usage>("system.usage", { path: app.root() ?? "/", detail: card !== null }));
@@ -104,6 +113,7 @@ export function init(app: App): void {
   }
 
   document.addEventListener("visibilitychange", () => document.hidden || update());
+  window.addEventListener("focus", () => update());
   onSetting((key) => key === "meters" && update());
   app.addCommand({ id: "system.usage", title: "Show processor and memory use", run: () => card || open() });
   update();

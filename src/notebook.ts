@@ -2,15 +2,20 @@
 // without losing fields we don't know. Opening a notebook never runs anything.
 
 import "./notebook.css";
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { loadMonaco, M } from "./monaco";
 import { call, on } from "./api";
-import { renderMarkdown, safeHtml } from "./markdown";
+import type * as Render from "./markdown-render";
+import { loadRenderer } from "./markdown";
 import { h, type App, type View } from "./types";
 import { ask } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
 import { duration } from "./run";
 import { arrange } from "./files";
 import { whenChanged } from "./watch";
+
+/** Set before the first notebook opens. */
+let render: typeof Render;
 
 type Text = string | string[];
 interface Output {
@@ -74,11 +79,11 @@ function renderOutput(out: Output, dir: string): HTMLElement {
   const alt = get("text/plain") || "Output image";
   if (get("text/html")) {
     const el = h("div", { class: "notebook-html" });
-    el.append(safeHtml(get("text/html"), dir));
+    el.append(render.safeHtml(get("text/html"), dir));
     // Script-only output (interactive charts) has nothing left to show, so use its text.
     if (el.textContent?.trim() || el.querySelector("img")) return el;
   }
-  if (get("text/markdown")) return renderMarkdown(get("text/markdown"), dir);
+  if (get("text/markdown")) return render.renderMarkdown(get("text/markdown"), dir);
   for (const mime of ["image/png", "image/jpeg"]) {
     const b64 = get(mime).replace(/\s/g, "");
     if (b64 && /^[\w+/]+=*$/.test(b64)) return h("img", { src: `data:${mime};base64,${b64}`, alt });
@@ -87,7 +92,7 @@ function renderOutput(out: Output, dir: string): HTMLElement {
     // Inside <img>, SVG can't run scripts or load anything.
     return h("img", { src: "data:image/svg+xml," + encodeURIComponent(get("image/svg+xml")), alt });
   }
-  if (get("text/latex")) return renderMarkdown(get("text/latex"), dir);
+  if (get("text/latex")) return render.renderMarkdown(get("text/latex"), dir);
   return pre(get("text/plain") || `[${Object.keys(data).join(", ") || "Empty output"}]`);
 }
 
@@ -136,7 +141,7 @@ class Cell {
     const text = this.source;
     const el = !text.trim()
       ? h("div", { class: "notebook-empty" }, "Empty cell. Click to edit.")
-      : this.data.cell_type === "markdown" ? renderMarkdown(this.markdown, this.dir) : h("pre", { class: "notebook-text" }, text);
+      : this.data.cell_type === "markdown" ? render.renderMarkdown(this.markdown, this.dir) : h("pre", { class: "notebook-text" }, text);
     el.onclick = () => { if (!getSelection()?.toString()) this.edit(true); };
     this.body.replaceChildren(el);
   }
@@ -145,7 +150,7 @@ class Cell {
     if (!this.editor) {
       const box = h("div", { class: "notebook-editor" });
       this.body.replaceChildren(box);
-      const ed = monaco.editor.create(box, {
+      const ed = M.editor.create(box, {
         value: this.source,
         language: this.isCode ? "python" : this.data.cell_type === "markdown" ? "markdown" : "plaintext",
         automaticLayout: true,
@@ -165,7 +170,7 @@ class Cell {
       ed.onDidContentSizeChange(grow);
       grow();
       ed.onDidChangeModelContent(() => {
-        this.data.source = lines(ed.getModel()?.getValue(monaco.editor.EndOfLinePreference.LF) ?? "");
+        this.data.source = lines(ed.getModel()?.getValue(M.editor.EndOfLinePreference.LF) ?? "");
         this.changed();
       });
       this.editor = ed;
@@ -545,7 +550,10 @@ export function init(app: App): void {
     (path) => /\.ipynb$/i.test(path),
     async (path) => {
       const mtime = await call<number | null>("files.mtime", { path });
-      return new NotebookView(app, path, parse(await call<string>("files.read", { path })), mtime);
+      const text = await call<string>("files.read", { path });
+      // Code cells are Monaco editors, and text cells are Markdown.
+      [, render] = await Promise.all([loadMonaco(), loadRenderer()]);
+      return new NotebookView(app, path, parse(text), mtime);
     },
   );
 }

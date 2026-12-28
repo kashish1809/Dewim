@@ -1,6 +1,7 @@
 // Text files open in Monaco. One Doc per file, however many tabs show it.
 
-import * as monaco from "monaco-editor";
+import type * as monaco from "monaco-editor";
+import { loadMonaco, M } from "./monaco";
 import { call } from "./api";
 import { ask } from "./dialog";
 
@@ -19,14 +20,14 @@ export const isDirty = (doc: Doc) => doc.model.getAlternativeVersionId() !== doc
 
 export function languageName(doc: Doc): string {
   const id = doc.model.getLanguageId();
-  return monaco.languages.getLanguages().find((l) => l.id === id)?.aliases?.[0] ?? id;
+  return M.languages.getLanguages().find((l) => l.id === id)?.aliases?.[0] ?? id;
 }
 
 function languageFor(path: string): string | undefined {
   const file = name(path).toLowerCase();
   // The longest matching extension wins, so "x.d.ts" beats ".ts".
   let best: [number, string | undefined] = [0, undefined];
-  for (const l of monaco.languages.getLanguages()) {
+  for (const l of M.languages.getLanguages()) {
     if (l.filenames?.some((f) => f.toLowerCase() === file)) return l.id;
     for (const ext of l.extensions ?? []) if (file.endsWith(ext) && ext.length > best[0]) best = [ext.length, l.id];
   }
@@ -39,11 +40,12 @@ export async function openDoc(path: string, onEdit: (doc: Doc) => void): Promise
   if (open) return open;
   const mtime = await call<number | null>("files.mtime", { path });
   const text = await call<string>("files.read", { path });
+  await loadMonaco();
   const again = docs.get(path); // opened by someone else while we were reading
   if (again) return again;
-  const uri = monaco.Uri.file(path);
+  const uri = M.Uri.file(path);
   // Another feature (rename, go to definition) may already hold a model for it.
-  const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(text, languageFor(path) ?? "plaintext", uri);
+  const model = M.editor.getModel(uri) ?? M.editor.createModel(text, languageFor(path) ?? "plaintext", uri);
   const doc: Doc = { path, model, savedVersion: model.getAlternativeVersionId(), mtime };
   docs.set(path, doc);
   model.onDidChangeContent(() => onEdit(doc));
