@@ -107,6 +107,17 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 
 In Neovim and the terminal, plain Ctrl keys go to them, so Ctrl+W and Ctrl+P work as usual there. The same goes for F5 in Neovim; use the Run button.
 
+### Coming from VS Code
+
+Settings > Import… (or "Import settings and shortcuts from VS Code" in the command palette) reads your settings and keybindings from VS Code, VS Code Insiders, Code - OSS or VSCodium, Flatpak builds included. It shows what it would change before it changes anything:
+
+- Font, font size, tab size, word wrap, minimap, and the theme as Dark or Light
+- Code editor options that Monaco shares with VS Code, such as rulers, relative line numbers or how whitespace shows
+- Your shortcuts, for Dewim's own commands and for the code editor; a shortcut that VS Code gives to the editor wins while the editor has the keyboard
+- Start in Neovim, if you use the Neovim extension
+
+It lists what it leaves out and why: settings for one language, colour changes, terminal and file settings, extension settings, and shortcuts that are two keys in a row for Dewim's own commands. Remove, next to Import…, takes the imported editor options and shortcuts off again.
+
 ## How it's built
 
 ```

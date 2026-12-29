@@ -12,6 +12,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "get" => load(&path),
         "set" => set(&path, a.str_arg("key")?, a.get("value").clone()),
         "path" => Ok(path.to_string_lossy().into_owned().into()),
+        "vscode" => Ok(crate::vscode::find()),
         _ => Err(format!("unknown command settings.{cmd}")),
     }
 }

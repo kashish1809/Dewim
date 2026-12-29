@@ -36,6 +36,7 @@ import * as palette from "./palette";
 import * as settings from "./settings";
 import * as system from "./system";
 import { RUNNABLE } from "./run";
+import { addEditorKeys, editorCombos, type EditorKey } from "./vscode-keys";
 
 const { basename } = files;
 const $ = (id: string) => document.getElementById(id)!;
@@ -485,7 +486,10 @@ const app: App = {
 
   status: (text) => void ($("status-text").textContent = text),
 
-  addCommand: (c) => void commands.set(c.id, c),
+  addCommand(c) {
+    defaultKeys.set(c.id, c.keys);
+    commands.set(c.id, c);
+  },
   async runCommand(id) {
     try {
       await commands.get(id)?.run();
@@ -781,10 +785,14 @@ const builtIn: Command[] = [
 
 // ---------- Shortcuts ----------
 
-const CODES: Record<string, string> = { Backquote: "`", Comma: ",", Period: ".", Slash: "/", Backslash: "\\" };
+// By place on the keyboard, so Shift (Ctrl+Shift+1 gives "!") doesn't change the name.
+const CODES: Record<string, string> = {
+  Backquote: "`", Comma: ",", Period: ".", Slash: "/", Backslash: "\\", Minus: "-", Equal: "=",
+  BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Space: "Space",
+};
 
 function combo(e: KeyboardEvent): string {
-  const key = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : CODES[e.code] ?? e.key;
+  const key = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : /^Digit\d$/.test(e.code) ? e.code[5] : CODES[e.code] ?? e.key;
   return `${e.ctrlKey || e.metaKey ? "Ctrl+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey ? "Shift+" : ""}${key}`;
 }
 
@@ -794,6 +802,35 @@ const normal = (keys: string) => {
   return has("Ctrl") + has("Alt") + has("Shift") + parts[parts.length - 1];
 };
 
+/** Each command's own shortcut, before the user changes it. */
+const defaultKeys = new Map<string, string | undefined>();
+/** Keys that the code editor keeps while it has the keyboard. */
+let keysForEditor = new Set<string>();
+let editorKeyRules: monaco.IDisposable | undefined;
+
+const editorKeys = (): EditorKey[] => {
+  const keys = getSetting<unknown>("editorKeys", []);
+  return Array.isArray(keys) ? keys : [];
+};
+
+/** The user's shortcuts ("keys": command id to shortcut, "" for none) win over the commands' own. */
+function applyKeys() {
+  const own = getSetting<Record<string, unknown>>("keys", {});
+  const taken = new Set(Object.values(own).filter((k): k is string => typeof k === "string" && k !== "").map(normal));
+  for (const c of commands.values()) {
+    const base = defaultKeys.get(c.id);
+    const mine = own[c.id];
+    c.keys = typeof mine === "string" ? mine || undefined : base && taken.has(normal(base)) ? undefined : base;
+  }
+  keysForEditor = editorCombos(editorKeys());
+}
+
+function applyEditorKeys() {
+  if (!monacoLoaded()) return;
+  editorKeyRules?.dispose();
+  editorKeyRules = addEditorKeys(M, editorKeys());
+}
+
 window.addEventListener(
   "keydown",
   (e) => {
@@ -802,6 +839,8 @@ window.addEventListener(
     // Neovim and the terminal need plain Ctrl keys (Ctrl+W, Ctrl+P…) and copy/paste for themselves.
     const inside = (e.target as Element | null)?.closest?.(".xterm") || (active === nvimTab && nvimTab?.view.el.contains(e.target as Node));
     if (inside && (!/^Ctrl\+(Alt\+|Shift\+|[`,]$)/.test(keys) || /^Ctrl\+Shift\+[CV]$/.test(keys))) return;
+    // A shortcut imported for the code editor wins while the editor has the keyboard.
+    if (keysForEditor.has(keys) && (e.target as Element | null)?.closest?.(".monaco-editor")) return;
     const command = [...commands.values()].find((c) => c.keys && normal(c.keys) === keys);
     if (!command) return;
     e.preventDefault();
@@ -845,12 +884,15 @@ function applySettings() {
   document.documentElement.dataset.theme = theme;
   if (!monacoLoaded()) return; // the rest is done when it loads
   M.editor.setTheme(themeName(theme === "light", codeColours()));
+  // More editor options, such as those imported from VS Code; Dewim's own settings win.
+  const extra = getSetting<Record<string, unknown>>("editorOptions", {});
   const options = {
+    ...extra,
     fontFamily: [getSetting("fontFamily", ""), MONO].filter(Boolean).join(", "),
     fontSize: getSetting("fontSize", 14),
     tabSize: getSetting("tabSize", 4),
     wordWrap: (getSetting("wordWrap", false) ? "on" : "off") as "on" | "off",
-    minimap: { enabled: getSetting("minimap", true) },
+    minimap: { ...(extra.minimap as object), enabled: getSetting("minimap", true) },
   };
   for (const g of groups) g.editor?.updateOptions(options);
 }
@@ -866,15 +908,6 @@ async function start() {
     }
   }
   app.showPanel("files");
-  const starts: [IconName, string, string][] = [
-    ["folder-open", "Open folder", "file.open_folder"],
-    ["file-plus", "New file from a template", "file.new_from_template"],
-    ["command", "Find a command", "palette.commands"],
-  ];
-  $("welcome-actions").append(...starts.map(([name, text, id]) => {
-    const keys = commands.get(id)?.keys;
-    return h("button", { class: "row", onclick: () => app.runCommand(id) }, icon(name, 17), h("span", {}, text), keys ? h("kbd", {}, keys.replaceAll("+", " ")) : null);
-  }));
   const closers: [string, string, () => void][] = [
     ["bottom", "Close panel", () => ($("bottom").hidden = true)],
     ["preview", "Close preview", () => app.setPreview("", null)],
@@ -901,6 +934,20 @@ async function start() {
   applySettings();
   onSetting(applySettings);
   onSetting((key) => key === "codeColors" && renderTabs());
+  applyKeys();
+  onSetting((key) => (key === "keys" || key === "editorKeys") && applyKeys());
+  onSetting((key) => key === "editorKeys" && applyEditorKeys());
+  whenMonaco(applyEditorKeys);
+  // After the user's shortcuts are known, so it shows theirs.
+  const starts: [IconName, string, string][] = [
+    ["folder-open", "Open folder", "file.open_folder"],
+    ["file-plus", "New file from a template", "file.new_from_template"],
+    ["command", "Find a command", "palette.commands"],
+  ];
+  $("welcome-actions").append(...starts.map(([name, text, id]) => {
+    const keys = commands.get(id)?.keys;
+    return h("button", { class: "row", onclick: () => app.runCommand(id) }, icon(name, 17), h("span", {}, text), keys ? h("kbd", {}, keys.replaceAll("+", " ")) : null);
+  }));
   useNvim = getSetting("neovim", false);
   // Files from a later start wait until the session is back.
   let ready = () => {};

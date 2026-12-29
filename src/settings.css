@@ -19,3 +19,4 @@
 .settings-row input[type="checkbox"]:checked { background: var(--ok-bg) !important; border-color: var(--ok); }
 .settings-row input[type="checkbox"]:checked::after { background: var(--ok); transform: translateX(14px); }
 .settings-file { margin: -8px 2px 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+.settings-buttons { display: flex; flex: none; gap: 6px; }

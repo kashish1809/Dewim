@@ -21,6 +21,7 @@ pub mod settings;
 pub mod system;
 pub mod t3code;
 pub mod trust;
+pub mod vscode;
 pub mod watch;
 
 pub use json::Json;

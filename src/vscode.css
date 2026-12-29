@@ -1,0 +1,10 @@
+.vscode-intro { margin: 0 2px; color: var(--soft); }
+.vscode-value { flex: none; max-width: 60%; color: var(--soft); text-align: right; overflow-wrap: anywhere; }
+.vscode-error { margin: 0 2px; color: var(--error); }
+.settings-row.vscode-skipped { display: block; padding: 10px 12px; }
+.vscode-skipped summary { cursor: pointer; }
+.vscode-skipped summary small { margin-left: 8px; color: var(--muted); font-size: 12px; }
+.vscode-skipped p { margin: 8px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.vscode-footer { display: flex; align-items: center; gap: 12px; }
+.vscode-done { margin: 0; color: var(--soft); }
+.vscode-import .settings-label small { overflow-wrap: anywhere; }

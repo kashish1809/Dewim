@@ -1,7 +1,7 @@
 // Drives the built app in Chrome with the real backend, Monaco and Neovim.
 //   npm run build && node tests/e2e.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { chromium } from "playwright-core";
@@ -15,6 +15,23 @@ writeFileSync(file("nb.ipynb"), JSON.stringify({
   cells: [{ cell_type: "code", execution_count: null, metadata: {}, outputs: [], source: ["6 * 7"] }],
   metadata: {}, nbformat: 4, nbformat_minor: 5,
 }));
+
+// VS Code's own files, written the way it writes them, for the import.
+const vscode = join(dir, ".config", "Code", "User");
+mkdirSync(vscode, { recursive: true });
+writeFileSync(join(vscode, "settings.json"), `{
+  // comments and a trailing comma, as VS Code allows
+  "editor.fontSize": 15,
+  "editor.renderWhitespace": "all",
+  "editor.minimap": { "side": "left" },
+  "files.autoSave": "afterDelay",
+  "[python]": { "editor.tabSize": 2 },
+}`);
+writeFileSync(join(vscode, "keybindings.json"), `[
+  { "key": "ctrl+alt+p", "command": "workbench.action.quickOpen" },
+  { "key": "ctrl+shift+k", "command": "editor.action.deleteLines", "when": "editorTextFocus" },
+  { "key": "ctrl+k ctrl+s", "command": "workbench.action.openGlobalKeybindings" },
+]`);
 
 const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml", "--example", "devserver", "--", "dist", "1421"], {
   stdio: ["ignore", "pipe", "inherit"],
@@ -293,6 +310,26 @@ await check("Neovim edits and saves", async () => {
   await page.keyboard.type(":qa!");
   await page.keyboard.press("Enter");
   await page.locator(".tab", { hasText: "Neovim" }).waitFor({ state: "detached" });
+});
+
+await check("Imports VS Code settings and shortcuts", async () => {
+  await page.keyboard.press("Control+Shift+p");
+  await page.keyboard.type("import settings");
+  await page.keyboard.press("Enter");
+  const preview = page.locator("#preview .vscode-import");
+  await preview.getByText("Font size").waitFor();
+  await preview.getByText("Shortcuts that Dewim doesn't have").waitFor();
+  await preview.getByRole("button", { name: "Import" }).click();
+  await preview.locator(".vscode-done", { hasText: "Imported" }).waitFor();
+  const saved = JSON.parse(readFileSync(join(dir, ".config", "dewim", "settings.json"), "utf8"));
+  if (saved.fontSize !== 15) throw new Error(`font size is ${saved.fontSize}`);
+  if (saved.editorOptions?.renderWhitespace !== "all" || saved.editorOptions?.minimap?.side !== "left") throw new Error(JSON.stringify(saved.editorOptions));
+  if (saved.keys?.["palette.files"] !== "Ctrl+Alt+P") throw new Error(JSON.stringify(saved.keys));
+  if (saved.editorKeys?.[0]?.command !== "editor.action.deleteLines") throw new Error(JSON.stringify(saved.editorKeys));
+  await page.locator("#preview-close").click();
+  await page.keyboard.press("Control+Alt+p");
+  await page.locator(".palette-back input[placeholder^='Search files']").waitFor();
+  await page.keyboard.press("Escape");
 });
 
 await check("No script errors", async () => {

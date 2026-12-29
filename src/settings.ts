@@ -101,8 +101,34 @@ function form(): HTMLElement {
     return el;
   };
 
+  // Options and shortcuts an import from VS Code added, which have no fields of their own.
+  const imported = () => {
+    const n = (key: string) => {
+      const v = values[key];
+      return Array.isArray(v) ? v.length : v && typeof v === "object" ? Object.keys(v).length : 0;
+    };
+    const options = n("editorOptions");
+    const keys = n("keys") + n("editorKeys");
+    const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    return options || keys ? `${many(options, "editor option")} and ${many(keys, "shortcut")} imported` : "";
+  };
+  const vscode = h("div", { class: "settings-buttons" });
+  const showImport = () => {
+    const hint = imported();
+    vscode.replaceChildren(...[
+      hint ? h("button", { type: "button", class: "flat", title: "Remove the imported editor options and shortcuts", onclick: async () => {
+        for (const key of ["editorOptions", "keys", "editorKeys"]) if (key in values) await setSetting(key, key === "editorKeys" ? [] : {});
+        app?.toast("Removed. Editor options already in use stay until Dewim starts again.");
+        showImport();
+      } }, "Remove") : null,
+      h("button", { type: "button", onclick: () => app?.runCommand("settings.import_vscode") }, "Import…"),
+    ].filter((b) => b !== null));
+    vscodeHint.textContent = hint || "Settings, theme and shortcuts";
+  };
+  const vscodeHint = h("small", {});
   const file = h("p", { class: "settings-file" });
   call<string>("settings.path").then((p) => (file.textContent = p), () => {});
+  showImport();
   return h("form", { class: "settings", tabIndex: -1, onsubmit: (e: Event) => e.preventDefault() },
     group("Appearance",
       row("Theme", choice("theme", "dark", [["dark", "Dark"], ["light", "Light"]])),
@@ -116,6 +142,9 @@ function form(): HTMLElement {
       row("Word wrap", check("wordWrap", false)),
       row("Minimap", check("minimap", true)),
       row("Start in Neovim", check("neovim", false), "Open files in Neovim instead of the built-in editor"),
+    ),
+    group("VS Code",
+      h("div", { class: "settings-row" }, h("span", { class: "settings-label" }, "Import from VS Code", vscodeHint), vscode),
     ),
     file,
   );
@@ -134,5 +163,10 @@ export function init(a: App): void {
       // Tab then starts at the first setting.
       el.focus();
     },
+  });
+  a.addCommand({
+    id: "settings.import_vscode",
+    title: "Import settings and shortcuts from VS Code",
+    run: async () => (await import("./vscode")).show(a),
   });
 }
