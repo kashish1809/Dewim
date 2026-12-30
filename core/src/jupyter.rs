@@ -344,6 +344,11 @@ loop.append(loop)
         assert!(run(id, "c", "when = datetime.datetime(2024, 1, 1, tzinfo=Slow())").0);
         assert_eq!(vars(id, 7, obj! { "do" => "list" }).get("result").get("cut").as_bool(), Some(true));
         assert!(run(id, "d", "loop[0]").1.contains("\"1\""));
+        // Half a character, which JSON has no way to write.
+        run(id, "e", "del when; half = 'a\\ud800b'");
+        let list = vars(id, 8, obj! { "do" => "list" });
+        assert!(list.to_string().contains("half"), "{list}");
+        assert!(open(id, 9, vec!["half".into()]).get("result").get("text").as_str().is_some());
         handle("stop", &obj! { "id" => id }).unwrap();
     }
 

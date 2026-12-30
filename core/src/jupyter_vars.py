@@ -52,7 +52,8 @@ def fields(obj):
                     out[name] = slot.__get__(obj)
                 except AttributeError:
                     pass  # a slot without a value
-    return out
+    traits = out.get("_trait_values")  # where traitlets, and so every widget, keeps them
+    return dict(traits) if type(traits) is dict else out
 
 
 def sequence(obj):
@@ -150,6 +151,9 @@ class Writer:
             start, end = ("(", ",)" if length(obj) == 1 else ")") if issubclass(t, tuple) else \
                 ("{", "}") if issubclass(t, (set, frozenset)) else ("[", "]")
             self.items(obj, start, end, ((None, v) for v in values))
+        elif of(obj, "ipywidgets", "Widget"):
+            own = [(k + "=", v) for k, v in fields(obj).items() if k == "value"]
+            self.items(obj, type_name(t) + "(", ")", own)
         else:
             own = [(k + "=", v) for k, v in fields(obj).items() if not k.startswith("_")]
             if own:
@@ -262,16 +266,16 @@ def plain_array(a):
     return a if type(a) is np.ndarray else np.ndarray.view(a, np.ndarray)
 
 
-def cell(v):
+def cell(v, room=200):
     """A grid cell: text, or {"missing": …} for a value that isn't there."""
     if v is None or type(v) is float and v != v or type(v).__name__ in ("NaTType", "NAType"):
         return {"missing": "None" if v is None else "NaN" if type(v) is float else str(v)}
     if issubclass(type(v), str):
-        text = str.__getitem__(v, slice(0, 201))
-        return text if len(text) <= 200 else text[:200] + "…"
+        text = str.__getitem__(v, slice(0, room + 1))
+        return text if len(text) <= room else text[:room] + "…"
     if of(v, "numpy", "generic") and v.dtype.kind in "biufc":
         return cell(v.item()) if v.dtype.itemsize <= 8 else str(v)
-    return short(v, 200)
+    return short(v, room)
 
 
 def cell_text(v):
@@ -461,7 +465,7 @@ def positions(grid, path, req):
     return rows
 
 
-def grid_page(obj, path, req, limit, width):
+def grid_page(obj, path, req, limit, width, room=200):
     grid = grid_of(obj, req.get("at"))
     rows = positions(grid, path, req)
     offset = max(0, min(req.get("offset", 0), (len(rows) - 1) // limit * limit)) if len(rows) else 0
@@ -470,7 +474,7 @@ def grid_page(obj, path, req, limit, width):
     page = page if type(page) is range else page.tolist()
     columns = range(left, min(grid.width, left + width))
     heads = [grid.head(j) for j in columns]
-    parts = [[cell(v) for v in grid.values(j, page)] for j in columns]
+    parts = [[cell(v, room) for v in grid.values(j, page)] for j in columns]
     return {"rows": len(rows), "total": grid.rows, "width": grid.width, "offset": offset, "left": left,
             "lead": grid.lead, "at": grid.at, "index": grid.index(page),
             "columns": [{"name": str(n), "type": t, "number": bool(k)} for n, t, k in heads],
@@ -517,7 +521,7 @@ def copy_var(req):
         return {"text": text, "cut": len(text) > TEXT_CAP}
     width = min(200, grid_of(obj, req.get("at")).width) or 1
     limit = COPY_MAX // width
-    g = grid_page(obj, path, {**req, "offset": 0, "left": 0}, limit, width)
+    g = grid_page(obj, path, {**req, "offset": 0, "left": 0}, limit, width, PAGE_TEXT)
     line = lambda first, cells: "\t".join(re.sub(r"[\t\r\n]+", " ", c if type(c) is str else c["missing"]) for c in [first, *cells])
     lines = [line("", [c["name"] for c in g["columns"]])] + [line(i, r) for i, r in zip(g["index"], g["cells"])]
     return {"text": "\n".join(lines) + "\n", "cut": g["rows"] > limit or g["width"] > width}

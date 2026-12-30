@@ -42,11 +42,11 @@ class Widget:
 
     def __init__(self, **values):
         self.comm, self._locked, self._observers, self._clicks, self._holding = None, {}, [], [], None
-        self._values = {}
+        self._trait_values = {}
         for cls in reversed(type(self).__mro__):
             for name, value in cls.__dict__.get("traits", {}).items():
-                self._values[name] = value() if callable(value) else value
-        self._values.update({k: self.check(k, v) for k, v in values.items()})
+                self._trait_values[name] = value() if callable(value) else value
+        self._trait_values.update({k: self.check(k, v) for k, v in values.items()})
         state, paths, buffers = self._state()
         self.comm = comm.create_comm(target_name="jupyter.widget", data={"state": state, "buffer_paths": paths},
                                      buffers=buffers, metadata={"version": "2.1.0"})
@@ -62,22 +62,22 @@ class Widget:
 
     def _state(self, key=None):
         paths, buffers = [], []
-        state = _to_json({key: self._values[key]} if key else self._values)
+        state = _to_json({key: self._trait_values[key]} if key else self._trait_values)
         return _take_buffers(state, [], paths, buffers), paths, buffers
 
     def __getattr__(self, name):
         try:
-            return self.__dict__["_values"][name]
+            return self.__dict__["_trait_values"][name]
         except KeyError:
             raise AttributeError(name) from None
 
     def __setattr__(self, name, value):
-        if name not in self.__dict__.get("_values", {}):
+        if name not in self.__dict__.get("_trait_values", {}):
             return super().__setattr__(name, value)
-        old, new = self._values[name], self.check(name, value)
+        old, new = self._trait_values[name], self.check(name, value)
         if type(old) is type(new) and old == new:
             return
-        self._values[name] = new
+        self._trait_values[name] = new
         if self._holding is not None:
             self._holding.append((name, old))
         else:
@@ -90,7 +90,7 @@ class Widget:
                 self._send({"method": "update", "state": state, "buffer_paths": paths}, buffers)
         for f, names in list(self._observers):
             if name in names:
-                f({"name": name, "old": old, "new": self._values[name], "owner": self, "type": "change"})
+                f({"name": name, "old": old, "new": self._trait_values[name], "owner": self, "type": "change"})
 
     def observe(self, f, names="value"):
         self._observers.append((f, [names] if isinstance(names, str) else names))
@@ -153,7 +153,7 @@ class Widget:
             self.close()
 
     def __repr__(self):
-        return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in self._values.items() if k in ('value', 'children'))})"
+        return f"{type(self).__name__}({', '.join(f'{k}={v!r}' for k, v in self._trait_values.items() if k in ('value', 'children'))})"
 
     def _repr_mimebundle_(self, **kwargs):
         text = repr(self)

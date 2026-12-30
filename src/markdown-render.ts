@@ -19,15 +19,18 @@ const IMAGE_TYPES: Record<string, string> = {
 
 // ---------- Safe HTML ----------
 
+const TEXT_STYLES = ["color", "background-color", "font-family", "font-size", "font-style", "font-weight", "text-align", "text-decoration", "white-space"];
+
 /**
  * Turn untrusted HTML into safe nodes. It is parsed in an inert document, where
  * images don't load and scripts don't run, and cleaned before it gets here.
+ * `colours` keeps the styles that only change how text looks.
  */
-export function safeHtml(html: string, baseDir: string | null): DocumentFragment {
+export function safeHtml(html: string, baseDir: string | null, colours = false): DocumentFragment {
   const clean = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ["style", "form", "button", "textarea", "select", "option", "video", "audio", "source", "track", "picture", "map", "area", "dialog", "template"],
-    FORBID_ATTR: ["style", "srcset", "background", "poster", "id", "name", "usemap", "action", "popover", "popovertarget"],
+    FORBID_ATTR: [...(colours ? [] : ["style"]), "srcset", "background", "poster", "id", "name", "usemap", "action", "popover", "popovertarget"],
   });
   const doc = new DOMParser().parseFromString(clean, "text/html");
   doc.querySelectorAll("[class]").forEach((el) => {
@@ -35,6 +38,11 @@ export function safeHtml(html: string, baseDir: string | null): DocumentFragment
     const lang = el.localName === "code" ? /(?:^|\s)(language-[\w+#.-]+)/.exec(el.className)?.[1] : null;
     if (lang) el.className = lang;
     else el.removeAttribute("class");
+  });
+  doc.querySelectorAll<HTMLElement>("[style]").forEach((el) => {
+    const kept = TEXT_STYLES.map((name) => [name, el.style.getPropertyValue(name)]).filter(([, v]) => v && !/url|image|var/i.test(v));
+    el.removeAttribute("style");
+    for (const [name, value] of kept) el.style.setProperty(name, value);
   });
   doc.querySelectorAll("input").forEach((el) => {
     if (el.type === "checkbox") el.disabled = true;
@@ -155,6 +163,33 @@ const marked = new Marked({
   ],
 });
 
+function math(el: HTMLElement, tex: string, display: boolean) {
+  try {
+    katex.render(tex, el, { displayMode: display, throwOnError: false, trust: false, maxSize: 50 });
+  } catch {
+    el.textContent = tex;
+  }
+}
+
+/** Draw the $maths$ in an element's text. */
+export function typeset(el: HTMLElement) {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  for (const node of texts) {
+    // Text, then one formula in the place of how it was written: $$…$$, \[…\], $…$ or \(…\).
+    const parts = node.data.split(/(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\$([^$]+)\$|\\\(([\s\S]+?)\\\))/);
+    if (parts.length === 1) continue;
+    node.replaceWith(...parts.flatMap((part, i): (string | Node)[] => {
+      if (i % 5 === 0) return [part];
+      if (part === undefined) return [];
+      const span = h("span", {});
+      math(span, part, i % 5 < 3);
+      return [span];
+    }));
+  }
+}
+
 /** Render Markdown to a safe element. Relative images and links start at baseDir. */
 export function renderMarkdown(text: string, baseDir: string | null): HTMLElement {
   formulas = [];
@@ -162,12 +197,7 @@ export function renderMarkdown(text: string, baseDir: string | null): HTMLElemen
   el.append(safeHtml(marked.parse(text.replace(/^---\n[\s\S]*?\n---\n/, "")) as string, baseDir));
   el.querySelectorAll<HTMLElement>("span[data-formula]").forEach((span) => {
     const f = formulas[Number(span.dataset.formula)];
-    if (!f) return;
-    try {
-      katex.render(f.tex, span, { displayMode: f.display, throwOnError: false, trust: false, maxSize: 50 });
-    } catch {
-      span.textContent = f.tex;
-    }
+    if (f) math(span, f.tex, f.display);
   });
   el.querySelectorAll<HTMLElement>("pre > code[class]").forEach((code) => highlight(code, code.className.slice(9)));
   return el;
