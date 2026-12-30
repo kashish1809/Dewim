@@ -477,7 +477,7 @@ await check("Inserts a result at the cursor", async () => {
   await page.keyboard.press("Enter");
   await page.locator(".palette-item", { hasText: "accuracy" }).click();
   await page.keyboard.press("Control+s");
-  await until("the save", () => onDisk("report.md").trimEnd().endsWith("{{scores}}\n{{accuracy}}"));
+  await until("the save", () => onDisk("report.md").trimEnd().endsWith("{{scores}}\n\n{{accuracy}}"));
 });
 
 await check("Finds a paper, adds it to a .bib file and cites it", async () => {
@@ -715,7 +715,7 @@ await check("Asks an agent about selected code from Monaco's menu", async () => 
   await page.keyboard.press("Control+a");
   await line.click({ button: "right" });
   await page.getByText("Ask an agent…").click().catch(async (err) => {
-    const menu = await page.evaluate(() => [...document.querySelectorAll(".shadow-root-host, .context-view")].map((e) => (e.shadowRoot ?? e).textContent?.slice(-400)));
+    const menu = await page.evaluate(() => [...document.querySelectorAll(".shadow-root-host")].map((e) => [...e.shadowRoot.querySelectorAll(".action-label")].map((l) => l.outerHTML.slice(0, 160))));
     throw new Error(`${err.message.split("\n")[0]}; menus ${JSON.stringify(menu)}; focus ${await page.evaluate(() => document.activeElement?.className)}; at ${JSON.stringify(await line.boundingBox())}`);
   });
   const box = page.locator("dialog.ask");
