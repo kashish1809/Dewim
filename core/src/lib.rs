@@ -18,6 +18,7 @@ pub mod pty;
 pub mod run;
 pub mod search;
 pub mod settings;
+pub mod spell;
 pub mod system;
 pub mod t3code;
 pub mod trust;
@@ -67,6 +68,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "run" => run::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
+        "spell" => spell::handle(name, args),
         "system" => system::handle(name, args),
         "t3code" => t3code::handle(name, args),
         "trust" => trust::handle(name, args),
