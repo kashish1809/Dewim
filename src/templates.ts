@@ -1,4 +1,5 @@
 import { call } from "./api";
+import { giveBack } from "./dialog";
 import { h, type App } from "./types";
 
 interface Template {
@@ -218,7 +219,7 @@ function choose(): Promise<{ template: Template; name: string } | null> {
     dialog.addEventListener("keydown", (e) => e.stopPropagation());
     dialog.onclose = () => {
       dialog.remove();
-      before?.focus();
+      giveBack(before);
       resolve(dialog.returnValue === "ok" && name.value.trim() ? { template: picked(), name: name.value.trim() } : null);
     };
     document.body.append(dialog);
