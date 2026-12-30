@@ -314,23 +314,20 @@ mod tests {
         (c, vars, set)
     }
 
-    fn finish(mut c: Client) -> String {
-        c.request("continue", obj! { "threadId" => 1 });
-        let mut output = String::new();
-        let exited = c.wait("exited", |m| {
-            if m.get("event").as_str() == Some("output") {
-                output.push_str(m.get("body").get("output").as_str().unwrap_or(""));
+    /// Lets the program run to its end, and gives what it wrote. GDB reads the program's output on its own, so
+    /// it can come before the answer to "continue" and after the exit: `last` says what to wait for.
+    fn finish(mut c: Client, last: &str) -> String {
+        c.send("continue", obj! { "threadId" => 1 });
+        let (mut output, mut code) = (String::new(), None);
+        c.wait("the exit and the last output", |m| {
+            match m.get("event").as_str() {
+                Some("output") => output.push_str(m.get("body").get("output").as_str().unwrap_or("")),
+                Some("exited") => code = m.get("body").get("exitCode").as_i64(),
+                _ => {}
             }
-            m.get("event").as_str() == Some("exited")
+            code.is_some() && output.contains(last)
         });
-        assert_eq!(exited.get("body").get("exitCode").as_i64(), Some(0));
-        // GDB reads the program's output on its own, so the last of it can come after the exit.
-        while let Ok((name, p)) = c.events.recv_timeout(Duration::from_millis(700)) {
-            let m = p.get("message");
-            if name == "debug-message" && p.get("id").as_i64() == Some(c.id) && m.get("event").as_str() == Some("output") {
-                output.push_str(m.get("body").get("output").as_str().unwrap_or(""));
-            }
-        }
+        assert_eq!(code, Some(0));
         let _ = handle("stop", &obj! { "id" => c.id });
         output
     }
@@ -356,7 +353,7 @@ mod tests {
         fs::write(&path, "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(2, 3))\n").unwrap();
         let (c, vars) = stop_at(&path, 2);
         assert!(vars.contains(&("a".into(), "2".into())) && vars.contains(&("b".into(), "3".into())), "{vars:?}");
-        assert!(finish(c).contains('5'));
+        finish(c, "5\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -394,7 +391,7 @@ mod tests {
         c.wait("the stop", |m| m.get("event").as_str() == Some("stopped"));
         let log = vec![obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" }];
         c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
-        assert_eq!(finish(c), "é 18 <NameError: name 'd2' is not defined>\né 19 <NameError: name 'd2' is not defined>\n");
+        assert_eq!(finish(c, "é 19 <NameError: name 'd2' is not defined>\n"), "é 18 <NameError: name 'd2' is not defined>\né 19 <NameError: name 'd2' is not defined>\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -406,7 +403,7 @@ mod tests {
         fs::write(&path, "import queue\nn = queue.mine\nprint(n)\n").unwrap();
         let (c, vars) = stop_at(&path, 3);
         assert!(has(&vars, "n", "5"), "{vars:?}");
-        finish(c);
+        finish(c, "5\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -426,8 +423,8 @@ mod tests {
         let launch = obj! { "code" => include_str!("testing/python.py"), "args" => vec![ask.to_string()], "cwd" => dir.to_string_lossy().into_owned() };
         let (c, vars, _) = drive(rx, started, launch, &path, vec![obj! { "line" => 5 }, obj! { "line" => 10 }], 10);
         assert!(has(&vars, "n", "2"), "{vars:?}");
-        let output = finish(c);
-        assert!(output.contains("b\n") && !output.contains("a\n"), "{output}");
+        let output = finish(c, "b\n");
+        assert!(!output.contains("a\n"), "{output}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -464,8 +461,8 @@ mod tests {
         let source = obj! { "path" => path.to_string_lossy().into_owned() };
         let log = vec![obj! { "line" => line + 1, "condition" => "(i > 17) && $dewim_point(2, 1, 0xc3a9207b697d7b, 0x7a7a7d)" }];
         c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
-        let output = finish(c);
-        assert!(output.contains("é 18<No symbol") && output.contains("é 19<No symbol") && !output.contains("é 17"), "{output}");
+        let output = finish(c, "é 19<No symbol");
+        assert!(output.contains("é 18<No symbol") && !output.contains("é 17"), "{output}");
     }
 
     #[test]
@@ -502,7 +499,7 @@ mod tests {
         fs::write(&path, "#include <stdio.h>\nint add(int a, int b) {\n  int total = a + b;\n  return total;\n}\nint main(void) {\n  printf(\"%d\\n\", add(2, 3));\n  return 0;\n}\n").unwrap();
         let (c, vars) = stop_at(&path, 3);
         assert!(vars.contains(&("a".into(), "2".into())) && vars.contains(&("b".into(), "3".into())), "{vars:?}");
-        assert!(finish(c).contains('5'));
+        finish(c, "5\n");
         fs::remove_dir_all(dir).unwrap();
     }
 }
