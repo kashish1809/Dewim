@@ -32,6 +32,11 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let from = a.get("path").as_str().and_then(|p| Path::new(p).parent()).filter(|p| p.starts_with(root)).unwrap_or(root);
             list(root, find(from, Some(root)).or_else(|| find(root, Some(root))), a.get("open"))
         }
+        "setup" => {
+            let path = Path::new(a.str_arg("path")?);
+            let folder = find(path.parent().unwrap_or(Path::new("/")), root).ok_or("There are no results yet.")?;
+            setup(path, &folder, a.get("open"))
+        }
         // A copy of the helper for the project, so that its programs also run without Dewim.
         "helper" => {
             let path = Path::new(a.str_arg("folder")?).join("dewim.py");
@@ -153,6 +158,33 @@ pub fn words(e: &Json) -> String {
         (Json::Null, Json::Null) => String::new(),
         (Json::Null, v) | (v, _) => v.to_string(),
     }
+}
+
+/// The lines that a LaTeX document still needs before \\result works in it.
+fn setup(path: &Path, folder: &Path, open: &Json) -> Res {
+    let main = latex::find_root(path)?;
+    let sources = latex::sources(&main, open);
+    if sources.iter().flat_map(|(_, s)| s.lines()).any(|l| latex::code(l).contains("results/values")) {
+        return Ok(Json::Arr(vec![]));
+    }
+    let src = sources.first().map_or("", |(_, s)| s.as_str());
+    let begin = src.lines().position(|l| latex::code(l).contains("\\begin{document}"));
+    let begin = begin.ok_or("The main document has no \\begin{document}, so there is no place to load the results.")?;
+    let to = relative(main.parent().unwrap_or(Path::new("/")), &fs::canonicalize(folder).map_err(|e| e.to_string())?);
+    // The document still builds before the first run, and without Dewim.
+    let mut lines = "\\providecommand\\result[1]{\\textbf{[no result: \\texttt{\\detokenize{#1}}]}}\n".to_string();
+    if to != "results/" {
+        lines += &format!("\\newcommand\\resultsdir{{{to}}}\n");
+    }
+    lines += &format!("\\InputIfFileExists{{{to}values.tex}}{{}}{{}}");
+    Ok(Json::Arr(vec![obj! { "path" => text(&main), "line" => begin + 1, "text" => lines }]))
+}
+
+/// The way from one folder to another, with a slash at the end.
+fn relative(from: &Path, to: &Path) -> String {
+    let same = from.components().zip(to.components()).take_while(|(a, b)| a == b).count();
+    let up = "../".repeat(from.components().count() - same);
+    to.components().skip(same).fold(up, |path, c| path + &c.as_os_str().to_string_lossy() + "/")
 }
 
 // ---------- The list ----------
@@ -412,6 +444,23 @@ mod tests {
         assert_eq!(stale(&d, &e, &Json::Null), None);
         let open = obj! { text(&d.join("n.ipynb")) => notebook(vec!["x = 2"]) };
         assert_eq!(stale(&d, &e, &open).as_deref(), Some("n.ipynb has changed since"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn sets_up_a_document() {
+        let d = project("setup", &[
+            ("results/results.json", "{}"), ("main.tex", "\\documentclass{article}\n\\input{parts/a}\n\\begin{document}\n"), ("parts/a.tex", ""),
+            ("paper/p.tex", "\\documentclass{article}\n% results/values\n\\begin{document}\n"),
+        ]);
+        let edits = |file: &str, open: Json| handle("setup", &obj! { "path" => text(&d.join(file)), "root" => text(&d), "open" => open });
+        let e = edits("parts/a.tex", Json::Null).unwrap().as_arr().unwrap()[0].clone();
+        assert_eq!((e.get("path").as_str(), e.get("line").as_i64()), (d.join("main.tex").to_str(), Some(3)));
+        assert!(e.get("text").as_str().unwrap().ends_with("\n\\InputIfFileExists{results/values.tex}{}{}"));
+        let e = edits("paper/p.tex", Json::Null).unwrap().to_string();
+        assert!(e.contains("resultsdir{../results/}") && e.contains("{../results/values.tex}"), "{e}");
+        let open = obj! { text(&d.join("parts/a.tex")) => "\\input{results/values.tex}" };
+        assert_eq!(edits("main.tex", open).unwrap(), Json::Arr(vec![]));
         fs::remove_dir_all(d).unwrap();
     }
 
