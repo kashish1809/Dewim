@@ -20,6 +20,7 @@ pub mod search;
 pub mod settings;
 pub mod system;
 pub mod t3code;
+mod tool;
 pub mod trust;
 pub mod vscode;
 pub mod watch;
@@ -86,6 +87,7 @@ pub fn shutdown() {
     pty::shutdown();
     run::shutdown();
     t3code::shutdown();
+    tool::shutdown();
     watch::shutdown();
 }
 

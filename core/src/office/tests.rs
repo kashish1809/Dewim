@@ -30,10 +30,3 @@ fn converts_and_caches() {
     assert_eq!(handle("preview", &arg).unwrap(), out);
     assert_eq!(files::mtime(&pdf), made);
 }
-
-#[test]
-fn slow_programs_are_stopped() {
-    let t = Instant::now();
-    assert!(run(Command::new("sh").args(["-c", "sleep 20 & sleep 20"]), 1).unwrap_err().contains("too long"));
-    assert!(t.elapsed() < Duration::from_secs(5));
-}

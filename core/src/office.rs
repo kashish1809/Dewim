@@ -2,19 +2,15 @@
 //! Editing happens in the ONLYOFFICE desktop app (see onlyoffice.rs), and the
 //! view follows the file when it is saved there.
 
-use crate::{files, Json, Res};
+use crate::{files, tool, Json, Res};
 use std::{
     fs,
-    io::Read,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::{Mutex, MutexGuard},
-    thread,
-    time::{Duration, Instant},
 };
 
-mod crypto;
+pub(crate) mod crypto;
 
 /// LibreOffice can't run twice with one profile.
 static CONVERT: Mutex<()> = Mutex::new(());
@@ -28,50 +24,6 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-// ---- Programs ----
-
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-
-/// Run a program and return its output. After `secs` the program and
-/// everything it started is killed.
-fn run(cmd: &mut Command, secs: u64) -> Result<String, String> {
-    let name = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { format!("{name} is not installed") } else { e.to_string() })?;
-    fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
-        thread::spawn(move || {
-            let mut b = vec![];
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut b);
-            }
-            String::from_utf8_lossy(&b).trim().to_string()
-        })
-    }
-    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
-    let end = Instant::now() + Duration::from_secs(secs);
-    let status = loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(s) => break s,
-            None if Instant::now() > end => {
-                // SAFETY: plain system call on the process group made above.
-                unsafe { kill(-(child.id() as i32), 9) };
-                let _ = child.wait();
-                return Err(format!("{name} took too long and was stopped"));
-            }
-            None => thread::sleep(Duration::from_millis(30)),
-        }
-    };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    if status.success() { Ok(out) } else { Err(if err.is_empty() { out } else { err }) }
 }
 
 #[cfg(test)]
@@ -114,38 +66,50 @@ fn preview(path: &str) -> Res {
     }
     let out = dir.join(format!("{name}.tmp"));
     let _ = fs::remove_dir_all(&out);
-    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let profile: String = dir.join("profile").as_os_str().as_encoded_bytes().iter().map(|b| match b {
+    let res = convert(&path, &out, "office").and_then(|made| {
+        for old in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if old.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
+                let _ = fs::remove_file(old.path());
+            }
+        }
+        fs::rename(made, &pdf).map(|_| done).map_err(|e| e.to_string())
+    });
+    let _ = fs::remove_dir_all(&out);
+    res
+}
+
+/// Make a PDF of a document in the folder `out`. `job` is for `tool::stop`.
+pub(crate) fn to_pdf(doc: &Path, out: &Path, job: &'static str) -> Result<PathBuf, String> {
+    let _one = lock(&CONVERT);
+    convert(doc, out, job)
+}
+
+/// The caller holds CONVERT.
+fn convert(doc: &Path, out: &Path, job: &'static str) -> Result<PathBuf, String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let profile = home("XDG_CACHE_HOME", ".cache")?.join("office/profile");
+    fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
+    let profile: String = profile.as_os_str().as_encoded_bytes().iter().map(|b| match b {
         b'/' | b'.' | b'-' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => (*b as char).to_string(),
         b => format!("%{b:02X}"),
     }).collect();
-    let res = run(
+    let res = tool::run(
         Command::new("soffice")
             .arg(format!("-env:UserInstallation=file://{profile}"))
             .args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"])
-            .arg(&out)
-            .arg(&path), // absolute, so never taken for an option
+            .arg(out)
+            .arg(doc), // absolute, so never taken for an option
+        job,
         120,
     );
-    let made = fs::read_dir(&out).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| ext(p) == "pdf"));
-    let res = match (res, made) {
-        (Err(e), _) if e.contains("is not installed") => {
-            Err("LibreOffice is not installed. Run: sudo pacman -S libreoffice-fresh".to_string())
-        }
+    let made = fs::read_dir(out).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| ext(p) == "pdf"));
+    match (res, made) {
+        (Err(e), _) if e.contains("is not installed") => Err("LibreOffice is not installed. Run: sudo pacman -S libreoffice-fresh".into()),
         (Err(e), _) => Err(format!("LibreOffice could not convert this document. {e}")),
         // It also reports success when it couldn't read the file.
         (Ok(_), None) => Err("LibreOffice could not read this document.".into()),
-        (Ok(_), Some(made)) => {
-            for old in fs::read_dir(&dir).into_iter().flatten().flatten() {
-                if old.file_name().to_string_lossy().starts_with(&format!("{name}-")) {
-                    let _ = fs::remove_file(old.path());
-                }
-            }
-            fs::rename(made, &pdf).map(|_| done).map_err(|e| e.to_string())
-        }
-    };
-    let _ = fs::remove_dir_all(&out);
-    res
+        (Ok(_), Some(made)) => Ok(made),
+    }
 }
 
 #[cfg(test)]
