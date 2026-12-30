@@ -140,6 +140,8 @@ fn start(id: i64, path: &str, python: PathBuf) -> Res {
         .args(["-c", BOOT, KERNEL])
         .current_dir(dir)
         .env("PYTHONIOENCODING", "utf-8")
+        .env("DEWIM_NOTEBOOK", path)
+        .envs(crate::results::python_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -232,7 +232,7 @@ fn clean(path: &str) -> Res {
 
 // ---------- Main document ----------
 
-fn find_root(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn find_root(path: &Path) -> Result<PathBuf, String> {
     let start = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut file = start.clone();
     let mut seen = HashSet::new();
@@ -280,7 +280,7 @@ fn magic_root(line: &str) -> Option<&str> {
 }
 
 /// The line without its comment.
-fn code(line: &str) -> &str {
+pub(crate) fn code(line: &str) -> &str {
     let b = line.as_bytes();
     let end = (0..b.len()).find(|&i| b[i] == b'%' && (i == 0 || b[i - 1] != b'\\'));
     &line[..end.unwrap_or(b.len())]
