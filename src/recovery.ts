@@ -109,6 +109,7 @@ export function recover(): Promise<void> {
 
 async function find() {
   const found = await call<Found>("recovery.find", { session, root: app.root(), known: [...known] });
+  found.files = found.files.filter((f) => !known.has(f.id)); // made here while the backend was looking
   found.files.forEach((f) => known.add(f.id));
   const back: string[] = [];
   for (const f of found.files) {
