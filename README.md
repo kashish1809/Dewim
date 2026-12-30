@@ -12,6 +12,9 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim, and edit them in ONLYOFFICE with its button |
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
 | Markdown | Live preview with tables, highlighted code and maths |
+| Export | Markdown files and notebooks as PDF, Word or one HTML file, with formulas, tables, code, images and references |
+| References | Find a paper at Crossref or arXiv by title, author, DOI or arXiv number, add it to your `.bib` file and cite it |
+| Results | Numbers, tables and figures from your code show in LaTeX and Markdown reports, which update when the code runs again |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
@@ -51,6 +54,8 @@ sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd       # Neovim, plugin ic
 sudo pacman -S --needed texlive-basic texlive-latexextra texlive-binextra texlive-fontsrecommended   # LaTeX
 sudo pacman -S --needed libreoffice-fresh                    # view office documents in Dewim
 paru -S onlyoffice-bin                                       # edit them in ONLYOFFICE, with its button
+sudo pacman -S --needed pandoc-cli                           # export Markdown and notebooks
+sudo pacman -S --needed texlive-xetex texlive-latexrecommended texlive-fontsrecommended   # better PDFs from exports
 sudo pacman -S --needed ripgrep                              # faster search
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
@@ -59,6 +64,45 @@ sudo pacman -S --needed gdb                                  # debug C, C++ and 
 ### Office documents
 
 Dewim shows office documents read-only, as LibreOffice renders them. To edit one, press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
+
+### Export
+
+Press the export button above a Markdown file or a notebook, or use "Export as PDF, Word or HTML" in the command palette. What is on screen is exported, saved or not.
+
+- PDFs are made by LaTeX if XeLaTeX is installed, and by LibreOffice otherwise. In a folder you don't trust it is always LibreOffice, because a formula can make LaTeX read other files.
+- Text in Arabic, Hebrew, Hindi, Thai and similar scripts also goes through LibreOffice, which sets it correctly.
+- Images on the web are not downloaded; the document links to them.
+- Citations such as `[@key]` are filled in when the front matter names a `bibliography`.
+- SVG images need `librsvg`, PDF images need `poppler`, and WebP and AVIF images need `imagemagick`.
+
+### References
+
+"Find a paper and cite it" searches your own `.bib` file, Crossref and arXiv. The one you choose is added to the document's `.bib` file with a key like `lecun2015deep`, and cited at the cursor. A paper that is there already is cited with the key it has. Dewim sends only the words you type, with `curl`.
+
+### Reports that update themselves
+
+In a Python file or a notebook cell that Dewim runs:
+
+```python
+import dewim
+dewim.value("accuracy", 0.93, "{:.1%}")
+dewim.table("scores", rows)      # a DataFrame, a list of dicts, or rows with columns=[...]
+dewim.figure("loss", plt)        # matplotlib, a Pillow image, or the path of an image
+```
+
+"Insert result" puts one of them at the cursor: `\result{accuracy}` in LaTeX, `{{accuracy}}` in Markdown. When the code runs again, the Markdown preview refreshes and an open LaTeX document is built again (the "Build on new results" switch in the LaTeX panel turns that off). The Results panel lists every result with its value, which file made it, and where it is used. It marks those that are missing, or whose code has changed since.
+
+Everything is in plain files in the project's `results` folder, so LaTeX reports build without Dewim too. "Copy dewim.py into the project" does the same for the programs. Programs in other languages can write `results/dewim.json` themselves, and Dewim makes the LaTeX files from it in trusted folders (`python dewim.py results` does so without Dewim):
+
+```json
+{
+  "accuracy": {"type": "value", "text": "93.0%", "from": "model.R", "time": 1798628249},
+  "scores": {"type": "table", "columns": ["model", "f1"], "rows": [["A", "0.91"]], "right": [false, true]},
+  "loss": {"type": "figure", "files": ["loss.pdf", "loss.png"]}
+}
+```
+
+`from` (from the folder that holds `results`) and `time` (in seconds since 1970) are optional. Names are letters, digits and `_`, with single dots or dashes between them.
 
 ### T3 Code
 
@@ -142,6 +186,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
 - In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers).
+- In a folder you haven't trusted, exporting reads no images or references outside it, and never runs LaTeX. Scripts in the document don't reach the exported file.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License

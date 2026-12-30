@@ -14,6 +14,9 @@
 - T3 Code for coding agents
 - Running a file with its time and memory, and CPU and memory use in the status bar
 - A debugger for Python, C, C++ and Rust
+- Export of Markdown and notebooks to PDF, Word and HTML
+- Paper search at Crossref and arXiv, with clean BibTeX entries
+- Reports in LaTeX and Markdown that update when the code behind them runs
 
 ## To check on a real desktop
 
@@ -23,6 +26,8 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
 - Pull and push over SSH and HTTPS
 - Terminal copy and paste
+- Formulas in PDFs that LibreOffice makes from an export
+- Exporting with Arch's own Pandoc and LaTeX packages
 
 ## Next
 

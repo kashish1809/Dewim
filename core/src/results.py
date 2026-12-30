@@ -8,15 +8,14 @@
 A report shows them by name: \\result{accuracy} in LaTeX, after
 \\input{results/values.tex} in the preamble, and {{accuracy}} in Markdown.
 
-Everything goes to plain files in the project's results folder. results.json
+Everything goes to plain files in the project's results folder. dewim.json
 holds all of it; values.tex and the .tex, .md and image files are made from it.
-Another language can write results.json itself. Then this makes the rest:
+Another language can write dewim.json itself. Then this makes the rest:
 
     python dewim.py path/to/results
 
-The results folder is DEWIM_RESULTS if that is set. Otherwise it is the nearest
-one with a results.json, at or above the program; then "results" beside the
-nearest .git; then "results" beside the program.
+The results folder is the nearest one with a dewim.json, at or above the program;
+then "results" beside the nearest .git; then "results" beside the program.
 
 Needs only Python 3.8 or newer. This file can be copied into any project.
 """
@@ -161,15 +160,13 @@ _sources = {path: _source(path) for path in [_main_file()] if path}
 
 
 def _folder():
-    if os.environ.get("DEWIM_RESULTS"):
-        return os.path.realpath(os.environ["DEWIM_RESULTS"])
     start = os.path.dirname(_main_file() or "") or os.path.realpath(os.getcwd())
     home = os.path.realpath(os.path.expanduser("~"))
     above, folder = [], start
     while folder != home and os.path.dirname(folder) != folder:
         above.append(folder)
         folder = os.path.dirname(folder)
-    for mark in ("results/results.json", ".git"):
+    for mark in ("results/dewim.json", ".git"):
         for folder in above:
             if os.path.exists(os.path.join(folder, mark)):
                 return os.path.join(folder, "results")
@@ -220,7 +217,7 @@ def _locked(folder):
 
 
 def _read(folder):
-    path = os.path.join(folder, "results.json")
+    path = os.path.join(folder, "dewim.json")
     try:
         with open(path, encoding="utf-8") as f:
             entries = json.load(f)
@@ -274,7 +271,7 @@ def _save(name, entry, images={}, source=None):
         for file, data in images.items():
             _write(os.path.join(folder, file), data)
         lines = [f"  {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in sorted(entries.items())]
-        _write(os.path.join(folder, "results.json"), ("{\n" + ",\n".join(lines) + "\n}\n").encode())
+        _write(os.path.join(folder, "dewim.json"), ("{\n" + ",\n".join(lines) + "\n}\n").encode())
         _write_texts(folder, texts)
 
 
@@ -295,11 +292,11 @@ def _check(folder, texts):
 def _write_texts(folder, texts):
     for file, text in texts.items():
         _write(os.path.join(folder, file), text.encode())
-    os.utime(os.path.join(folder, "values.tex"))  # not older than results.json, so Dewim knows that it is up to date
+    os.utime(os.path.join(folder, "values.tex"))  # not older than dewim.json, so Dewim knows that it is up to date
 
 
 def build(folder):
-    """Make values.tex and the tables from the results.json in `folder`."""
+    """Make values.tex and the tables from the dewim.json in `folder`."""
     with _locked(folder):
         texts = _texts(_read(folder))
         _check(folder, texts)
@@ -308,7 +305,7 @@ def build(folder):
 
 # ---------- LaTeX and Markdown ----------
 
-MARK = "Made by dewim from results.json. Changes here are lost."
+MARK = "Made by dewim from dewim.json. Changes here are lost."
 TEX = {"\\": r"\textbackslash{}", "{": r"\{", "}": r"\}", "$": r"\$", "&": r"\&", "#": r"\#", "%": r"\%", "_": r"\_",
        "^": r"\textasciicircum{}", "~": r"\textasciitilde{}", "<": r"\textless{}", ">": r"\textgreater{}", "|": r"\textbar{}", '"': "''"}
 

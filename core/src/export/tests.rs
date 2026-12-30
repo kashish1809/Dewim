@@ -56,7 +56,7 @@ fn report(name: &str) -> PathBuf {
     fs::write(d.join("doc/refs.bib"), "@article{key, title={On {DNA}}, author={M{\\\"u}ller, Jo}, year=2020, journal={J}}").unwrap();
     fs::write(d.join("doc/a b.png"), from_base64(PNG).unwrap()).unwrap();
     fs::create_dir_all(d.join("results")).unwrap();
-    fs::write(d.join("results/results.json"), r#"{"acc": {"text": "93.0% & up"}, "scores": {"type": "table", "columns": ["model"], "rows": [["net_1"]]}}"#).unwrap();
+    fs::write(d.join("results/dewim.json"), r#"{"acc": {"text": "93.0% & up"}, "scores": {"type": "table", "columns": ["model"], "rows": [["net_1"]]}}"#).unwrap();
     fs::write(d.join("results/values.tex"), "").unwrap();
     d.join("doc/my report.md")
 }
@@ -201,7 +201,7 @@ fn empty_and_broken_input() {
     html(&file, "", false);
     export(&file, "", "docx", false);
     assert!(make(&file, "---\na: [\n---\nx", "html", "out", true, None, false).unwrap_err().contains("Pandoc couldn't read"));
-    // Only a results.json makes {{x}} special.
+    // Only a dewim.json makes {{x}} special.
     assert!(html(&file, "{{x}} {{y", false).0.contains("{{x}} {{y"));
     if has("xelatex") && has("soffice") {
         fs::write(d.join("doc/cut.png"), &from_base64(PNG).unwrap()[..40]).unwrap();

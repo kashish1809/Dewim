@@ -78,7 +78,7 @@ export function init(app: App): void {
       }
       if ("exists" in answer) return;
       app.toast([`Exported ${basename(answer.path)}.`, ...answer.notes].join("\n"));
-      if (chosen.format !== "html") await app.openFile(answer.path);
+      if (chosen.format !== "html" && app.root() === args.root) await app.openFile(answer.path);
     } catch (err) {
       if (message(err) !== "Stopped.") app.toast(message(err), "error");
     } finally {

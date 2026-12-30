@@ -80,7 +80,7 @@ fn helper_dir() -> Result<PathBuf, String> {
 /// The results folder for a file in `from`: the nearest one above it, as in
 /// results.py, or else one in a folder directly below `root`.
 pub fn find(from: &Path, root: Option<&Path>) -> Option<PathBuf> {
-    let results = |dir: &Path| Some(dir.join("results")).filter(|r| r.join("results.json").is_file());
+    let results = |dir: &Path| Some(dir.join("results")).filter(|r| r.join("dewim.json").is_file());
     let home = env::var_os("HOME").map(PathBuf::from);
     let above = from.ancestors().skip(1).take_while(|d| d.parent().is_some() && Some(*d) != home.as_deref());
     results(from).or_else(|| above.into_iter().find_map(results)).or_else(|| {
@@ -90,10 +90,10 @@ pub fn find(from: &Path, root: Option<&Path>) -> Option<PathBuf> {
     })
 }
 
-/// Everything in results.json. In a trusted folder, values.tex and the tables
+/// Everything in dewim.json. In a trusted folder, values.tex and the tables
 /// are made again first if another program wrote the file.
 pub fn load(folder: &Path) -> Result<Entries, String> {
-    let path = folder.join("results.json");
+    let path = folder.join("dewim.json");
     let bad = |e: String| format!("{} can't be read: {e}", path.display());
     let meta = fs::metadata(&path).map_err(|e| bad(e.to_string()))?;
     if !meta.is_file() || meta.len() > MAX_FILE {
@@ -108,7 +108,7 @@ pub fn load(folder: &Path) -> Result<Entries, String> {
     Ok(entries)
 }
 
-/// Make values.tex and the tables from results.json.
+/// Make values.tex and the tables from dewim.json.
 fn build(folder: &Path) -> Result<(), String> {
     let python = desktop_app::find(&["python3"]).ok_or("Python isn't installed. Install it with: sudo pacman -S python")?;
     let made = tool::run(Command::new(python).arg("-I").arg(helper_dir()?.join("_dewim_results.py")).arg(folder), "results", 20);
@@ -406,22 +406,22 @@ mod tests {
         let entries = load(&d.join("results")).unwrap();
         assert_eq!(entries.keys().collect::<Vec<_>>(), ["one", "plot"]);
         // A broken file is never overwritten.
-        fs::write(d.join("results/results.json"), "{broken").unwrap();
+        fs::write(d.join("results/dewim.json"), "{broken").unwrap();
         assert!(!run(&d.join("c/x.py")).status.success() && load(&d.join("results")).is_err());
-        assert_eq!(fs::read_to_string(d.join("results/results.json")).unwrap(), "{broken");
+        assert_eq!(fs::read_to_string(d.join("results/dewim.json")).unwrap(), "{broken");
         fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
     fn other_languages_write_only_the_json() {
-        let d = project("json", &[("results/results.json", r#"{"n": {"value": 12}, "p": {"text": "5 % & more"},
+        let d = project("json", &[("results/dewim.json", r#"{"n": {"value": 12}, "p": {"text": "5 % & more"},
             "t": {"type": "table", "columns": ["a"], "rows": [["x_1"], "bad", ["1", "2"]]}, "bad name": {"text": "x"},
             "f": {"type": "figure", "files": ["../../etc/x.png", "f.png"]}, "s": "not an entry", "r": {"text": "1", "from": "sim.R", "time": 1000}}"#),
             ("sim.R", ""), ("results/f.png", "")]);
         let folder = d.join("results");
         assert!(build(&folder).unwrap_err().contains("doesn't hold results"));
-        let good = fs::read_to_string(folder.join("results.json")).unwrap().replace("\"s\": \"not an entry\",", "");
-        fs::write(folder.join("results.json"), good).unwrap();
+        let good = fs::read_to_string(folder.join("dewim.json")).unwrap().replace("\"s\": \"not an entry\",", "");
+        fs::write(folder.join("dewim.json"), good).unwrap();
         build(&folder).unwrap();
         let tex = fs::read_to_string(folder.join("values.tex")).unwrap();
         assert!(tex.contains("dewim@n\\endcsname{12}") && tex.contains("{5 \\% \\& more}") && !tex.contains("bad name"), "{tex}");
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn sets_up_a_document() {
         let d = project("setup", &[
-            ("results/results.json", "{}"), ("main.tex", "\\documentclass{article}\n\\input{parts/a}\n\\begin{document}\n"), ("parts/a.tex", ""),
+            ("results/dewim.json", "{}"), ("main.tex", "\\documentclass{article}\n\\input{parts/a}\n\\begin{document}\n"), ("parts/a.tex", ""),
             ("paper/p.tex", "\\documentclass{article}\n% results/values\n\\begin{document}\n"),
         ]);
         let edits = |file: &str, open: Json| handle("setup", &obj! { "path" => text(&d.join(file)), "root" => text(&d), "open" => open });

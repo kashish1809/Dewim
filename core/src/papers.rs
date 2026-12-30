@@ -177,8 +177,7 @@ fn search(query: &str) -> Res {
         let all = words.iter().map(|w| format!("all:{w}")).collect::<Vec<_>>().join("+AND+");
         move || ask("export.arxiv.org", &format!("/api/query?max_results=8&search_query={all}"), "application/atom+xml")
     });
-    const FIELDS: &str = "DOI,title,subtitle,author,editor,issued,container-title,type,volume,issue,page,article-number,publisher,institution,ISBN";
-    let crossref = ask("api.crossref.org", &format!("/works?rows=12&select={}&query.bibliographic={}", escape(FIELDS), escape(query)), "application/json");
+    let crossref = ask("api.crossref.org", &format!("/works?rows=10&query.bibliographic={}", escape(query)), "application/json");
     let arxiv = arxiv.join().unwrap_or_else(|_| Err("arXiv's answer can't be read.".into()));
     let note = match (&crossref, &arxiv) {
         (Err(e), _) if e == tool::STOPPED => return Err(e.clone()),
