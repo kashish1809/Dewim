@@ -1284,6 +1284,12 @@ const activeEditor = () => {
   return same.find((e) => e.hasTextFocus()) ?? same[0] ?? null;
 };
 
+/** Whether a language server offers completions for this file. */
+export function completesIn(model: Model): boolean {
+  const client = clients.get(fileInfo(model)?.[0] ?? "");
+  return !!client?.ready && !!client.caps.completionProvider;
+}
+
 /** A server with none of its files open stops after this long, to give its memory back. */
 const IDLE_STOP = 5 * 60_000;
 const idle = new Map<string, number>();
