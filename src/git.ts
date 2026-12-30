@@ -449,6 +449,9 @@ export function init(app: App): void {
     const editor = M.editor.createDiffEditor(box, {
       readOnly: true, originalEditable: false, automaticLayout: true, minimap: { enabled: false },
     });
+    // Monaco 0.52 draws the menus of all editors with the services of the one it made last. A comparison takes
+    // its services with it when it closes, so let a plain editor, whose services stay, be the last one.
+    M.editor.create(h("div")).dispose();
     editor.setModel({ original, modified });
     return () => {
       editor.setModel(null); // or a comparison still at work would reach for the closed editor
