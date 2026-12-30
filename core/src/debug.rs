@@ -323,6 +323,13 @@ mod tests {
             m.get("event").as_str() == Some("exited")
         });
         assert_eq!(exited.get("body").get("exitCode").as_i64(), Some(0));
+        // GDB reads the program's output on its own, so the last of it can come after the exit.
+        while let Ok((name, p)) = c.events.recv_timeout(Duration::from_millis(700)) {
+            let m = p.get("message");
+            if name == "debug-message" && p.get("id").as_i64() == Some(c.id) && m.get("event").as_str() == Some("output") {
+                output.push_str(m.get("body").get("output").as_str().unwrap_or(""));
+            }
+        }
         let _ = handle("stop", &obj! { "id" => c.id });
         output
     }
