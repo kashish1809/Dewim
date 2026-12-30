@@ -1,0 +1,12 @@
+{
+  "id": "todo-list",
+  "name": "TODO list",
+  "version": "1.0.0",
+  "description": "Lists the TODO and FIXME comments of the open folder in a panel.",
+  "dewim": 1,
+  "permissions": ["files:read"],
+  "commands": [{ "id": "show", "title": "Show TODO comments" }],
+  "settings": [
+    { "key": "words", "title": "Words to look for", "type": "text", "default": "TODO, FIXME", "hint": "With commas between them" }
+  ]
+}

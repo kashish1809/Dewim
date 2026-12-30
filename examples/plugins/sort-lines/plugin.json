@@ -1,0 +1,14 @@
+{
+  "id": "sort-lines",
+  "name": "Sort lines",
+  "version": "1.0.0",
+  "description": "Sorts the selected lines, or all lines, and can leave out those that come twice.",
+  "dewim": 1,
+  "commands": [
+    { "id": "sort", "title": "Sort lines", "keys": "Ctrl+Alt+L" },
+    { "id": "sort-as", "title": "Sort lines by…" }
+  ],
+  "settings": [
+    { "key": "case", "title": "Small and capital letters differ", "type": "switch", "default": false }
+  ]
+}

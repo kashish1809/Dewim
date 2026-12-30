@@ -1,0 +1,10 @@
+{
+  "id": "ID",
+  "name": "NAME",
+  "version": "0.1.0",
+  "description": "My first plugin for Dewim.",
+  "main": "main.js",
+  "dewim": 1,
+  "permissions": [],
+  "commands": [{ "id": "hello", "title": "Say hello" }]
+}
