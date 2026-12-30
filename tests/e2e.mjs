@@ -318,7 +318,7 @@ await check("Imports VS Code settings and shortcuts", async () => {
   await page.keyboard.press("Enter");
   const preview = page.locator("#preview .vscode-import");
   await preview.getByText("Font size").waitFor();
-  await preview.getByText("Shortcuts that Dewim doesn't have").waitFor();
+  await preview.getByText("Shortcuts for commands that Dewim doesn't have").waitFor();
   await preview.getByRole("button", { name: "Import" }).click();
   await preview.locator(".vscode-done", { hasText: "Imported" }).waitFor();
   const saved = JSON.parse(readFileSync(join(dir, ".config", "dewim", "settings.json"), "utf8"));
