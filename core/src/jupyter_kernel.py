@@ -369,14 +369,21 @@ def run(code, count):
 
 
 def report(e):
+    try:
+        S.output(describe_error(e))
+    except Exception:  # the error's own code fails, too
+        S.output({"output_type": "error", "ename": type_name(type(e)), "evalue": "", "traceback": [f"{type_name(type(e))}: this error can't be shown"]})
+
+
+def describe_error(e):
     tb = e.__traceback__
     while tb and not tb.tb_frame.f_code.co_filename.startswith("<cell"):
         tb = tb.tb_next  # start at the cell, not at the code that runs it
     err = traceback.TracebackException(type(e), e, tb)
     err.stack = traceback.StackSummary.from_list([f for f in err.stack if f.filename != "<dewim>"])
     lines = "".join(err.format()).rstrip("\n").split("\n")
-    S.output({"output_type": "error", "ename": type(e).__name__, "evalue": str(e)[:10000],
-              "traceback": [line[:2000] for line in lines[-500:]] + hint(e)})
+    return {"output_type": "error", "ename": type(e).__name__, "evalue": str(e)[:10000],
+            "traceback": [line[:2000] for line in lines[-500:]] + hint(e)}
 
 
 running = False
