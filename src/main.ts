@@ -46,6 +46,8 @@ import * as tests from "./tests";
 import * as settings from "./settings";
 import * as autosave from "./autosave";
 import * as recovery from "./recovery";
+import * as remote from "./remote";
+import { folderName, remoteOf, shownPath } from "./remote";
 import * as system from "./system";
 import { RUNNABLE } from "./run";
 import { canBeShortcut, combo, normal } from "./keys";
@@ -160,7 +162,7 @@ function renderTabs() {
     g.el.hidden = !g.active && (tabs.length > 0 || g !== groups[0]);
     g.el.classList.toggle("focused", g === group && groups.filter((x) => x.active).length > 1);
   }
-  $("status-path").textContent = active?.path ?? root ?? "";
+  $("status-path").textContent = shownPath(active?.path ?? root ?? "");
   $("status-lang").textContent = active?.view.kind ?? "";
   $("welcome").hidden = tabs.length > 0;
   showPosition();
@@ -170,7 +172,7 @@ function tabElement(tab: Tab): HTMLElement {
   const current = tab === tab.group.active;
   const el = tab.el = h(
     "div",
-    { class: `tab${current ? " active" : ""}${isDirty(tab) ? " dirty" : ""}`, title: tab.path ?? tab.title, draggable: true },
+    { class: `tab${current ? " active" : ""}${isDirty(tab) ? " dirty" : ""}`, title: tab.path ? shownPath(tab.path) : tab.title, draggable: true },
     h("button", { role: "tab", "aria-selected": current, onclick: () => activate(tab) },
       tab.view.icon ? icon(tab.view.icon, 15) : fileIcon(tab.title, 15), h("span", {}, tab.title)),
     iconButton("x", `Close ${tab.title}`, () => closeTab(tab), "close"),
@@ -521,6 +523,7 @@ const app: App = {
   },
   trusted: () => trusted,
   askTrust,
+  openFolder,
 
   async openFile(path, line, col) {
     // Two quick clicks must not open the same file twice.
@@ -656,11 +659,18 @@ function togglePanel(id: string) {
 
 // ---------- Folder and session ----------
 
+let lastFolder = 0;
+
 async function openFolder(path: string) {
+  const mine = ++lastFolder;
+  const there = remoteOf(path);
+  if (there && !(await remote.connect(there.host))) return;
   // Asked first, so nothing starts in the new folder before we know.
-  trusted = await call<boolean>("trust.get", { root: path }).catch(() => false);
+  const known = await call<boolean>("trust.get", { root: path }).catch(() => false);
+  if (mine !== lastFolder) return; // another one was opened while this one connected
+  trusted = known;
   root = path;
-  document.title = `${basename(path)} - Dewim`;
+  document.title = `${folderName(path)}${there ? ` on ${there.host}` : ""} - Dewim`;
   showTrust();
   fire("folder", path);
   addRecent(path);
@@ -693,8 +703,8 @@ function showRecent() {
   const recent = recentFolders().filter((p) => p !== root);
   $("recent").replaceChildren(
     ...(recent.length ? [h("h2", {}, "Recent folders")] : []),
-    ...recent.map((path) => h("button", { class: "row", title: path, onclick: () => openFolder(path) },
-      icon("folder", 17), basename(path), h("small", {}, files.dirname(path)))),
+    ...recent.map((path) => h("button", { class: "row", title: shownPath(path), onclick: () => openFolder(path).catch((err) => app.toast(message(err), "error")) },
+      icon(remoteOf(path) ? "server" : "folder", 17), folderName(path), h("small", {}, shownPath(files.dirname(path))))),
   );
 }
 
@@ -706,7 +716,8 @@ function askTrust(why?: string): Promise<boolean> {
   if (!root) return Promise.resolve(false);
   if (trusted) return Promise.resolve(true);
   const folder = root;
-  asking ??= trust.askTrust(folder, why).then(async (answer) => {
+  const there = remoteOf(folder);
+  asking ??= trust.askTrust(there?.path ?? folder, why, there?.host).then(async (answer) => {
     if (answer.trust && root === folder) await setTrust(true, answer.parent ? files.dirname(folder) : folder);
     return trusted && root === folder;
   }).finally(() => (asking = null));
@@ -732,7 +743,7 @@ async function setTrust(on: boolean, where = root) {
   }
   showTrust();
   if (trusted) fire("trust", root);
-  if (on && trusted) app.toast(where === root ? "Folder trusted. Language servers can start." : `Every folder in ${basename(where)} is trusted now.`);
+  if (on && trusted) app.toast(where === root ? `Folder trusted.${remoteOf(root) ? "" : " Language servers can start."}` : `Every folder in ${basename(where)} is trusted now.`);
   if (!on) app.toast("This folder is no longer trusted. Running language servers stop when you restart Dewim.");
 }
 
@@ -746,11 +757,22 @@ function remember() {
 }
 
 /** Restore the last session, unless the command line asks for another folder. */
-async function restore(folder?: string | null) {
+async function restore(cli?: CliOpen | null) {
+  const folder = cli?.folder;
   try {
     const s = JSON.parse(localStorage.session ?? "{}");
     if (folder && folder !== s.root) return;
     const exists = async (path: string) => (await call("files.mtime", { path })) !== null;
+    const there = typeof s.root === "string" ? remoteOf(s.root) : null;
+    if (there) {
+      if (cli?.files.length) return; // these shouldn't wait for another computer
+      try {
+        await remote.connect(there.host, false);
+      } catch (err) {
+        return app.toast(`${shownPath(s.root)} wasn't opened again. ${message(err)}`);
+      }
+      if (root) return; // the user went on with another folder
+    }
     if (typeof s.root === "string" && (await exists(s.root))) {
       await openFolder(s.root);
       for (const path of s.files ?? []) if (await exists(path)) await app.openFile(path);
@@ -978,7 +1000,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent, projectCommands, tests, exporting, papers, results]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, remote, autosave, recovery, spell, snippets, graph, github, askAgent, projectCommands, tests, exporting, papers, results]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
@@ -1020,6 +1042,7 @@ async function start() {
   // After the user's shortcuts are known, so it shows theirs.
   const starts: [IconName, string, string][] = [
     ["folder-open", "Open folder", "file.open_folder"],
+    ["server", "Open folder over SSH", "ssh.open"],
     ["file-plus", "New file from a template", "file.new_from_template"],
     ["command", "Find a command", "palette.commands"],
   ];
@@ -1034,7 +1057,7 @@ async function start() {
   on<CliOpen>("cli-open", (cli) => started.then(() => openFromCli(cli)));
   const cli = await call<CliOpen>("cli.args").catch(() => null);
   // An extra window starts empty and leaves the saved session alone.
-  if (!cli?.newWindow) await restore(cli?.folder);
+  if (!cli?.newWindow) await restore(cli);
   if (cli) await openFromCli(cli);
   starting = false;
   void recovery.recover();

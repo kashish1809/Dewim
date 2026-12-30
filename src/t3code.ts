@@ -3,6 +3,7 @@
 
 import { call, openT3Window } from "./api";
 import { railApp } from "./app-button";
+import { localOnly } from "./remote";
 import type { App } from "./types";
 
 export function init(app: App) {
@@ -11,6 +12,7 @@ export function init(app: App) {
   async function open() {
     const root = app.root();
     if (!root) return app.toast("Open a folder first.");
+    if (localOnly(app, "T3 Code works")) return;
     if (!(await app.askTrust("T3 Code runs coding agents, which can run commands in this folder."))) return;
     if (opening) return;
     opening = true;

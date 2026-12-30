@@ -3,6 +3,7 @@
 
 import { call } from "./api";
 import { askWhich } from "./dialog";
+import { shownPath } from "./remote";
 import type { App } from "./types";
 
 const PAUSE = 1000;
@@ -126,7 +127,7 @@ async function find() {
   for (const folder of found.elsewhere) {
     if (told.has(folder)) continue;
     told.add(folder);
-    app.toast(`There is unsaved work from ${folder}. Open that folder to bring it back.`);
+    app.toast(`There is unsaved work from ${shownPath(folder)}. Open that folder to bring it back.`);
   }
 }
 

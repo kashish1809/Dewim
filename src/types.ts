@@ -63,6 +63,7 @@ export interface App {
   trusted(): boolean;
   /** Ask whether to trust the open folder, unless it already is; `why` says what waits for it. */
   askTrust(why?: string): Promise<boolean>;
+  openFolder(path: string): Promise<void>;
   /** Open a file in a tab; line and col start at 1. */
   openFile(path: string, line?: number, col?: number): Promise<void>;
   /** Show a view that isn't a file in a tab, or go to the tab that has this title already. */

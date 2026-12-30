@@ -33,6 +33,10 @@ interface Session {
 interface Program {
   title: string;
   cmd: string[];
+  /** Null for a program that has nothing to do with the open folder. */
+  cwd: string | null;
+  /** Close its tab when it worked. */
+  close: boolean;
   onEnd: (code: number | null) => void;
 }
 
@@ -82,8 +86,9 @@ export const runInTerminal = (path: string) => runJob({
 });
 
 let startProgram: (program: Program) => void;
-/** Run a program in the open folder, in a terminal tab of its own. Gives its exit code, or null when it was closed or didn't start. */
-export const runProgram = (title: string, cmd: string[]) => new Promise<number | null>((onEnd) => startProgram({ title, cmd, onEnd }));
+/** Run a program in a terminal tab of its own, in `cwd` if it needs a folder. Gives its exit code, or null when it was closed or didn't start. */
+export const runProgram = (title: string, cmd: string[], cwd: string | null, close = false) =>
+  new Promise<number | null>((onEnd) => startProgram({ title, cmd, cwd, close, onEnd }));
 
 /** Colours for programs in the terminal, on the dark and the light panel. */
 const DARK = {
@@ -139,8 +144,10 @@ export function init(app: App) {
       return showResult();
     }
     if (s.program) {
+      s.program.onEnd(e.code ?? null);
+      if (s.program.close && e.code === 0) return close(s);
       s.term.write(`\r\n\x1b[2m[Ended${e.code ? ` with code ${e.code}` : ""}]\x1b[0m\r\n`);
-      return s.program.onEnd(e.code ?? null);
+      return;
     }
     if (e.code === 0) return close(s);
     s.term.write(`\r\n\x1b[2m[Ended with code ${e.code ?? "unknown"}. Press Enter to start again.]\x1b[0m\r\n`);
@@ -160,7 +167,7 @@ export function init(app: App) {
       const plan = s.run ? await prepare(s, s.run) : null;
       if (s.run && !plan) return;
       const { cols, rows } = s.term;
-      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, env: plan.env ?? null, cols, rows, measure: true } : { cwd: app.root(), cmd: s.program?.cmd, cols, rows });
+      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, env: plan.env ?? null, cols, rows, measure: true } : { cwd: s.program ? s.program.cwd : app.root(), cmd: s.program?.cmd, cols, rows });
       if (s.closed) {
         call("pty.close", { id }).catch(console.error);
         return;
@@ -217,8 +224,9 @@ export function init(app: App) {
       else if (!u) parts.push(pill(run.compiled !== null ? "Didn't compile" : "Didn't start", "bad"));
       else if (run.code === 0) parts.push(pill("Finished", "good"));
       else parts.push(pill(CRASHES[run.code ?? 0] ?? `Ended with code ${run.code ?? "unknown"}`, "bad"));
-      if (u) parts.push(stat("Time", duration(u.ms)), stat("CPU time", duration(u.cpu_ms)));
-      if (u) parts.push(stat("Peak memory", u.peak_kb ? size(u.peak_kb * 1024) : "too quick to see"));
+      if (u) parts.push(stat("Time", duration(u.ms)));
+      if (u?.cpu_ms !== undefined) parts.push(stat("CPU time", duration(u.cpu_ms)));
+      if (u && "peak_kb" in u) parts.push(stat("Peak memory", u.peak_kb ? size(u.peak_kb * 1024) : "too quick to see"));
     } else {
       // Only the time changes while it runs, so that the button stays put under the pointer.
       const time = h("span");

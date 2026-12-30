@@ -25,8 +25,8 @@ function shorten(path: string, max = 46): string {
   return `…/${parts.slice(-2).join("/")}`;
 }
 
-/** Ask whether to trust `root`. `why` says what is waiting for the answer. */
-export function askTrust(root: string, why?: string): Promise<Answer> {
+/** Ask whether to trust `root`. `why` says what is waiting for the answer. `host` is the computer it is on, if not this one. */
+export function askTrust(root: string, why?: string, host?: string): Promise<Answer> {
   return new Promise((resolve) => {
     const before = document.activeElement as HTMLElement | null;
     const parent = dirname(root);
@@ -41,23 +41,23 @@ export function askTrust(root: string, why?: string): Promise<Answer> {
         h("div", { class: "trust-badge", "aria-hidden": "true" }, icon("shield", 22)),
         h("h2", { id: "trust-title" }, "Do you trust this folder?"),
         h("p", { id: "trust-lead", class: "trust-lead" },
-          "Language servers, coding agents and Git can run code from a folder, such as its build scripts and Git hooks. Trust only folders whose code you know."),
+          `${host ? "Its own commands and Git" : "Language servers, coding agents and Git"} can run code from a folder, such as its build scripts and Git hooks. Trust only folders whose code you know.`),
         h("div", { class: "trust-folder", title: root },
-          icon("folder", 18),
-          h("div", {}, h("strong", {}, basename(root)), h("small", {}, shorten(root)))),
+          icon(host ? "server" : "folder", 18),
+          h("div", {}, h("strong", {}, basename(root)), h("small", {}, host ? `On ${host}: ${shorten(root)}` : shorten(root)))),
         why ? h("p", { class: "trust-why" }, why) : null,
         h("div", { class: "trust-modes" },
           h("section", { class: "trust-mode yes" },
             h("h3", {}, "Trusted"),
             h("ul", {},
-              item("check", "Completions, errors and go to definition"),
-              item("check", "Tests and the project's own commands"),
-              item("check", "Coding agents in T3 Code"))),
+              ...(host ? [] : [item("check", "Completions, errors and go to definition")]),
+              item("check", host ? "The project's own commands" : "Tests and the project's own commands"),
+              item("check", host ? "Git hooks" : "Coding agents in T3 Code"))),
           h("section", { class: "trust-mode no" },
             h("h3", {}, "Restricted"),
             h("ul", {},
-              item("check", "Reading, editing, running and debugging"),
-              item("minus", "No language servers, agents or Git hooks")))),
+              item("check", host ? "Reading, editing and running" : "Reading, editing, running and debugging"),
+              item("minus", host ? "No project commands or Git hooks" : "No language servers, agents or Git hooks")))),
         parentBox
           ? h("label", { class: "trust-parent", for: "trust-parent" }, parentBox,
             h("span", {}, "Also trust every folder in ", h("strong", { title: parent }, basename(parent))))
