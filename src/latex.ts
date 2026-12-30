@@ -181,10 +181,11 @@ export function init(app: App): void {
   } });
 
   let saving = false; // the build command saves files itself
-  app.on("save", (path) => {
+  app.on("save", (path, auto) => {
     // A .bib file is built through the document last worked on.
     const doc = isTex(path) ? path : isBib(path) ? lastTex : null;
-    if (onSave.checked && !saving && doc) build(doc);
+    // Not after auto save, which would build half a sentence at every pause.
+    if (onSave.checked && !saving && !auto && doc) build(doc);
   });
   app.on("active", (path) => {
     if (isTex(path)) lastTex = path;

@@ -26,9 +26,17 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             fs::read(path).map(|b| base64(&b).into()).map_err(err)
         }
         "write" => {
-            let path = a.str_arg("path")?;
-            write_atomic(Path::new(path), a.str_arg("text")?.as_bytes())?;
-            Ok(mtime(Path::new(path)).into())
+            let path = Path::new(a.str_arg("path")?);
+            // `mtime` is the version the user agreed to replace; there may be a newer one by now.
+            if a.get("mtime").as_i64().is_some_and(|known| mtime(path) != Some(known)) {
+                return Err("another program changed it just now. Save again to choose what to keep.".into());
+            }
+            // Only a save that the user asked for may replace a read-only file.
+            if a.get("auto").as_bool() == Some(true) && fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+                return Err("it is read-only.".into());
+            }
+            write_atomic(path, a.str_arg("text")?.as_bytes())?;
+            Ok(mtime(path).into())
         }
         "mtime" => Ok(mtime(Path::new(a.str_arg("path")?)).into()),
         "create_file" => fs::File::options()
@@ -271,7 +279,7 @@ fn read(path: &str) -> Res {
 }
 
 /// Write to a temporary file next to the target, then rename over it, so a
-/// crash can't leave a half-written file. Keeps permissions, follows symlinks.
+/// crash or a power cut can't leave a half-written file. Keeps permissions, follows symlinks.
 #[cfg(unix)]
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
@@ -290,9 +298,13 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
         let res = f
             .write_all(data)
             .and_then(|_| mode.map_or(Ok(()), |m| f.set_permissions(fs::Permissions::from_mode(m))))
+            .and_then(|_| f.sync_all())
             .and_then(|_| fs::rename(&tmp, &target));
         if res.is_err() {
             let _ = fs::remove_file(&tmp);
+        } else if let Some(dir) = target.parent() {
+            // The new name has to reach the disk too. Not every file system can do this.
+            let _ = fs::File::open(dir).and_then(|d| d.sync_all());
         }
         return res.map_err(err);
     }
@@ -337,6 +349,33 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "new");
         assert!(!fs::symlink_metadata(&file).unwrap().is_symlink());
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_program_wrote() {
+        let dir = std::env::temp_dir().join(format!("dewim-files-mtime-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        fs::write(&file, "one").unwrap();
+        let write = |mtime: Option<i64>, auto: bool| {
+            handle("write", &obj! { "path" => file.to_string_lossy().into_owned(), "text" => "mine", "mtime" => mtime, "auto" => auto })
+        };
+        let known = mtime(&file);
+        assert!(write(known.map(|t| t - 1), false).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one");
+        let now = write(known, true).unwrap().as_i64();
+        assert_eq!((now, fs::read_to_string(&file).unwrap().as_str()), (mtime(&file), "mine"));
+        fs::set_permissions(&file, {
+            use std::os::unix::fs::PermissionsExt;
+            fs::Permissions::from_mode(0o444)
+        })
+        .unwrap();
+        assert!(write(now, true).is_err());
+        assert!(write(now, false).is_ok());
+        fs::remove_file(&file).unwrap();
+        assert!(write(now, true).is_err() && !file.exists());
+        assert!(write(None, false).is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 

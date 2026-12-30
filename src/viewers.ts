@@ -2,9 +2,9 @@
 
 import "./viewers.css";
 import { call } from "./api";
-import { newRow, parseCsv, writeCsv, type Row } from "./csv";
-import { ask } from "./dialog";
+import { newRow, parseCsv, writeCsv, type Csv, type Row } from "./csv";
 import { iconButton, type IconName } from "./icons";
+import { saveFile } from "./save";
 import { h, type App, type View } from "./types";
 
 const MIME: Record<string, string> = {
@@ -182,9 +182,10 @@ function letters(col: number): string {
 }
 
 async function createTableView(path: string): Promise<View> {
+  const parse = (text: string) => parseCsv(text, /\.tsv$/i.test(path) ? "\t" : undefined);
   const read = async () => {
     const mtime = await call<number | null>("files.mtime", { path });
-    return { mtime, csv: parseCsv(await call<string>("files.read", { path }), /\.tsv$/i.test(path) ? "\t" : undefined) };
+    return { mtime, csv: parse(await call<string>("files.read", { path })) };
   };
   let { mtime, csv } = await read();
   let row = 0;
@@ -443,13 +444,28 @@ async function createTableView(path: string): Promise<View> {
     el: h("div", { class: "viewers" }, bar, grid),
     kind: "Table",
     isDirty,
-    save: async () => {
+    save: async (auto) => {
+      if (auto && edit) return false; // someone is typing in a cell; its end is the next change
       endEdit(true);
-      const onDisk = await call<number | null>("files.mtime", { path });
-      if (onDisk !== null && onDisk !== mtime && !(await ask(`${baseName(path)} was changed by another program. Overwrite it?`, "Overwrite"))) return;
-      const last = done[done.length - 1];
-      mtime = await call<number>("files.write", { path, text: writeCsv(csv) });
+      let last: Step | undefined;
+      const now = await saveFile(path, () => ((last = done[done.length - 1]), writeCsv(csv)), mtime, auto);
+      if (now === false) return false;
+      mtime = now;
       saved = last;
+    },
+    file: {
+      text: () => writeCsv(csv),
+      mtime: () => mtime,
+      restore(text) {
+        endEdit(true);
+        const [before, after] = [csv, parse(text)];
+        const put = (next: Csv) => () => {
+          csv = next;
+          measure();
+        };
+        run(put(after), put(before));
+        draw();
+      },
     },
     focus: () => grid.focus({ preventScroll: true }),
     dispose: () => {

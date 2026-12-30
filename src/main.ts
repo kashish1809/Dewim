@@ -34,6 +34,7 @@ import * as lsp from "./lsp";
 import * as watch from "./watch";
 import * as palette from "./palette";
 import * as settings from "./settings";
+import * as autosave from "./autosave";
 import * as system from "./system";
 import { RUNNABLE } from "./run";
 import { addEditorKeys, editorCombos, type EditorKey } from "./vscode-keys";
@@ -52,8 +53,8 @@ interface Tab {
   /** Set for text files, which share their group's Monaco editor. */
   doc?: Doc;
   scroll?: monaco.editor.ICodeEditorViewState | null;
-  /** Whether the tab shows the "unsaved" dot. */
-  shownDirty?: boolean;
+  /** Its place in the tab bar. */
+  el?: HTMLElement;
 }
 
 /** One side of the split: a row of tabs with its own editor. */
@@ -153,10 +154,9 @@ function renderTabs() {
 
 function tabElement(tab: Tab): HTMLElement {
   const current = tab === tab.group.active;
-  tab.shownDirty = isDirty(tab);
-  const el = h(
+  const el = tab.el = h(
     "div",
-    { class: `tab${current ? " active" : ""}${tab.shownDirty ? " dirty" : ""}`, title: tab.path ?? tab.title, draggable: true },
+    { class: `tab${current ? " active" : ""}${isDirty(tab) ? " dirty" : ""}`, title: tab.path ?? tab.title, draggable: true },
     h("button", { role: "tab", "aria-selected": current, onclick: () => activate(tab) },
       tab === nvimTab ? icon("neovim", 15) : fileIcon(tab.title, 15), h("span", {}, tab.title)),
     iconButton("x", `Close ${tab.title}`, () => closeTab(tab), "close"),
@@ -172,6 +172,9 @@ function tabElement(tab: Tab): HTMLElement {
   allowDrop(el, null, tab);
   return el;
 }
+
+/** Update the "unsaved" dots only: drawing the bar again could lose a click or the focus. */
+const showDirty = () => tabs.forEach((t) => t.el?.classList.toggle("dirty", isDirty(t)));
 
 let dragged: Tab | null = null;
 
@@ -248,7 +251,10 @@ function activate(tab: Tab | null) {
 }
 
 function addTab(tab: Tab) {
-  tab.view.onChange = renderTabs;
+  tab.view.onChange = () => {
+    showDirty();
+    if (tab.view.file && tab.path) fire("edit", tab.path);
+  };
   tabs.push(tab);
   if (!tab.doc) {
     tab.view.el.hidden = true;
@@ -263,6 +269,10 @@ async function closeTab(tab: Tab) {
     return nvimTab.nvim.command("confirm qall").catch((err) => app.toast(message(err), "error"));
   }
   const shared = () => tab.doc && tabs.some((t) => t !== tab && t.doc === tab.doc);
+  if (!shared()) {
+    await saving.get(tab.path ?? "")?.catch(() => {});
+    if (isDirty(tab) && tab.path) await autosave.flush(tab.path);
+  }
   if (isDirty(tab) && !shared() && !(await ask(`${tab.title} has unsaved changes. Close it anyway?`, "Close without saving"))) return;
   const g = tab.group;
   const i = inGroup(g).indexOf(tab);
@@ -277,6 +287,7 @@ async function closeTab(tab: Tab) {
     if (group === g) activate(next ?? groups.find((x) => x.active)?.active ?? null);
   }
   if (last) tab.view.dispose?.();
+  if (last && tab.view.file && tab.path) fire("close", tab.path);
   if (!tab.doc) tab.view.el.remove();
   renderTabs();
   remember();
@@ -284,8 +295,9 @@ async function closeTab(tab: Tab) {
 
 // ---------- Text files (Monaco) ----------
 
-async function textTab(path: string, g: Group): Promise<Tab> {
-  const doc = await openDoc(path, onEdit);
+/** With `text`, the file is gone from the disk and this is what was in it. */
+async function textTab(path: string, g: Group, text?: string): Promise<Tab> {
+  const doc = await openDoc(path, onEdit, text);
   const tab: Tab = {
     path,
     title: basename(path),
@@ -295,7 +307,8 @@ async function textTab(path: string, g: Group): Promise<Tab> {
       el: g.editorBox,
       kind: languageName(doc),
       isDirty: () => docs.isDirty(doc),
-      save: () => docs.saveDoc(doc),
+      save: (auto) => docs.saveDoc(doc, auto),
+      file: { text: () => docs.textOf(doc), mtime: () => doc.mtime, restore: (text) => docs.setText(doc, text) },
       focus: () => tab.group.editor?.focus(),
       dispose: () => docs.closeDoc(doc),
     },
@@ -304,8 +317,9 @@ async function textTab(path: string, g: Group): Promise<Tab> {
 }
 
 function onEdit(doc: Doc) {
-  if (tabs.some((t) => t.doc === doc && t.shownDirty !== isDirty(t))) renderTabs();
+  showDirty();
   fire("change", doc.path);
+  fire("edit", doc.path);
 }
 
 const checkDisk = () => docs.checkDisk(renderTabs);
@@ -378,13 +392,13 @@ async function openNvim(): Promise<NvimView | null> {
 
 const viewers: { matches: (p: string) => boolean; create: (p: string) => Promise<View> }[] = [];
 const commands = new Map<string, Command>();
-const listeners = new Map<string, ((arg: any) => void)[]>();
+const listeners = new Map<string, ((arg: any, more?: any) => void)[]>();
 /** `box` is the panel with its heading, `el` what the feature made. */
 const panels = new Map<string, { where: "bottom" | "side"; el: HTMLElement; box: HTMLElement; tab: HTMLElement; onShow?: () => void }>();
 let closePreview: (() => void) | undefined;
 
-function fire(event: string, arg: string | null) {
-  for (const cb of listeners.get(event) ?? []) cb(arg);
+function fire(event: string, arg: string | null, more?: unknown) {
+  for (const cb of listeners.get(event) ?? []) cb(arg, more);
 }
 
 const opening = new Map<string, Promise<void>>();
@@ -427,12 +441,30 @@ async function open(path: string, line?: number, col?: number, side?: Group) {
   }
 }
 
-async function saveTab(tab: Tab) {
-  if (!tab.view.save) return;
-  await tab.view.save();
-  renderTabs();
-  fire("save", tab.path ?? nvimPath);
+/** Running saves by path. Two at once would take each other for another program. */
+const saving = new Map<string, Promise<void | false>>();
+
+async function saveTab(tab: Tab, auto = false) {
+  const { path, view } = tab;
+  if (!view.save) return;
+  const key = path ?? "";
+  const before = saving.get(key)?.catch(() => {});
+  const job = (async () => {
+    await before;
+    return !auto || isDirty(tab) ? view.save!(auto) : false;
+  })();
+  saving.set(key, job);
+  try {
+    if ((await job) === false) return;
+  } finally {
+    if (saving.get(key) === job) saving.delete(key);
+  }
+  showDirty();
+  fire("save", path ?? nvimPath, auto);
 }
+
+/** The tab for each file that can be edited as text. */
+const fileTabs = () => [...new Map(tabs.filter((t) => t.path && t.view.file).map((t) => [t.path!, t])).values()];
 
 const app: App = {
   root: () => root,
@@ -476,6 +508,10 @@ const app: App = {
     }
     if (nvimTab) await call("nvim.command", { command: "silent! wall" }).catch(() => {});
   },
+
+  openFiles: () => fileTabs().map((t) => ({
+    ...t.view.file!, path: t.path!, kind: t.doc ? "text" : t.view.kind, dirty: isDirty(t), autoSave: () => saveTab(t, true),
+  })),
 
   toast(text, kind = "info") {
     const el = h("div", { class: `toast ${kind}`, title: "Click to dismiss", onclick: () => el.remove() }, text);
@@ -546,7 +582,7 @@ const app: App = {
     closePreview = onClose;
   },
 
-  on(event: string, cb: (arg: any) => void) {
+  on(event: string, cb: (arg: any, more?: any) => void) {
     listeners.set(event, [...(listeners.get(event) ?? []), cb]);
   },
 };
@@ -899,7 +935,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
@@ -969,6 +1005,7 @@ if (inTauri) {
     if (!(e.target as Element).closest("input, textarea")) e.preventDefault();
   });
   getCurrentWindow().onCloseRequested(async (e) => {
+    await autosave.flush();
     const names = unsaved();
     if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return e.preventDefault();
     if (performance.now() - quitAt > 60_000 && (await t3code.isRunning()) && !(await ask("T3 Code is running. Quitting stops it, and any agents still working in it.", "Quit"))) return e.preventDefault();

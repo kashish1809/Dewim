@@ -141,6 +141,7 @@ function form(): HTMLElement {
       row("Tab size", number("tabSize", 4, 1, 16)),
       row("Word wrap", check("wordWrap", false)),
       row("Minimap", check("minimap", true)),
+      row("Auto save", choice("autoSave", "off", [["off", "Off"], ["pause", "After a pause"], ["leave", "On leaving"]]), "Leaving means going to another file or window"),
       row("Start in Neovim", check("neovim", false), "Open files in Neovim instead of the built-in editor"),
     ),
     group("VS Code",

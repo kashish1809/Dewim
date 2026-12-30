@@ -7,7 +7,8 @@ import { loadMonaco, M } from "./monaco";
 import { call, on } from "./api";
 import type * as Render from "./markdown-render";
 import { loadRenderer } from "./markdown";
-import { h, type App, type View } from "./types";
+import { h, type App, type EditableFile, type View } from "./types";
+import { saveFile } from "./save";
 import { ask } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
 import { duration } from "./run";
@@ -485,19 +486,32 @@ class NotebookView implements View {
 
   isDirty() { return this.version !== this.savedVersion; }
 
-  async save() {
-    const onDisk = await call<number | null>("files.mtime", { path: this.path });
-    if (onDisk !== null && onDisk !== this.mtime &&
-      !(await ask("This notebook was changed by another program. Overwrite it?", "Overwrite"))) return;
-    const version = this.version;
+  private text() {
     const cells = this.cells.map(({ data }) => {
       if (!data.outputs) return data;
       return { ...data, outputs: data.outputs.map((o) => (typeof o.text === "string" ? { ...o, text: lines(o.text) } : o)) };
     });
-    this.mtime = await call<number>("files.write", { path: this.path, text: JSON.stringify({ ...this.nb, cells }, null, 1) + "\n" });
+    return JSON.stringify({ ...this.nb, cells }, null, 1) + "\n";
+  }
+
+  async save(auto?: boolean): Promise<void | false> {
+    let version = 0;
+    const text = () => ((version = this.version), this.text());
+    const mtime = await saveFile(this.path, text, this.mtime, auto);
+    if (mtime === false) return false;
+    this.mtime = mtime;
     this.savedVersion = version;
     this.onChange?.();
   }
+
+  readonly file: EditableFile = {
+    text: () => this.text(),
+    mtime: () => this.mtime,
+    restore: (text) => {
+      this.replace(parse(text), this.mtime);
+      this.changed();
+    },
+  };
 
   /** Show what another program wrote, unless there are edits here or cells to run. */
   private async reload() {
@@ -512,7 +526,7 @@ class NotebookView implements View {
     } catch {} // unreadable just now: keep what is shown
   }
 
-  private replace(nb: Notebook, mtime: number) {
+  private replace(nb: Notebook, mtime: number | null) {
     this.nb = nb;
     this.mtime = mtime;
     const old = this.cells;

@@ -6,11 +6,33 @@ export interface View {
   /** Shown in the status bar, e.g. "PDF". */
   kind: string;
   isDirty?(): boolean;
-  save?(): Promise<void>;
+  /** Returns false when nothing was written. `auto`: nobody asked for this save, so throw instead of asking anything. */
+  save?(auto?: boolean): Promise<void | false>;
+  /** For views that edit a file as text: what recovery and replacing in files work with. */
+  file?: EditableFile;
   focus?(): void;
   dispose?(): void;
   /** Set by the app. Call it when the dirty state changes. */
   onChange?: () => void;
+}
+
+export interface EditableFile {
+  /** What saving would write. */
+  text(): string;
+  /** When the loaded file was last changed on disk; null when it wasn't there. */
+  mtime(): number | null;
+  /** Put other text in its place, as an unsaved change that can be undone. */
+  restore(text: string): void;
+}
+
+/** An open file that can be edited as text. It may show in more than one tab. */
+export interface OpenFile extends EditableFile {
+  path: string;
+  /** The view's kind, e.g. "Table". */
+  kind: string;
+  dirty: boolean;
+  /** Save it without asking anything: throws when that isn't safe. */
+  autoSave(): Promise<void>;
 }
 
 export interface Command {
@@ -39,6 +61,7 @@ export interface App {
   save(): Promise<void>;
   /** Save every changed tab. */
   saveAll(): Promise<void>;
+  openFiles(): OpenFile[];
   toast(message: string, kind?: "info" | "error"): void;
   status(text: string): void;
 
@@ -56,7 +79,11 @@ export interface App {
   /** Show an element beside the editor (PDF, Markdown preview), or null to close it. */
   setPreview(title: string, el: HTMLElement | null, onClose?: () => void): void;
 
-  on(event: "open" | "active" | "save" | "change", cb: (path: string | null) => void): void;
+  on(event: "open" | "active" | "change", cb: (path: string | null) => void): void;
+  /** `auto`: auto save did it, not the user. */
+  on(event: "save", cb: (path: string | null, auto: boolean) => void): void;
+  /** "edit": the text or the unsaved state of a file in any view changed. "close": its last tab closed. */
+  on(event: "edit" | "close", cb: (path: string) => void): void;
   on(event: "folder" | "trust", cb: (root: string) => void): void;
 }
 
