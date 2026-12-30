@@ -714,6 +714,8 @@ await check("Asks an agent about selected code from Monaco's menu", async () => 
   await line.click();
   await page.keyboard.press("Control+a");
   await line.click({ button: "right" });
+  await page.getByText("Ask an agent…").waitFor();
+  await page.waitForTimeout(300); // Monaco ignores a click right after its menu opens.
   await page.getByText("Ask an agent…").click().catch(async (err) => {
     const menu = await page.evaluate(() => [...document.querySelectorAll(".shadow-root-host")].map((e) => [...e.shadowRoot.querySelectorAll(".action-label")].map((l) => l.outerHTML.slice(0, 160))));
     throw new Error(`${err.message.split("\n")[0]}; menus ${JSON.stringify(menu)}; focus ${await page.evaluate(() => document.activeElement?.className)}; at ${JSON.stringify(await line.boundingBox())}`);
