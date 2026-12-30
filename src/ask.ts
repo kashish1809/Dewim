@@ -131,7 +131,8 @@ export function init(app: App): void {
     // Only editors for files, not those in diffs and notebooks.
     if (!e.getContainerDomNode().classList.contains("editor")) return;
     e.onDidFocusEditorText(() => (last = e));
-    (e as monaco.editor.IStandaloneCodeEditor).addAction({ id: "dewim.ask-agent", label: "Ask an agent…", contextMenuGroupId: "z_agent", run: fromEditor });
+    // Monaco ignores actions for an editor that it is still making.
+    queueMicrotask(() => (e as monaco.editor.IStandaloneCodeEditor).addAction({ id: "dewim.ask-agent", label: "Ask an agent…", contextMenuGroupId: "z_agent", run: fromEditor }));
   };
   whenMonaco(() => {
     M.editor.getEditors().forEach(watch);

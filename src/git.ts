@@ -451,6 +451,7 @@ export function init(app: App): void {
     });
     editor.setModel({ original, modified });
     return () => {
+      editor.setModel(null); // or a comparison still at work would reach for the closed editor
       editor.dispose();
       original.dispose();
       modified.dispose();

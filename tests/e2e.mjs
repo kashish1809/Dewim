@@ -86,7 +86,7 @@ const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(10000);
 const problems = [];
 // Monaco rejects work it drops when a file closes with "Canceled"; that is normal.
-page.on("pageerror", (e) => e.message !== "Canceled" && problems.push(e.message));
+page.on("pageerror", (e) => e.message !== "Canceled" && problems.push(e.message + (e.stack ?? "").split("\n").slice(1, 6).join(" ")));
 
 let failed = 0;
 async function check(name, run) {
@@ -499,7 +499,9 @@ if (spawnSync("pandoc", ["--version"]).status === 0) {
     await dialog.getByRole("button", { name: "Export" }).click();
     await until("the file", () => existsSync(file("report.html")));
     const html = onDisk("report.html");
-    for (const part of ["It is 93.0%", "[no result: nothing]", "a_b</td>", "LeCun"]) if (!html.includes(part)) throw new Error(`${part} is missing`);
+    for (const part of ["It is 93.0%", "[no result: nothing]", "a_b</td>", "LeCun"]) {
+      if (!html.includes(part)) throw new Error(`${part} is missing: ${html.slice(html.indexOf("<table"), html.indexOf("<table") + 500)}`);
+    }
   });
 } else console.log("skip  Export (Pandoc isn't installed)");
 
