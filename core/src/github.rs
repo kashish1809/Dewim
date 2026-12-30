@@ -144,7 +144,7 @@ impl Gh {
             running().insert(pid);
         });
         running().remove(&group.get());
-        let out = out.map_err(|e| format!("Couldn't start gh: {e}"))?.ok_or("GitHub didn't answer within a minute.")?;
+        let out = out.map_err(|e| format!("Couldn't start gh: {e}"))?.ok_or("GitHub didn't answer within a minute. If you were sending something, check whether it arrived before you send it again.")?;
         if out.status.success() {
             return Ok(text(&out.stdout));
         }

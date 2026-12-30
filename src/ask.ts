@@ -73,7 +73,7 @@ export function init(app: App): void {
       if (!where.value) where.value = agents[0].id;
       const note = h("small");
       where.onchange = () => (note.textContent = where.value === "t3code"
-        ? "T3 Code starts working on it at once, in a new thread, with the access that is set there."
+        ? "T3 Code starts working on it at once, in a new thread, with the access set there: full access, unless you changed it."
         : "Opens in the terminal, in this folder. What it may do without asking is up to its own settings.");
       where.onchange(new Event("change"));
       const form = h("div", { class: "ask-agent" }, question, h("label", {}, "Ask", where), note,
