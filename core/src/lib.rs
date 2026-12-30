@@ -15,6 +15,7 @@ pub mod lsp;
 pub mod nvim;
 pub mod office;
 pub mod onlyoffice;
+pub mod papers;
 pub mod pty;
 pub mod results;
 pub mod run;
@@ -67,6 +68,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "nvim" => nvim::handle(name, args),
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
+        "papers" => papers::handle(name, args),
         "pty" => pty::handle(name, args),
         "results" => results::handle(name, args),
         "run" => run::handle(name, args),

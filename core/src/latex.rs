@@ -318,6 +318,32 @@ fn includes(src: &str, dir: &Path, target: &Path) -> bool {
     })
 }
 
+/// The main document and the files it reads with \input and the like, with
+/// their text. `open` has the text of files that are open and maybe not saved.
+pub(crate) fn sources(main: &Path, open: &Json) -> Vec<(PathBuf, String)> {
+    let dir = main.parent().unwrap_or(Path::new("/"));
+    let mut found: Vec<(PathBuf, String)> = vec![];
+    let mut next = vec![main.to_path_buf()];
+    while let Some(path) = next.pop() {
+        if found.len() > 200 || found.iter().any(|(p, _)| *p == path) {
+            continue;
+        }
+        let on_disk = || Some(String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned());
+        let Some(src) = open.get(&text(&path)).as_str().map(str::to_owned).or_else(on_disk) else { continue };
+        for line in src.lines().map(code) {
+            for (at, _) in line.match_indices('\\') {
+                let Some((name, rest)) = line[at + 1..].split_once('{') else { continue };
+                if ["input", "include", "subfile"].contains(&name.trim_end()) {
+                    let file = clean_path(&dir.join(rest.split('}').next().unwrap_or("").trim().trim_matches('"')));
+                    next.extend([with_tex(&file), file].into_iter().find(|p| p.is_file()));
+                }
+            }
+        }
+        found.push((path, src));
+    }
+    found
+}
+
 // ---------- Log ----------
 
 struct Problem {

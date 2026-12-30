@@ -87,6 +87,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let name = nvim.call("nvim_buf_get_name", vec![0.into()], TIMEOUT)?;
             Ok(name.map(|n| n.text()).filter(|n| n.starts_with('/')).into())
         }
+        // What it shows now, saved or not.
+        "text" => {
+            let lines = nvim.call("nvim_buf_get_lines", vec![0.into(), 0.into(), (-1).into(), false.into()], TIMEOUT)?;
+            let lines = lines.map(|l| l.to_json()).ok_or("Neovim is busy. Answer its question first.")?;
+            let lines: Vec<&str> = lines.as_arr().unwrap_or(&[]).iter().map(|l| l.as_str().unwrap_or("")).collect();
+            Ok((lines.join("\n") + "\n").into())
+        }
         "open" => nvim.open(a.str_arg("path")?, a.get("line").as_i64(), a.get("col").as_i64()),
         "paste" => {
             let args = vec![a.str_arg("text")?.into(), true.into(), (-1).into()];
