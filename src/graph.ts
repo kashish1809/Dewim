@@ -111,7 +111,7 @@ function graphView(app: App, onClose: () => void): GraphView {
   let chosen: string | null = null;
   let other: string | null = null;
   /** Waits for the second commit to compare with this one. */
-  let comparing: string | null = null;
+  let comparing: Commit | null = null;
   /** Only the newest request may show its answer. */
   let turn = 0;
   let loading = false;
@@ -250,7 +250,7 @@ function graphView(app: App, onClose: () => void): GraphView {
       h("span", { class: "graph-time", title: new Date(c.time * 1000).toLocaleString() }, ago(c.time)));
     row.setAttribute("aria-selected", String(picked));
     row.style.top = `${i * HEIGHT}px`;
-    row.onclick = (e) => ((e.ctrlKey || e.metaKey) && chosen && chosen !== c.hash ? compare(chosen, c.hash) : pick(c.hash));
+    row.onclick = (e) => ((e.ctrlKey || e.metaKey) && chosen && chosen !== c.hash ? compare(commits[at.get(chosen)!], c) : pick(c.hash));
     row.oncontextmenu = (e) => {
       e.preventDefault();
       if (!comparing) choose(c.hash);
@@ -301,7 +301,7 @@ function graphView(app: App, onClose: () => void): GraphView {
   // ---------- One commit, or two ----------
 
   function pick(hash: string) {
-    if (comparing && comparing !== hash) compare(comparing, hash);
+    if (comparing && comparing.hash !== hash) compare(comparing, commits[at.get(hash)!]);
     else choose(hash);
   }
 
@@ -356,7 +356,7 @@ function graphView(app: App, onClose: () => void): GraphView {
     } }, "Actions", icon("down", 13));
     menu.setAttribute("aria-haspopup", "menu");
     details.replaceChildren(
-      h("div", { class: "graph-buttons" }, menu, h("button", { onclick: () => startComparing(c.hash) }, "Compare with…")),
+      h("div", { class: "graph-buttons" }, menu, h("button", { onclick: () => startComparing(c) }, "Compare with…")),
       h("h2", {}, title || "(no message)"),
       body ? h("p", { class: "graph-message" }, body) : "",
       h("dl", {},
@@ -387,30 +387,31 @@ function graphView(app: App, onClose: () => void): GraphView {
     list.focus();
   }
 
-  function startComparing(hash: string) {
-    comparing = hash;
-    note.textContent = `Click the commit to compare with ${short(hash)}, or press Enter on it. Esc cancels.`;
+  function startComparing(c: Commit) {
+    comparing = c;
+    note.textContent = `Click the commit to compare with ${short(c.hash)}, or press Enter on it. Esc cancels.`;
     list.focus();
   }
 
-  async function compare(a: string, b: string) {
+  async function compare(a: Commit, b: Commit) {
     const root = app.root();
     if (!root) return;
     if (comparing) stopComparing();
-    // From the older to the newer one, which is further up.
-    const [from, to] = at.get(a)! > at.get(b)! ? [a, b] : [b, a];
+    // From the older to the newer one, which is further up. A search in between can have left only one in the list.
+    const [i, j] = [at.get(a.hash), at.get(b.hash)];
+    const [from, to] = (i !== undefined && j !== undefined ? i > j : a.time < b.time) ? [a, b] : [b, a];
     clearTimeout(waiting);
     const mine = ++shown;
     try {
-      const changed = await call<ChangedFile[]>("graph.compare", { root, from, to });
+      const changed = await call<ChangedFile[]>("graph.compare", { root, from: from.hash, to: to.hash });
       if (mine !== shown) return;
-      chosen = b;
-      other = a;
-      const name = (hash: string) => `${short(hash)} ${commits[at.get(hash)!]?.subject ?? ""}`;
+      chosen = b.hash;
+      other = a.hash;
+      const name = (c: Commit) => `${short(c.hash)} ${c.subject}`;
       details.replaceChildren(
         h("h2", {}, "Two commits compared"),
         h("dl", {}, h("dt", {}, "From"), h("dd", {}, name(from)), h("dt", {}, "To"), h("dd", {}, name(to))),
-        ...files(changed, (f) => openDiff(f, `${short(from)} to ${short(to)}`, { commit: to, base: from })));
+        ...files(changed, (f) => openDiff(f, `${short(from.hash)} to ${short(to.hash)}`, { commit: to.hash, base: from.hash })));
       details.hidden = false;
       draw();
     } catch (err) {
@@ -420,10 +421,9 @@ function graphView(app: App, onClose: () => void): GraphView {
 
   // ---------- Actions ----------
 
-  /** Run one change at a time. The events make this view, the Git panel and open files look again. */
-  async function act<T>(cmd: string, args: Record<string, unknown>, doneText: string): Promise<T | null> {
-    const root = app.root();
-    if (!root || busy) return null;
+  /** Run one change at a time, in the folder it was asked for: another can open while a question is on screen. The events make this view, the Git panel and open files look again. */
+  async function act<T>(root: string, cmd: string, args: Record<string, unknown>, doneText: string): Promise<T | null> {
+    if (busy) return null;
     busy = true;
     try {
       const out = await call<T>(`graph.${cmd}`, { root, ...args });
@@ -445,27 +445,29 @@ function graphView(app: App, onClose: () => void): GraphView {
   const lost = (l: Loss) => `${l.commits.join("\n")}${l.count > l.commits.length ? `\nand ${count(l.count - l.commits.length, "more commit")}` : ""}`;
 
   function actionsMenu(c: Commit, x: number, y: number, back = () => list.focus()) {
+    const root = app.root();
+    if (!root) return;
     const items: MenuItem[] = [];
     const here = labels.get(c.hash) ?? [];
     const branch = refs?.branch;
     const onto = branch ?? "the current commit";
     const isHead = c.hash === refs?.head;
     const { hash } = c;
-    if (comparing && comparing !== hash) items.push([`Compare with ${short(comparing)}`, "", () => pick(hash)]);
-    else if (chosen && chosen !== hash) items.push([`Compare with ${short(chosen)}`, "", () => compare(chosen!, hash)]);
+    const first = comparing ?? (chosen ? commits[at.get(chosen)!] : null);
+    if (first && first.hash !== hash) items.push([`Compare with ${short(first.hash)}`, "", () => compare(first, c)]);
     for (const r of here) {
       const name = shortRef(r.name);
       if (kindOf(r.name) === "tags" || name === branch && kindOf(r.name) === "heads") continue;
-      items.push([`Check out ${name}`, "", () => act("checkout", { ref: r.name, hash }, `On ${name} now`)]);
+      items.push([`Check out ${name}`, "", () => act(root, "checkout", { ref: r.name, hash }, `On ${name} now`)]);
     }
     items.push(
       ["New branch here…", "", async () => {
         const name = await askText(`Name of the new branch at ${named(c)}:`, "", "Create");
-        if (name) act("create_branch", { name, hash }, `Branch ${name} created`);
+        if (name) act(root, "create_branch", { name, hash }, `Branch ${name} created`);
       }],
       ["New tag here…", "", async () => {
         const name = await askText(`Name of the new tag at ${named(c)}:`, "", "Create");
-        if (name) act("create_tag", { name, hash }, `Tag ${name} created`);
+        if (name) act(root, "create_tag", { name, hash }, `Tag ${name} created`);
       }]);
     if (!isHead) {
       const merges = here.length ? here.filter((r) => r.name !== `refs/heads/${branch}`) : [null];
@@ -473,18 +475,18 @@ function graphView(app: App, onClose: () => void): GraphView {
         const what = r ? shortRef(r.name) : short(hash);
         items.push([`Merge ${what} into ${onto}`, "", async () => {
           if (await ask(`Merge ${what} into ${onto}? This brings in every commit that ${what} has and ${onto} doesn't.`, "Merge")) {
-            act("merge", r ? { ref: r.name, hash } : { hash }, `Merged ${what}`);
+            act(root, "merge", r ? { ref: r.name, hash } : { hash }, `Merged ${what}`);
           }
         }]);
       }
       items.push([`Cherry-pick onto ${onto}`, "", async () => {
         const note = c.parents.length > 1 ? " It is a merge, so this applies everything it brought to its first parent." : "";
-        if (await ask(`Apply the changes of ${named(c)} to ${onto} as a new commit?${note}`, "Cherry-pick")) act("cherry_pick", { hash }, "Commit applied");
+        if (await ask(`Apply the changes of ${named(c)} to ${onto} as a new commit?${note}`, "Cherry-pick")) act(root, "cherry_pick", { hash }, "Commit applied");
       }]);
     }
     items.push([`Revert on ${onto}`, "", async () => {
       const note = c.parents.length > 1 ? " It is a merge, so this undoes everything it brought to its first parent." : "";
-      if (await ask(`Undo the changes of ${named(c)} with a new commit on ${onto}? The commit itself stays in the history.${note}`, "Revert")) act("revert", { hash }, "Commit reverted");
+      if (await ask(`Undo the changes of ${named(c)} with a new commit on ${onto}? The commit itself stays in the history.${note}`, "Revert")) act(root, "revert", { hash }, "Commit reverted");
     }]);
     items.push([`Reset ${onto} to here…`, "", () => resetTo(c)]);
     for (const r of here) {
@@ -505,7 +507,7 @@ function graphView(app: App, onClose: () => void): GraphView {
       const what = loss.count
         ? `Delete the branch ${name} from this computer? ${count(loss.count, "commit")} on it ${loss.count === 1 ? "is" : "are"} on no other branch or tag, and will be lost:\n\n${lost(loss)}`
         : `Delete the branch ${name} from this computer? Its commits are on other branches too, so nothing is lost.`;
-      if (await ask(what, "Delete")) act("delete_branch", { ...args, count: loss.count }, `Branch ${name} deleted`);
+      if (await ask(what, "Delete")) act(root, "delete_branch", { ...args, count: loss.count }, `Branch ${name} deleted`);
     } catch (err) {
       app.toast(message(err), "error");
     }
@@ -541,7 +543,7 @@ function graphView(app: App, onClose: () => void): GraphView {
       ];
       if (!(await ask(`Hard reset ${what} to ${short(c.hash)}?\n\n${parts.filter(Boolean).join("\n\n")}`, files.length ? "Throw away and reset" : "Hard reset"))) return;
     }
-    act("reset", { hash: c.hash, mode, key: loss.key }, `${what} is at ${short(c.hash)} now`);
+    act(root, "reset", { hash: c.hash, mode, key: loss.key }, `${what} is at ${short(c.hash)} now`);
   }
 
   // ---------- Staying up to date ----------
