@@ -24,6 +24,7 @@ import * as terminal from "./terminal";
 import * as debug from "./debug";
 import * as pdf from "./pdf";
 import * as exporting from "./export";
+import * as plugins from "./plugins";
 import * as papers from "./papers";
 import * as results from "./results";
 import * as latex from "./latex";
@@ -978,7 +979,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent, projectCommands, tests, exporting, papers, results]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent, projectCommands, tests, exporting, papers, results, plugins]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
@@ -1041,6 +1042,7 @@ async function start() {
   ready();
   showRecent();
   renderTabs();
+  plugins.load().catch((err) => app.toast(message(err), "error"));
 }
 
 const unsaved = () => [...new Set(tabs.filter(isDirty).map((t) => t.title))];
