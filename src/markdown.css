@@ -17,5 +17,6 @@
 .markdown table { border-collapse: collapse; display: block; overflow: auto; }
 .markdown th, .markdown td { padding: 7px 14px 7px 0; border-bottom: 1px solid var(--border); text-align: left; }
 .markdown th { color: var(--muted); font-weight: 500; }
+.markdown .result-number { text-align: right; font-variant-numeric: tabular-nums; }
 .markdown hr { border: 0; border-top: 1px solid var(--border); }
 .markdown li:has(> input) { list-style: none; margin-left: -20px; }

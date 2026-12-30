@@ -8,7 +8,7 @@ export interface Plan {
   /** Null when the file doesn't compile; `log` says why. */
   cmd: string[] | null;
   cwd: string;
-  /** More variables for the program's environment. */
+  /** Variables that the program gets on top of the usual ones. */
   env?: Record<string, string>;
   compiled_ms: number | null;
   log: string;

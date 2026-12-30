@@ -1,7 +1,7 @@
 //! Works out how to run a file, and compiles it first when it has to be.
 //! The program itself runs in a terminal (see pty.rs), which measures it.
 
-use crate::{desktop_app, jupyter, Json, Res};
+use crate::{desktop_app, jupyter, results, Json, Res};
 use std::{
     collections::HashMap,
     env, fs,
@@ -73,7 +73,13 @@ fn prepare(path: &Path) -> Res {
         Ok(ready(cmd, dir, None, String::new()))
     };
     match ext.as_str() {
-        "py" => Ok(ready(vec![jupyter::find_python(path).to_string_lossy().into_owned(), file.clone()], dir, None, String::new())),
+        "py" => {
+            let mut plan = ready(vec![jupyter::find_python(path).to_string_lossy().into_owned(), file.clone()], dir, None, String::new());
+            if let (Json::Obj(plan), Some((name, value))) = (&mut plan, results::python_path()) {
+                plan.insert("env".into(), obj! { name => value });
+            }
+            Ok(plan)
+        }
         "js" | "mjs" | "cjs" => with(&["node"], &[]),
         "ts" | "mts" => match program(&["bun", "tsx"]) {
             Ok(p) if p.ends_with("bun") => with(&["bun"], &["run"]),

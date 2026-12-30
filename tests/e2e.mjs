@@ -2,6 +2,7 @@
 //   npm run build && node tests/e2e.mjs
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -65,7 +66,15 @@ case "$1 $2" in
   api*) echo '[]';;
 esac`);
 
-const env = { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_STATE_HOME: join(dir, ".state"), PATH: `${programs}${delimiter}${process.env.PATH}` };
+// Stands in for Crossref and arXiv; tests/papers_online.rs in core asks the real ones.
+const papers = createServer((req, res) => {
+  const name = req.url.startsWith("/api.crossref.org/works?") ? "crossref-works.json" : req.url.startsWith("/export.arxiv.org/") ? "arxiv.xml" : null;
+  res.statusCode = name ? 200 : 404;
+  res.end(name ? readFileSync(`core/tests/papers/${name}`) : "");
+});
+await new Promise((ready) => papers.listen(0, "127.0.0.1", ready));
+
+const env = { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_STATE_HOME: join(dir, ".state"), PATH: `${programs}${delimiter}${process.env.PATH}`, DEWIM_TEST_PAPERS: `http://127.0.0.1:${papers.address().port}` };
 const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml", "--example", "devserver", "--", "dist", "1421"], {
   stdio: ["ignore", "pipe", "inherit"],
   env,
@@ -440,6 +449,60 @@ await check("Commands are found and saved ones run", async () => {
   await page.locator("#rail button[data-panel='files']").click();
 });
 
+await check("A program's results show in a Markdown report", async () => {
+  writeFileSync(file("save.py"), 'import dewim\ndewim.value("accuracy", 0.93, "{:.1%}")\ndewim.table("scores", [{"model": "a_b", "f1": 0.5}])\n');
+  writeFileSync(file("report.md"), "# Report\n\nIt is {{accuracy}} and {{nothing}}.\n\n{{scores}}\n");
+  await node("save.py").click();
+  await page.locator(".tab.active", { hasText: "save.py" }).waitFor();
+  await page.keyboard.press("F5");
+  await page.locator(".run-result", { hasText: "Finished" }).waitFor();
+  await page.locator("#bottom-tabs button", { hasText: "Results" }).click();
+  await page.locator(".results-row", { hasText: "93.0%" }).waitFor();
+  await page.locator("#bottom-close").click();
+  await node("report.md").click();
+  await page.locator(".tab.active", { hasText: "report.md" }).waitFor();
+  await page.keyboard.press("Control+Shift+v");
+  const shown = page.locator("#preview .markdown");
+  await shown.getByText("It is 93.0% and [no result: nothing].").waitFor();
+  await shown.locator("td", { hasText: "a_b" }).waitFor();
+  await page.locator("#preview-close").click();
+});
+
+await check("Inserts a result at the cursor", async () => {
+  await page.locator("#editor .view-line").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Control+Shift+p");
+  await page.keyboard.type("insert result");
+  await page.keyboard.press("Enter");
+  await page.locator(".palette-item", { hasText: "accuracy" }).click();
+  await page.keyboard.press("Control+s");
+  await until("the save", () => onDisk("report.md").trimEnd().endsWith("{{scores}}\n{{accuracy}}"));
+});
+
+await check("Finds a paper, adds it to a .bib file and cites it", async () => {
+  await page.keyboard.press("Control+Shift+p");
+  await page.keyboard.type("find a paper");
+  await page.keyboard.press("Enter");
+  await page.locator(".palette-box input").fill("deep learning");
+  await page.locator(".palette-item", { hasText: "LeCun, Bengio, Hinton" }).click();
+  await page.locator("dialog.ask", { hasText: "no bibliography yet" }).getByRole("button", { name: "Create" }).click();
+  await until("the entry", () => existsSync(file("references.bib")) && onDisk("references.bib").includes("@article{lecun2015deep,"));
+  await page.keyboard.press("Control+s");
+  await until("the citation", () => onDisk("report.md").includes("{{accuracy}}[@lecun2015deep]") && onDisk("report.md").startsWith("---\nbibliography: references.bib\n"));
+});
+
+if (spawnSync("pandoc", ["--version"]).status === 0) {
+  await check("Exports a report as HTML", async () => {
+    await page.locator(".tab-tools button[title^='Export']").click();
+    const dialog = page.locator("dialog.ask");
+    await dialog.getByRole("radio", { name: "HTML" }).click();
+    await dialog.getByRole("button", { name: "Export" }).click();
+    await until("the file", () => existsSync(file("report.html")));
+    const html = onDisk("report.html");
+    for (const part of ["It is 93.0%", "[no result: nothing]", "a_b</td>", "LeCun"]) if (!html.includes(part)) throw new Error(`${part} is missing`);
+  });
+} else console.log("skip  Export (Pandoc isn't installed)");
+
 if (spawnSync("t3", ["--version"]).status === 0) {
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
@@ -664,4 +727,5 @@ await check("No script errors", async () => {
 
 await browser.close();
 server.kill();
+papers.close();
 process.exit(failed ? 1 : 0);

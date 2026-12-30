@@ -26,14 +26,14 @@ jobs:
       - run: npm run build
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends neovim ripgrep hunspell-en-us
+          sudo apt-get install -y --no-install-recommends neovim ripgrep hunspell-en-us pandoc
       - run: npm install -g t3 || echo "::warning::t3 could not be installed"
       - run: npm test
 
   widgets:
     name: Notebook widgets
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -49,11 +49,12 @@ jobs:
   core:
     name: Core tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends neovim ripgrep
+          sudo apt-get install -y --no-install-recommends neovim ripgrep gdb pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended \
+            lmodern libreoffice-writer libreoffice-math librsvg2-bin poppler-utils fontconfig fonts-dejavu fonts-noto-cjk
       - run: cargo test 2>&1 | tee out.txt; code=${PIPESTATUS[0]}; grep -A12 panicked out.txt | sed 's/^/::error::/' || true; exit $code
         working-directory: core

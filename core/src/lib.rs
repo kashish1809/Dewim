@@ -8,6 +8,7 @@ pub mod cli;
 pub mod commands;
 pub mod debug;
 pub mod desktop_app;
+pub mod export;
 pub mod files;
 pub mod git;
 pub mod github;
@@ -18,9 +19,11 @@ pub mod lsp;
 pub mod nvim;
 pub mod office;
 pub mod onlyoffice;
+pub mod papers;
 pub mod pty;
 pub mod recovery;
 mod replace;
+pub mod results;
 pub mod run;
 pub mod search;
 pub mod settings;
@@ -29,6 +32,7 @@ pub mod spell;
 pub mod system;
 pub mod t3code;
 pub mod testing;
+mod tool;
 pub mod trust;
 pub mod vscode;
 pub mod watch;
@@ -61,6 +65,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "cli" => cli::handle(name, args),
         "commands" => commands::handle(name, args),
         "debug" => debug::handle(name, args),
+        "export" => export::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
         "github" => github::handle(name, args),
@@ -76,8 +81,10 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "nvim" => nvim::handle(name, args),
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
+        "papers" => papers::handle(name, args),
         "pty" => pty::handle(name, args),
         "recovery" => recovery::handle(name, args),
+        "results" => results::handle(name, args),
         "run" => run::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
@@ -106,6 +113,7 @@ pub fn shutdown() {
     run::shutdown();
     t3code::shutdown();
     testing::shutdown();
+    tool::shutdown();
     watch::shutdown();
 }
 

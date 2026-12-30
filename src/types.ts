@@ -55,6 +55,10 @@ export interface App {
   activeText(): string | null;
   /** Cursor in the active Monaco tab, starting at 1, or null for other views. */
   cursor(): { line: number; col: number } | null;
+  /** Whether the active tab is Neovim, which has its own text and cursor. */
+  inNeovim(): boolean;
+  /** Put text in place of the selection of the active tab, or at its cursor. */
+  insert(text: string): Promise<void>;
   /** Whether the user trusts the open folder, so programs may run code from it. */
   trusted(): boolean;
   /** Ask whether to trust the open folder, unless it already is; `why` says what waits for it. */

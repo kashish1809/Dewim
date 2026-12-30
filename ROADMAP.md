@@ -24,6 +24,9 @@
 - A debugger for Python, C, C++ and Rust, with conditions, hit counts and messages on breakpoints
 - A test panel for Python, Rust, JavaScript, TypeScript and Go
 - Saved commands, and those found in the project's files
+- Export of Markdown and notebooks to PDF, Word and HTML
+- Paper search at Crossref and arXiv, with clean BibTeX entries
+- Reports in LaTeX and Markdown that update when the code behind them runs
 
 ## To check on a real desktop
 
@@ -38,6 +41,8 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Starting a T3 Code thread, and asking Claude Code, Codex and opencode, with the real programs
 - Tests with Vitest and Jest: their reports are read as documented, but neither has been run
 - Conditions on breakpoints with GDB versions other than 15
+- Formulas in PDFs that LibreOffice makes from an export
+- Exporting with Arch's own Pandoc and LaTeX packages
 
 ## Next
 

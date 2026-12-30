@@ -1,6 +1,7 @@
 import "./latex.css";
 import { call } from "./api";
 import { createPdfView, type PdfView } from "./pdf";
+import { onResults, resultsFor } from "./results";
 import { h, type App } from "./types";
 
 interface Problem {
@@ -39,6 +40,8 @@ export function init(app: App): void {
 
   const onSave = h("input", { type: "checkbox", checked: remembered("latex.buildOnSave") === "1" });
   onSave.onchange = () => remember("latex.buildOnSave", onSave.checked ? "1" : "0");
+  const onNewResults = h("input", { type: "checkbox", checked: remembered("latex.buildOnResults") !== "0" });
+  onNewResults.onchange = () => remember("latex.buildOnResults", onNewResults.checked ? "1" : "0");
   const engine = h("select", { title: "LaTeX engine" },
     ...[["pdf", "pdfLaTeX"], ["xelatex", "XeLaTeX"], ["lualatex", "LuaLaTeX"]].map(([value, name]) => h("option", { value }, name)));
   engine.value = remembered("latex.engine") ?? "pdf";
@@ -49,7 +52,8 @@ export function init(app: App): void {
   const state = h("span", { class: "latex-state", role: "status" });
   const list = h("div", { class: "latex-list" });
   const panel = h("div", { class: "latex-panel" },
-    h("div", { class: "bar latex-bar" }, buildButton, stopButton, engine, h("label", {}, onSave, "Build on save"), state), list);
+    h("div", { class: "bar latex-bar" }, buildButton, stopButton, engine, h("label", {}, onSave, "Build on save"),
+      h("label", { title: "Build the open document again when a program saves new results for it" }, onNewResults, "Build on new results"), state), list);
   app.addPanel("bottom", "problems", "LaTeX", panel);
 
   function show(result: BuildResult) {
@@ -79,12 +83,25 @@ export function init(app: App): void {
     return path;
   }
 
+  /** The document last built, and the results it was built with. */
+  let built: { path: string; results: string } | null = null;
+  const resultsNow = async (path: string) => JSON.stringify(await resultsFor(app, path).catch(() => null));
+
+  onResults(async () => {
+    const last = built;
+    // Only for a document on show: a build opens its PDF.
+    if (!onNewResults.checked || !last || !preview?.view.el.isConnected) return;
+    if ((await resultsNow(last.path)) !== last.results && built === last) build(last.path);
+  });
+  app.on("folder", () => (built = null));
+
   async function build(path: string) {
     if (building) {
       again = path;
       return;
     }
     building = path;
+    built = { path, results: await resultsNow(path) };
     stopButton.hidden = false;
     state.textContent = "Building…";
     app.status("Building LaTeX…");

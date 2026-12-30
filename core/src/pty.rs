@@ -259,6 +259,9 @@ mod linux {
             }
             cmd.current_dir(dir);
         }
+        if let Json::Obj(vars) = a.get("env") {
+            cmd.envs(vars.iter().filter_map(|(name, value)| Some((name, value.as_str()?))));
+        }
         // Give the program its own session with this pty as its terminal, so
         // job control and Ctrl+C work. Only async-signal-safe calls in here.
         unsafe {

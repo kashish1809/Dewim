@@ -3,7 +3,7 @@
 //! debug_adapter.py, which needs only python3. C, C++ and Rust files are built
 //! with debug information and run under GDB's own adapter (GDB 14 or newer).
 
-use crate::{files, jupyter, lsp, run, testing, Json, Res};
+use crate::{files, jupyter, lsp, results, run, testing, Json, Res};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -82,7 +82,7 @@ fn start(path: &Path, test: &Json) -> Res {
     let mut configure_first = false;
     let (mut cmd, adapter, launch, compiled_ms, log) = if ext == "py" {
         let mut cmd = Command::new(jupyter::find_python(path));
-        cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8");
+        cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8").envs(results::python_path());
         let launch = if test.is_null() { obj! { "program" => file, "cwd" => dir.clone() } } else { testing::python_launch(test)? };
         (cmd, "python", launch, Json::Null, String::new())
     } else {

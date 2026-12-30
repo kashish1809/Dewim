@@ -9,7 +9,7 @@ import { basename } from "./files";
 import { addToJsonc, parseJsonc } from "./jsonc";
 import { completesIn } from "./lsp";
 import { loadMonaco, M, monacoLoaded, whenMonaco } from "./monaco";
-import { show } from "./palette";
+import { pick } from "./palette";
 import type { App } from "./types";
 import type { Changes } from "./watch";
 
@@ -192,7 +192,7 @@ async function edit() {
   await loadMonaco();
   const open = (id: string) => createFor(id).then((path) => app.openFile(path)).catch((err) => app.toast(message(err), "error"));
   const ids = [...new Set<string>(M.languages.getLanguages().map((l) => l.id))];
-  show("Snippets for which language?", "No languages",
+  pick("Snippets for which language?", "No languages",
     ids.map((id) => ({ label: languageTitle(id), run: () => open(id) })).sort((a, b) => a.label.localeCompare(b.label)));
 }
 
@@ -209,7 +209,7 @@ function insert() {
   const model = target?.getModel();
   if (!target || !model) return app.toast("Open a text file first. In Neovim, use its own snippets.");
   const list = forLanguage(model.getLanguageId());
-  show("Insert snippet", 'No snippets for this language yet. Make one with "Save selection as snippet…".', list.map((s) => ({
+  pick("Insert snippet", 'No snippets for this language yet. Make one with "Save selection as snippet…".', list.map((s) => ({
     label: s.name, hint: s.prefixes.join(", "), run: () => put(target, s.body),
   })));
 }

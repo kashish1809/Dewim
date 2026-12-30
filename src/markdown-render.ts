@@ -7,6 +7,7 @@ import katex from "katex";
 import { Marked } from "marked";
 import { loadMonaco, M } from "./monaco";
 import { call } from "./api";
+import type { Entries } from "./results";
 import { h, type App } from "./types";
 
 let app: App | null = null;
@@ -135,6 +136,9 @@ function link(a: HTMLAnchorElement, baseDir: string | null) {
 let formulas: { tex: string; display: boolean }[] = [];
 const formula = (tex: string, display: boolean) => `<span data-formula="${formulas.push({ tex, display }) - 1}"></span>`;
 
+/** The results that {{name}} can show, while a text that may use them is rendered. */
+let results: Entries | null = null;
+
 const marked = new Marked({
   gfm: true,
   async: false,
@@ -159,6 +163,17 @@ const marked = new Marked({
         return m ? { type: "mathInline", raw: m[0], text: m[1] } : undefined;
       },
       renderer: (t) => formula(t.text, t.raw.startsWith("$$")),
+    },
+    {
+      name: "result",
+      level: "inline",
+      start: (src) => src.indexOf("{{"),
+      tokenizer(src) {
+        // The names that core/src/results.py allows.
+        const m = results && /^\{\{([a-z\d](?:\w|[.-](?=[a-z\d]))*)\}\}/i.exec(src);
+        return m ? { type: "result", raw: m[0], text: m[1] } : undefined;
+      },
+      renderer: (t) => `<span data-result="${t.text}"></span>`,
     },
   ],
 });
@@ -190,15 +205,37 @@ export function typeset(el: HTMLElement) {
   }
 }
 
+/** Puts the result in place of its span. */
+function showResult(span: HTMLElement, entries: Entries) {
+  const name = span.dataset.result ?? "";
+  const r = Object.hasOwn(entries, name) ? entries[name] : undefined;
+  if (!r || (r.type === "figure" && !r.image)) {
+    span.className = "result-missing";
+    span.textContent = r ? `[no image for ${name}]` : `[no result: ${name}]`;
+  } else if (r.type === "table") {
+    const cells = (tag: "td" | "th", row: string[]) => h("tr", {}, ...row.map((c, i) => h(tag, r.right?.[i] ? { class: "result-number" } : {}, String(c))));
+    const table = h("table", {}, r.columns?.length ? h("thead", {}, cells("th", r.columns)) : null, h("tbody", {}, ...(r.rows ?? []).map((row) => cells("td", row))));
+    const p = span.parentElement;
+    (p?.localName === "p" && p.childNodes.length === 1 ? p : span).replaceWith(table);
+  } else if (r.type === "figure") {
+    const img = new DOMParser().parseFromString("<img>", "text/html").querySelector("img")!; // inert, so it loads nothing by itself
+    img.setAttribute("src", r.image!.split("/").map(encodeURIComponent).join("/"));
+    img.alt = name;
+    span.replaceWith(image(img, null));
+  } else span.replaceWith(r.text);
+}
+
 /** Render Markdown to a safe element. Relative images and links start at baseDir. */
-export function renderMarkdown(text: string, baseDir: string | null): HTMLElement {
+export function renderMarkdown(text: string, baseDir: string | null, entries: Entries | null = null): HTMLElement {
   formulas = [];
+  results = entries;
   const el = h("div", { class: "markdown" });
   el.append(safeHtml(marked.parse(text.replace(/^---\n[\s\S]*?\n---\n/, "")) as string, baseDir));
   el.querySelectorAll<HTMLElement>("span[data-formula]").forEach((span) => {
     const f = formulas[Number(span.dataset.formula)];
     if (f) math(span, f.tex, f.display);
   });
+  if (entries) el.querySelectorAll<HTMLElement>("span[data-result]").forEach((span) => showResult(span, entries));
   el.querySelectorAll<HTMLElement>("pre > code[class]").forEach((code) => highlight(code, code.className.slice(9)));
   return el;
 }

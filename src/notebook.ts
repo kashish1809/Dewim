@@ -58,6 +58,12 @@ function parse(text: string): Notebook {
 
 // ---------- Cells ----------
 
+/** The open notebooks, by path. */
+const views = new Map<string, NotebookView>();
+/** An open notebook as it would be saved, or null when it isn't open. */
+export const notebookText = (path: string) => views.get(path)?.text() ?? null;
+export const runNotebook = (path: string) => views.get(path)?.runAll();
+
 let nextUid = 1;
 
 class Cell {
@@ -218,6 +224,7 @@ class NotebookView implements View {
 
   /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
   constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
+    views.set(path, this);
     this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
     const button = (name: IconName, text: string, title: string, onclick: () => void, kind = "flat") => h("button", { class: kind, title, onclick }, icon(name, 15), h("span", {}, text));
     this.vars = new Variables(app, (question) => this.ask(question), () => this.toggleVars());
@@ -419,7 +426,7 @@ class NotebookView implements View {
     this.next();
   }
 
-  private runAll() {
+  runAll() {
     this.cells.forEach((c) => this.run(c));
   }
 
@@ -567,7 +574,7 @@ class NotebookView implements View {
 
   isDirty() { return this.version !== this.savedVersion; }
 
-  private text() {
+  text(): string {
     const cells = this.cells.map(({ data }) => {
       if (!data.outputs) return data;
       return { ...data, outputs: data.outputs.map((o) => (typeof o.text === "string" ? { ...o, text: lines(o.text) } : o)) };
@@ -636,6 +643,7 @@ class NotebookView implements View {
   dispose() {
     this.closed = true;
     if (current === this) current = null;
+    if (views.get(this.path) === this) views.delete(this.path);
     this.unlisten.forEach((f) => f());
     this.cells.forEach((c) => c.close());
     this.asks.clear();

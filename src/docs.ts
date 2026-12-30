@@ -34,6 +34,8 @@ function languageFor(path: string): string | undefined {
   return best[1];
 }
 
+export const openDocs = () => [...docs.values()];
+
 /** Open a file, or return it if it is open already. `unsaved` is the text of a file that is no longer on disk. */
 export async function openDoc(path: string, onEdit: (doc: Doc) => void, unsaved?: string): Promise<Doc> {
   const open = docs.get(path);
