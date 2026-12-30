@@ -19,8 +19,10 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
 | Debugging | Breakpoints, stepping, the call stack, variables, values on hover and a debug console, for Python (no extra packages needed), C, C++ and Rust (with GDB) |
 | Safety | Unsaved text comes back after a crash or a power cut. Auto save, if you want it: after a pause, or when you leave a file or the window |
-| Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
 | Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search and replace in files with a preview, quick open, command palette, settings, live CPU and memory use in the status bar |
+| Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live. Ask an agent about selected code, a problem or a program's output |
+| Commit graph | All branches as lanes in a tab, with diffs, search and the history of a file. Check out, branch, tag, cherry-pick, revert, merge, reset and compare from there |
+| GitHub | Pull requests and issues: read, comment, review, merge and create them, with checks and changed files |
 
 ## Install on CachyOS / Arch
 
@@ -58,6 +60,7 @@ sudo pacman -S --needed ripgrep                              # faster search, an
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
 sudo pacman -S --needed hunspell-en_us                       # spell check (or hunspell-en_gb, hunspell-de, hunspell-fr…)
+sudo pacman -S --needed github-cli                           # pull requests and issues, then: gh auth login
 ```
 
 ### Spelling
@@ -120,6 +123,17 @@ Dewim draws the standard controls itself, so widgets that bring their own JavaSc
 
 You also need at least one agent, signed in: run `claude auth login` or `codex login`. If Dewim started T3 Code, quitting Dewim stops it, and Dewim asks first. Dewim is not affiliated with T3 Tools.
 
+### Ask an agent
+
+Select some code and choose **Ask an agent…** from the right-click menu (Ctrl+Alt+Q), or press the small robot button beside a problem in the problems list or above a terminal. Dewim adds the file, the lines, the code and the error to your question, and shows you exactly what it sends. It saves your open files first, because agents read them from disk.
+
+- **T3 Code**, with its command line installed: starts a new thread in the folder at once, with the access you set in T3 Code (full access, unless you changed it). If it can't take the question, Dewim offers to copy it, for you to paste with Ctrl+V.
+- **Claude Code, Codex or opencode** in a terminal tab. Dewim never tells them to skip their own questions.
+
+### GitHub
+
+The GitHub panel (Ctrl+Alt+H) uses GitHub's own command line, `gh`, and the account you signed in to there, on github.com and on GitHub Enterprise servers. Dewim never sees your token. Comments, reviews, merges and everything else that others can see are only sent when you press their button. Pictures in comments are shown as links, as Dewim loads nothing from the web, and comments on single lines can be read but not written.
+
 **Blank window on Wayland?** Dewim works around the usual NVIDIA problem by itself. If the window still stays blank, start it like this:
 
 ```bash
@@ -150,6 +164,9 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | Ctrl+Shift+V | Markdown preview |
 | Ctrl+Alt+O | Open the document in ONLYOFFICE |
 | Ctrl+Alt+A | Open the folder in T3 Code |
+| Ctrl+Alt+Q | Ask an agent about the selected code |
+| Ctrl+Alt+G | Commit graph |
+| Ctrl+Alt+H | GitHub pull requests and issues |
 | Ctrl+T | Find a function or type in the whole project |
 | Ctrl+Shift+M | Problems |
 | Ctrl+. | Fix the problem or the misspelled word at the cursor |
@@ -196,8 +213,8 @@ The dev server listens only on your own computer. It can run programs, so stop i
 ## Security
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
-- In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers).
 - Copies of unsaved text are in `~/.local/state/dewim/backups`, readable only by you.
+- In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers). The same goes for the Git that `gh` starts.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License

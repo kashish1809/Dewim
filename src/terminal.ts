@@ -5,6 +5,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import { call, on } from "./api";
 import { fileIcon, icon, iconButton } from "./icons";
+import { askAgent } from "./ask";
 import * as debug from "./debug";
 import { duration, size, type Plan, type Usage } from "./run";
 import { h, type App } from "./types";
@@ -22,9 +23,17 @@ interface Session {
   closed: boolean;
   /** The N in "Terminal N", for a plain terminal tab. */
   number?: number;
+  /** For a tab that runs one program instead of a shell. */
+  program?: Program;
   /** For a tab that runs a file: its path, how the last run went, and a way to run it again. */
   run?: Run;
   again?: () => void;
+}
+
+interface Program {
+  title: string;
+  cmd: string[];
+  onEnd: (code: number | null) => void;
 }
 
 interface Run {
@@ -56,6 +65,10 @@ let runFile: (path: string) => void;
 /** Run a file in a terminal tab of its own, or again in the one it has. */
 export const runInTerminal = (path: string) => runFile(path);
 
+let startProgram: (program: Program) => void;
+/** Run a program in the open folder, in a terminal tab of its own. Gives its exit code, or null when it was closed or didn't start. */
+export const runProgram = (title: string, cmd: string[]) => new Promise<number | null>((onEnd) => startProgram({ title, cmd, onEnd }));
+
 /** Colours for programs in the terminal, on the dark and the light panel. */
 const DARK = {
   black: "#3a3a3a", red: "#e58e84", green: "#80bda3", yellow: "#d0a46c", blue: "#8fb3d9", magenta: "#c3a1d6", cyan: "#7fbcc2", white: "#d8d8d8",
@@ -65,6 +78,20 @@ const LIGHT = {
   black: "#1b1d1c", red: "#b0372b", green: "#1c6b48", yellow: "#85570f", blue: "#245f8f", magenta: "#7a3f96", cyan: "#176d78", white: "#5c615f",
   brightBlack: "#727775", brightRed: "#c4483b", brightGreen: "#25835a", brightYellow: "#9a6715", brightBlue: "#2f73ab", brightMagenta: "#9150b0", brightCyan: "#1f8290", brightWhite: "#1b1d1c",
 };
+
+/** What is selected in a terminal, or else its last lines. */
+function outputOf(term: Terminal): string {
+  if (term.hasSelection()) return term.getSelection().trim();
+  const buffer = term.buffer.active;
+  const lines: string[] = [];
+  for (let i = Math.max(0, buffer.length - 200); i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    // A long line goes on in the next row.
+    if (line?.isWrapped && lines.length) lines[lines.length - 1] += line.translateToString(true);
+    else lines.push(line?.translateToString(true) ?? "");
+  }
+  return lines.join("\n").trim();
+}
 
 type PtyEvent = { id: number; data?: string; code?: number | null; usage?: Usage | null };
 
@@ -77,9 +104,14 @@ export function init(app: App) {
 
   const list = h("div", { class: "terminal-tab-list", style: "display: contents" });
   const add = iconButton("plus", "New terminal", () => create());
+  const askIt = iconButton("agent", "Ask an agent about this output, or the part you selected", () => {
+    const output = active && outputOf(active.term);
+    if (output) askAgent({ path: active?.run?.path, output });
+    else app.toast("There is no output yet.");
+  });
   const body = h("div", { class: "terminal-body" });
   const result = h("div", { class: "run-result", role: "status" });
-  const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add, result), body);
+  const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add, askIt, result), body);
 
   const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -89,6 +121,10 @@ export function init(app: App) {
     if (s.run) {
       Object.assign(s.run, { state: "ended", code: e.code ?? null, usage: e.usage ?? null });
       return showResult();
+    }
+    if (s.program) {
+      s.term.write(`\r\n\x1b[2m[Ended${e.code ? ` with code ${e.code}` : ""}]\x1b[0m\r\n`);
+      return s.program.onEnd(e.code ?? null);
     }
     if (e.code === 0) return close(s);
     s.term.write(`\r\n\x1b[2m[Ended with code ${e.code ?? "unknown"}. Press Enter to start again.]\x1b[0m\r\n`);
@@ -108,7 +144,7 @@ export function init(app: App) {
       const plan = s.run ? await prepare(s, s.run) : null;
       if (s.run && !plan) return;
       const { cols, rows } = s.term;
-      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, cols, rows, measure: true } : { cwd: app.root(), cols, rows });
+      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, cols, rows, measure: true } : { cwd: app.root(), cmd: s.program?.cmd, cols, rows });
       if (s.closed) {
         call("pty.close", { id }).catch(console.error);
         return;
@@ -124,7 +160,8 @@ export function init(app: App) {
     } catch (err) {
       if (s.run) s.run.state = "ended";
       showResult();
-      s.term.write(`${err instanceof Error ? err.message : err}\r\nPress Enter to try again.\r\n`);
+      s.term.write(`${err instanceof Error ? err.message : err}\r\n${s.program ? "" : "Press Enter to try again.\r\n"}`);
+      s.program?.onEnd(null);
     } finally {
       if (--opening === 0) early.clear();
     }
@@ -206,15 +243,15 @@ export function init(app: App) {
   /** Terminals still waiting for xterm.js to load. */
   let pending = 0;
 
-  function create(path?: string) {
+  function create(path?: string, program?: Program) {
     pending++;
     loadXterm().then(
-      (x) => createWith(x, path),
+      (x) => createWith(x, path, program),
       (err) => app.toast(`The terminal didn't load: ${(err as Error).message}`, "error"),
     ).finally(() => pending--);
   }
 
-  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), path?: string) {
+  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), path?: string, program?: Program) {
     const term = new Terminal({
       fontFamily: css("--mono"),
       fontSize: 13,
@@ -232,17 +269,17 @@ export function init(app: App) {
     term.loadAddon(fit);
     // A closed terminal's number is free again: the new tab takes the lowest free one.
     let number: number | undefined;
-    if (!path) {
+    if (!path && !program) {
       const taken = new Set(sessions.map((s) => s.number));
       for (number = 1; taken.has(number); number++);
     }
-    const name = path ? path.slice(path.lastIndexOf("/") + 1) : `Terminal ${number}`;
+    const name = path ? path.slice(path.lastIndexOf("/") + 1) : program?.title ?? `Terminal ${number}`;
     const screen = h("div", { class: "terminal-screen" });
     const tab = h("div", { class: "terminal-tab" },
       h("button", { onclick: () => show(s) }, path ? fileIcon(path, 13) : icon("terminal", 13), name),
       iconButton("x", `Close ${name}`, () => close(s)),
     );
-    const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false, number };
+    const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false, number, program };
     if (path) s.run = { path, state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false };
     sessions.push(s);
     list.append(tab);
@@ -264,7 +301,8 @@ export function init(app: App) {
       clearTimeout(still);
       still = window.setTimeout(() => (term.options.cursorBlink = false), BLINK_FOR);
       if (s.id === null && !starting) {
-        if (data === "\r") start();
+        // Not a program that was started for one purpose: that would do it twice.
+        if (data === "\r" && !s.program) start();
         return;
       }
       s.input += data;
@@ -318,6 +356,11 @@ export function init(app: App) {
     if (!s.closed) s.again?.();
   };
 
+  startProgram = (program) => {
+    app.showPanel("terminal");
+    create(undefined, program);
+  };
+
   function show(s: Session) {
     active = s;
     for (const other of sessions) {
@@ -334,6 +377,7 @@ export function init(app: App) {
     s.closed = true;
     if (s.id !== null) call("pty.close", { id: s.id }).catch(console.error);
     else if (s.run?.state === "compiling") stopRun(s);
+    s.program?.onEnd(null);
     const at = sessions.indexOf(s);
     sessions.splice(at, 1);
     s.term.dispose();

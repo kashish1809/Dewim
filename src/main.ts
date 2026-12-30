@@ -18,6 +18,8 @@ import * as files from "./files";
 import * as trust from "./trust";
 import * as search from "./search";
 import * as git from "./git";
+import * as graph from "./graph";
+import * as github from "./github";
 import * as terminal from "./terminal";
 import * as debug from "./debug";
 import * as pdf from "./pdf";
@@ -25,6 +27,7 @@ import * as latex from "./latex";
 import * as office from "./office";
 import * as onlyoffice from "./onlyoffice";
 import * as t3code from "./t3code";
+import * as askAgent from "./ask";
 import * as notebook from "./notebook";
 import * as markdown from "./markdown";
 import * as media from "./viewers";
@@ -161,7 +164,7 @@ function tabElement(tab: Tab): HTMLElement {
     "div",
     { class: `tab${current ? " active" : ""}${isDirty(tab) ? " dirty" : ""}`, title: tab.path ?? tab.title, draggable: true },
     h("button", { role: "tab", "aria-selected": current, onclick: () => activate(tab) },
-      tab === nvimTab ? icon("neovim", 15) : fileIcon(tab.title, 15), h("span", {}, tab.title)),
+      tab.view.icon ? icon(tab.view.icon, 15) : fileIcon(tab.title, 15), h("span", {}, tab.title)),
     iconButton("x", `Close ${tab.title}`, () => closeTab(tab), "close"),
   );
   el.onauxclick = (e) => {
@@ -366,7 +369,7 @@ async function openNvim(): Promise<NvimView | null> {
     title: "Neovim",
     group,
     nvim,
-    view: { el, kind: "Neovim", focus: () => nvim.focus(), save: async () => void (await nvim.command("write")), dispose: () => quit() },
+    view: { el, kind: "Neovim", icon: "neovim", focus: () => nvim.focus(), save: async () => void (await nvim.command("write")), dispose: () => quit() },
   };
   const quit = () => {
     nvimTab = null;
@@ -513,6 +516,12 @@ const app: App = {
     return job;
   },
 
+  openTab(title, create) {
+    let tab = tabs.find((t) => !t.path && t.title === title);
+    if (!tab) addTab((tab = { path: null, title, group, view: create() }));
+    activate(tab);
+  },
+
   async save() {
     if (!active) return;
     try {
@@ -613,7 +622,7 @@ const app: App = {
   },
 };
 
-const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", debug: "bug", outline: "outline" };
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", github: "pr", debug: "bug", outline: "outline" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
@@ -963,7 +972,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

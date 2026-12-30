@@ -24,7 +24,8 @@ interface Status {
 }
 interface Commit { hash: string; short: string; author: string; time: number; subject: string }
 interface Stash { hash: string; time: number; subject: string }
-interface CommitInfo { message: string; files: { status: string; path: string; from?: string }[] }
+export interface ChangedFile { status: string; path: string; from?: string }
+export interface CommitInfo { message: string; files: ChangedFile[] }
 interface Branch { name: string; current: boolean }
 interface Blame { hash: string; committed: boolean; author: string; time: number; summary: string }
 interface Line { kind: " " | "-" | "+"; text: string; no_newline: boolean }
@@ -35,7 +36,7 @@ const isConflict = (f: FileState) => f.index === "U" || f.work === "U" || ["AA",
 const isStaged = (f: FileState) => !isConflict(f) && !" ?".includes(f.index);
 const isChanged = (f: FileState) => !isConflict(f) && f.work !== " ";
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 // After a rename, both names belong to the change.
 const pathsOf = (files: FileState[]) => files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path]));
 const NAMES: Record<string, string> = {
@@ -53,6 +54,23 @@ function sideName(side: "ours" | "theirs", s: Status): string {
   const here = s.branch && s.branch !== "(detached)" ? `your branch ${s.branch}` : "the current branch";
   if (s.operation === "rebase" || s.operation === "am") return side === "ours" ? "the branch you are rebasing onto" : "your commit that is being moved";
   return side === "ours" ? here : s.operation === "merge" ? "the branch being merged" : "the changes being applied";
+}
+
+type Shown = { path: string; from?: string };
+/** Which two versions to compare: a commit with its first parent or with `base`, or else the index with HEAD or the disk. */
+type Side = { staged?: boolean; commit?: string; base?: string };
+
+let showInPreview: (f: Shown, label: string, side: Side) => Promise<void>;
+/** Open the changes of a file beside the editor. */
+export const openDiff = (f: Shown, label: string, side: Side) => showInPreview(f, label, side);
+
+/** A changed file with the letter for what happened to it. */
+export function fileButton(f: { path: string; from?: string }, letter: string) {
+  const slash = f.path.lastIndexOf("/");
+  return h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
+    h("span", { class: `git-letter git-${letter === "?" ? "new" : letter === "!" ? "conflict" : letter}` }, letter),
+    h("span", { class: "git-name" }, f.path.slice(slash + 1)),
+    h("span", { class: "git-dir" }, slash > 0 ? f.path.slice(0, slash) : ""));
 }
 
 export function init(app: App): void {
@@ -214,7 +232,7 @@ export function init(app: App): void {
       h("div", { class: "git-head" }, heading("Stashes", stashes.length),
         s.files.length && log.length ? icon("plus", "Stash all changes", stash) : null),
       ...stashes.map(stashRow),
-      h("div", { class: "git-head" }, h("span", {}, "Recent commits")),
+      h("div", { class: "git-head" }, h("span", {}, "Recent commits"), icon("graph", "Show the commit graph", () => app.runCommand("graph.show"))),
       ...(log.length ? log.map(commitRow) : [h("p", { class: "git-note" }, "No commits yet")]),
     ].filter((c) => c !== null));
     el.scrollTop = scroll;
@@ -365,14 +383,6 @@ export function init(app: App): void {
       files.length ? null : h("p", { class: "git-note" }, "Nothing has changed."));
   }
 
-  function fileButton(f: { path: string; from?: string }, letter: string) {
-    const slash = f.path.lastIndexOf("/");
-    return h("button", { class: "git-open", title: `${NAMES[letter] ?? letter}: ${f.from ? `${f.from} → ` : ""}${f.path}` },
-      h("span", { class: `git-letter git-${letter === "?" ? "new" : letter === "!" ? "conflict" : letter}` }, letter),
-      h("span", { class: "git-name" }, f.path.slice(slash + 1)),
-      h("span", { class: "git-dir" }, slash > 0 ? f.path.slice(0, slash) : ""));
-  }
-
   function fileRow(f: FileState, staged: boolean): HTMLElement {
     const letter = staged ? f.index : f.work;
     const row = h("div", { class: "git-file" });
@@ -395,11 +405,8 @@ export function init(app: App): void {
     return row;
   }
 
-  type Shown = { path: string; from?: string };
-  type Side = { staged?: boolean; commit?: string };
-
-  /** Open the changes of a file beside the editor: Monaco's diff, and for files that are not committed yet also the hunks. */
-  async function openDiff(f: Shown, label: string, side: Side) {
+  /** Monaco's diff, and for files that are not committed yet also the hunks. */
+  showInPreview = async (f, label, side) => {
     const body = h("div", { class: "git-body" });
     let close = await showDiff(f, side, body);
     if (!close) return;
@@ -418,7 +425,7 @@ export function init(app: App): void {
       close?.();
       updateView = null;
     });
-  }
+  };
 
   /** Returns what to call when it goes away, or null when there is nothing to show. */
   async function showDiff(f: Shown, side: Side, body: HTMLElement): Promise<(() => void) | null> {
@@ -573,7 +580,7 @@ export function init(app: App): void {
   refresh();
 }
 
-function ago(time: number): string {
+export function ago(time: number): string {
   const seconds = Math.max(0, Date.now() / 1000 - time);
   const units: [string, number][] = [["year", 31557600], ["month", 2629800], ["day", 86400], ["hour", 3600], ["minute", 60]];
   const unit = units.find(([, size]) => seconds >= size);

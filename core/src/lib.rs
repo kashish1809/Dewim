@@ -3,11 +3,14 @@
 
 #[macro_use]
 pub mod json;
+pub mod agent;
 pub mod cli;
 pub mod debug;
 pub mod desktop_app;
 pub mod files;
 pub mod git;
+pub mod github;
+pub mod graph;
 pub mod jupyter;
 pub mod latex;
 pub mod lsp;
@@ -52,10 +55,13 @@ pub fn emit(event: &str, payload: &Json) {
 pub fn dispatch(cmd: &str, args: &Json) -> Res {
     let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
     match module {
+        "agent" => agent::handle(name, args),
         "cli" => cli::handle(name, args),
         "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
+        "github" => github::handle(name, args),
+        "graph" => graph::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
         "latex" => latex::handle(name, args),
         "lsp" => {
@@ -86,6 +92,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
 pub fn shutdown() {
     cli::shutdown(); // first, so that no later start hands its files to a closing window
     debug::shutdown();
+    github::shutdown();
     jupyter::shutdown();
     latex::shutdown();
     lsp::shutdown();

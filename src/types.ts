@@ -1,10 +1,14 @@
 // What a feature module can use. main.ts implements App.
 
+import type { IconName } from "./icons";
+
 /** Something shown in a tab in the main area. */
 export interface View {
   el: HTMLElement;
   /** Shown in the status bar, e.g. "PDF". */
   kind: string;
+  /** For the tab of a view that isn't a file. */
+  icon?: IconName;
   isDirty?(): boolean;
   /** Returns false when nothing was written. `auto`: nobody asked for this save, so throw instead of asking anything. */
   save?(auto?: boolean): Promise<void | false>;
@@ -57,6 +61,8 @@ export interface App {
   askTrust(why?: string): Promise<boolean>;
   /** Open a file in a tab; line and col start at 1. */
   openFile(path: string, line?: number, col?: number): Promise<void>;
+  /** Show a view that isn't a file in a tab, or go to the tab that has this title already. */
+  openTab(title: string, create: () => View): void;
   /** Save the active tab. */
   save(): Promise<void>;
   /** Save every changed tab. */

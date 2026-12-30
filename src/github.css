@@ -1,0 +1,55 @@
+.github { height: 100%; overflow: auto; padding: 0 8px 12px; }
+.github select, .github input { width: 100%; }
+.github-fields { display: grid; gap: 6px; padding: 0 4px 10px; }
+.github-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.github-kinds { display: flex; gap: 2px; }
+.github-kinds button { flex: 1; background: none; border-color: transparent; color: var(--muted); }
+.github-kinds button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+.github-help { padding: 2px 8px 10px; color: var(--soft); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.github-help + button { margin: 0 8px 10px; }
+.github .row { align-items: flex-start; padding: 6px 8px; }
+.github .row .icon { margin-top: 2px; }
+.github-item { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.github-item strong { color: var(--text); font-weight: 500; white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
+.github-item small { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+.icon.gh-open { color: var(--ok); }
+.icon.gh-closed, .icon.gh-draft { color: var(--muted); }
+
+.gh-page { overflow: auto; outline: none; }
+.gh-column { display: flex; flex-direction: column; gap: 14px; max-width: 900px; margin: 0 auto; padding: 22px 24px 60px; }
+.gh-page h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.3; overflow-wrap: anywhere; user-select: text; }
+.gh-page h1 small { color: var(--muted); font-size: inherit; font-weight: 400; }
+.gh-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--muted); }
+.gh-line code { font: 12px var(--mono); color: var(--soft); overflow-wrap: anywhere; }
+.gh-tabs { display: flex; gap: 2px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.gh-tabs button { background: none; border-color: transparent; color: var(--muted); }
+.gh-tabs button[aria-pressed="true"] { background: var(--selected); color: var(--text); }
+.gh-part { display: flex; flex-direction: column; gap: 12px; }
+.gh-card { border: 1px solid var(--border); border-radius: 10px; }
+.gh-card > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.gh-card > header strong { color: var(--text); font-weight: 600; }
+.gh-card > header:last-child { border-bottom: 0; }
+.gh-card > .markdown { padding: 12px 14px; font-size: 13.5px; user-select: text; }
+.gh-write { display: flex; flex-direction: column; gap: 8px; }
+.gh-write textarea { width: 100%; min-height: 90px; resize: vertical; }
+.gh-check { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 2px 4px; border-bottom: 1px solid var(--border); }
+.gh-check span:first-child { flex: none; min-width: 72px; text-align: center; }
+.gh-check strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 450; }
+.gh-file { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.gh-file summary { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 12px; background: var(--raise); cursor: pointer; }
+.gh-file summary .git-name { flex: 0 1 auto; }
+.gh-file summary .icon { flex: none; color: var(--muted); }
+.gh-file[open] summary .icon-chevron { transform: rotate(90deg); }
+.gh-added { color: var(--ok); font-variant-numeric: tabular-nums; }
+.gh-removed { color: var(--error); font-variant-numeric: tabular-nums; }
+.gh-file .git-line { grid-template-columns: 5ch 5ch 1fr; }
+.gh-section { padding: 4px 12px; background: var(--raise); color: var(--muted); font: 12px var(--mono); }
+.gh-merge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.gh-merge p { flex: 1 1 260px; color: var(--soft); }
+
+dialog.ask:has(.gh-form) { width: min(600px, 92vw); }
+.gh-form { display: flex; flex-direction: column; gap: 10px; }
+.gh-form label { display: flex; flex-direction: column; gap: 4px; color: var(--soft); font-size: 12.5px; }
+.gh-form label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 13.5px; }
+.gh-form textarea { min-height: 150px; resize: vertical; }
+dialog.ask .gh-form input[type="checkbox"] { width: 16px; }

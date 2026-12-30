@@ -19,6 +19,9 @@
 - Spell check with the hunspell dictionaries, for LaTeX, Markdown, BibTeX, text and notebooks
 - Snippets of your own and of a project, in VS Code's format
 - Interactive widgets (`ipywidgets`) in notebooks, and a table of the notebook's variables
+- A commit graph with search, file history and actions
+- GitHub pull requests and issues
+- Asking an agent about code, problems and program output
 
 ## To check on a real desktop
 
@@ -29,6 +32,8 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Pull and push over SSH and HTTPS
 - Terminal copy and paste
 - Spell check with dictionaries other than en_US; their rules are tested with small examples
+- GitHub pull requests and issues with the real `gh`
+- Starting a T3 Code thread, and asking Claude Code, Codex and opencode, with the real programs
 
 ## Next
 

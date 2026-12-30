@@ -19,7 +19,10 @@ function show(message: string, body: HTMLElement | null, answers: [value: string
           ...answers.map(([value, text], i) => h("button", { class: i === main ? "primary" : "", value }, text)))),
     );
     // Keep shortcuts and editor keys out of the dialog.
-    dialog.addEventListener("keydown", (e) => e.stopPropagation());
+    dialog.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && e.ctrlKey) dialog.querySelector<HTMLElement>("button.primary")!.click();
+    });
     dialog.onclose = () => {
       dialog.remove();
       before?.focus();
@@ -27,7 +30,7 @@ function show(message: string, body: HTMLElement | null, answers: [value: string
     };
     document.body.append(dialog);
     dialog.showModal();
-    (body ?? dialog.querySelector<HTMLElement>("button.primary")!).focus();
+    dialog.querySelector<HTMLElement>("input:not([type=radio]), input:checked, textarea, select, button.primary")!.focus();
   });
 }
 
@@ -36,6 +39,14 @@ export const ask = async (message: string, okLabel = "OK") => (await show(messag
 
 /** Ask which of several answers it is; "" when the question is put off with `later`. */
 export const askWhich = (message: string, answers: [value: string, text: string][], later: string) => show(message, null, answers, later);
+
+/** Ask with fields of your own; null when cancelled. Ctrl+Enter answers too, for fields with several lines. */
+export const askForm = async <T>(message: string, fields: HTMLElement, okLabel: string, result: () => T): Promise<T | null> =>
+  (await show(message, fields, [["ok", okLabel]])) === "ok" ? result() : null;
+
+/** A field for askForm, with its name above and a hint below. */
+export const field = (name: string, input: HTMLElement, hint = "") =>
+  h("label", { class: "ask-field" }, h("span", {}, name), input, hint ? h("small", {}, hint) : null);
 
 /** Ask for a line of text; null when cancelled. */
 export async function askText(message: string, initial = "", okLabel = "OK"): Promise<string | null> {
