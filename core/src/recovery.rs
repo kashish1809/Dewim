@@ -4,7 +4,7 @@
 //! kernel drops that lock when the process ends, however it ends, so a folder
 //! that can be locked belongs to a window that crashed or was killed.
 
-use crate::{files, settings, Json, Res};
+use crate::{files, settings, ssh, Json, Res};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, TryLockError},
@@ -130,7 +130,8 @@ impl Store {
 
     fn write(&mut self, session: &str, id: &str, mut doc: Doc, text: &str) -> Result<(), String> {
         let session = self.session(session)?;
-        if let Some(mtime) = doc.mtime {
+        // Without the file at hand there is nothing to work out; the next copy tries again.
+        if let Some(mtime) = doc.mtime.filter(|_| ssh::reachable(&doc.path)) {
             let known = session.bases.get(id).filter(|(at, _)| *at == mtime).map(|(_, hash)| hash.clone());
             doc.base = known.unwrap_or_else(|| {
                 // Changed since it was loaded: then we can't tell any more what it looked like.
@@ -183,7 +184,7 @@ impl Store {
             }
             let list = backups(&dir);
             let theirs = fs::read_to_string(dir.join("folder")).ok();
-            if let Some(theirs) = theirs.filter(|t| !list.is_empty() && Path::new(t).is_dir() && !root.is_some_and(|r| same_folder(r, t))) {
+            if let Some(theirs) = theirs.filter(|t| !list.is_empty() && (ssh::locate(t).is_some() || Path::new(t).is_dir()) && !root.is_some_and(|r| same_folder(r, t))) {
                 elsewhere.push(theirs);
                 continue;
             }

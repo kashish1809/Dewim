@@ -243,24 +243,40 @@ mod linux {
         let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
         let (program, args) = args.split_first().map_or((shell.as_str(), &[][..]), |(p, rest)| (*p, rest));
 
+        // In a folder on another computer, everything runs over there.
+        let place = a.get("cwd").as_str().and_then(crate::ssh::locate);
+
         let (master, slave) = new_pty().map_err(|e| format!("Couldn't open a terminal: {e}"))?;
         resize(&master, a)?;
         let slave2 = slave.try_clone().map_err(|e| e.to_string())?;
         let slave3 = slave.try_clone().map_err(|e| e.to_string())?;
-        let mut cmd = Command::new(program);
-        cmd.args(args).stdin(slave).stdout(slave2).stderr(slave3);
-        cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
-        if let Json::Obj(vars) = a.get("env") {
-            cmd.envs(vars.iter().filter_map(|(name, value)| Some((name, value.as_str()?))));
-        }
-        if let Some(dir) = a.get("cwd").as_str() {
-            if !std::path::Path::new(dir).is_dir() {
-                return Err(format!("Folder not found: {dir}"));
+        let mut cmd = match &place {
+            Some(place) => {
+                let env = match a.get("env") {
+                    Json::Obj(vars) => vars.iter().filter_map(|(name, value)| Some((name.as_str(), value.as_str()?))).collect(),
+                    _ => vec![],
+                };
+                let words: Vec<&str> = a.get("cmd").as_arr().unwrap_or(&[]).iter().filter_map(Json::as_str).collect();
+                place.terminal(&words, &env)?
             }
-            cmd.current_dir(dir);
-        }
-        if let Json::Obj(vars) = a.get("env") {
-            cmd.envs(vars.iter().filter_map(|(name, value)| Some((name, value.as_str()?))));
+            None => {
+                let mut cmd = Command::new(program);
+                cmd.args(args);
+                cmd
+            }
+        };
+        cmd.stdin(slave).stdout(slave2).stderr(slave3);
+        cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+        if place.is_none() {
+            if let Some(dir) = a.get("cwd").as_str() {
+                if !std::path::Path::new(dir).is_dir() {
+                    return Err(format!("Folder not found: {dir}"));
+                }
+                cmd.current_dir(dir);
+            }
+            if let Json::Obj(vars) = a.get("env") {
+                cmd.envs(vars.iter().filter_map(|(name, value)| Some((name, value.as_str()?))));
+            }
         }
         // Give the program its own session with this pty as its terminal, so
         // job control and Ctrl+C work. Only async-signal-safe calls in here.
@@ -273,6 +289,8 @@ mod linux {
         }
         // Only for programs run from the editor; a shell just needs its exit code.
         let measure = a.get("measure").as_bool() == Some(true);
+        // Of a program on another computer only the time is known.
+        let far = place.is_some();
         let start = Instant::now();
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
             ErrorKind::NotFound => format!("{program} isn't installed."),
@@ -319,7 +337,10 @@ mod linux {
         };
         thread::spawn(move || {
             read_loop(id, &pty.master, &ended);
-            let (code, usage) = waiter.join().unwrap_or((None, Json::Null));
+            let (code, mut usage) = waiter.join().unwrap_or((None, Json::Null));
+            if let (true, Json::Obj(u)) = (far, &mut usage) {
+                u.retain(|k, _| k == "ms");
+            }
             lock(&PTYS).as_mut().map(|m| m.remove(&id));
             emit("pty-exit", &obj! { "id" => id, "code" => code, "usage" => if measure { usage } else { Json::Null } });
         });

@@ -1,6 +1,6 @@
 //! Browsing, reading and changing files.
 
-use crate::{Json, Res};
+use crate::{ssh, Json, Res};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -56,6 +56,9 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         }
         "trash" => {
             let path = own_item(a)?;
+            if let Some(place) = path.to_str().and_then(ssh::locate) {
+                return ssh::trash(&place).map(|_| Json::Null);
+            }
             trash(&path, &data_home()?).map(|_| Json::Null)
         }
         "duplicate" => duplicate(&own_item(a)?).map(|p| p.to_string_lossy().into_owned().into()),
@@ -153,7 +156,7 @@ fn gio_trash(item: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn percent(path: &[u8]) -> String {
+pub(crate) fn percent(path: &[u8]) -> String {
     path.iter()
         .map(|&b| match b {
             b'/' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),

@@ -2,7 +2,7 @@
 //! reading one must not run programs that its config names. In a folder the
 //! user hasn't trusted, no git command runs them, nor the repository's hooks.
 
-use crate::{trust, Json, Res};
+use crate::{ssh, trust, Json, Res};
 use std::{
     fs,
     hash::{DefaultHasher, Hasher},
@@ -230,6 +230,13 @@ fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Durat
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C.UTF-8")
         .env("LANGUAGE", "");
+    // Git runs where the files are: over sshfs it would be slow, and hooks would run on the wrong computer.
+    let place = ssh::locate(dir);
+    let mut _turn = None;
+    if let Some(place) = &place {
+        let (there, turn) = place.wrap(&cmd)?;
+        (cmd, _turn) = (there, Some(turn));
+    }
     let out = run_program(cmd, input, limit, |_| {}).map_err(|e| match e.kind() {
         ErrorKind::NotFound => "Git is not installed. Install it with: sudo pacman -S git".to_string(),
         _ => format!("Could not start git: {e}"),
@@ -237,6 +244,9 @@ fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Durat
     let Some(out) = out else { return Err(format!("git {} took too long and was stopped.", args[0])) };
     if out.status.success() {
         return Ok(out.stdout);
+    }
+    if let (Some(place), Some(127)) = (&place, out.status.code()) {
+        return Err(format!("Git isn't installed on {}.", place.host));
     }
     let err = text(&out.stderr);
     let msg = if err.trim().is_empty() { text(&out.stdout) } else { err };
@@ -299,10 +309,16 @@ pub(crate) fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 pub(crate) fn kill_group(_pid: u32) {}
 
+/// A path that git printed, as it is here.
+fn path_here(dir: &str, out: &[u8]) -> String {
+    let path = text(out).trim_end_matches('\n').to_owned();
+    ssh::locate(dir).map_or(path.clone(), |p| p.local(&path))
+}
+
 /// Top folder of the repository, or None outside one.
 pub(crate) fn top(root: &str) -> Result<Option<String>, String> {
     match run(root, &["rev-parse", "--show-toplevel"], QUICK) {
-        Ok(out) => Ok(Some(text(&out).trim_end_matches('\n').to_owned())),
+        Ok(out) => Ok(Some(path_here(root, &out))),
         Err(e) if e.contains("not a git repository") => Ok(None),
         Err(e) => Err(e),
     }
@@ -861,8 +877,8 @@ fn refuse_rewrite(top: &str, path: &str) -> Result<(), String> {
 
 /// What git is in the middle of; also the name of the command that continues it.
 pub(crate) fn operation(top: &str) -> Result<Option<&'static str>, String> {
-    let dir = text(&run(top, &["rev-parse", "--absolute-git-dir"], QUICK)?);
-    let dir = Path::new(dir.trim_end_matches('\n'));
+    let dir = path_here(top, &run(top, &["rev-parse", "--absolute-git-dir"], QUICK)?);
+    let dir = Path::new(&dir);
     // A rebase picks commits, so it comes first.
     let marks = [
         ("rebase-apply/applying", "am"), ("rebase-apply", "rebase"), ("rebase-merge", "rebase"),

@@ -1,7 +1,7 @@
 //! Works out how to run a file, and compiles it first when it has to be.
 //! The program itself runs in a terminal (see pty.rs), which measures it.
 
-use crate::{desktop_app, jupyter, results, Json, Res};
+use crate::{desktop_app, jupyter, results, ssh, Json, Res};
 use std::{
     collections::HashMap,
     env, fs,
@@ -66,6 +66,10 @@ fn prepare(path: &Path) -> Res {
     let file = path.to_string_lossy().into_owned();
     let dir = path.parent().unwrap_or(Path::new("/"));
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if let Some(place) = ssh::locate(&file) {
+        let cmd = ["sh", "-c", &far(&ext, &place.host)?, "sh", &file].map(String::from).to_vec();
+        return Ok(ready(cmd, dir, None, String::new()));
+    }
     let with = |names: &[&str], options: &[&str]| -> Res {
         let mut cmd = vec![program(names)?];
         cmd.extend(options.iter().map(|o| o.to_string()));
@@ -111,6 +115,53 @@ fn prepare(path: &Path) -> Res {
         },
         _ => Err("Dewim doesn't know how to run this kind of file.".into()),
     }
+}
+
+/// A script that runs the file `$1` in its folder on another computer. It does there what `prepare`
+/// does here, so it finds that computer's programs, and compilers say what they have to say in the terminal.
+fn far(ext: &str, host: &str) -> Result<String, String> {
+    let with = |names: &str, line: &str| {
+        format!(
+            "for p in {names}; do command -v \"$p\" >/dev/null 2>&1 && break; p=; done\n\
+             [ -n \"$p\" ] || {{ echo \"This needs one of these on {host}: {names}\" >&2; exit 127; }}\n{line}"
+        )
+    };
+    // One folder for each source file, as `output` has here.
+    let compile = |names: &str, options: &str| {
+        let line = format!(
+            "n=$(printf %s \"$1\" | cksum | tr ' ' -); o=${{XDG_CACHE_HOME:-$HOME/.cache}}/dewim/run/$n\n\
+             mkdir -p \"$o\" || exit; o=$o/program; rm -f \"$o\"\n\"$p\" {options} || exit\nexec \"$o\""
+        );
+        with(names, &line)
+    };
+    let plain = "exec \"$p\" \"$1\"";
+    Ok(match ext {
+        "py" => "d=$PWD\nwhile [ -n \"$d\" ]; do\n  for v in .venv venv; do [ -x \"$d/$v/bin/python\" ] && exec \"$d/$v/bin/python\" \"$1\"; done\n  d=${d%/*}\ndone\n".to_owned()
+            + &with("python3 python", plain),
+        "js" | "mjs" | "cjs" => with("node", plain),
+        "ts" | "mts" => with("bun tsx node", plain),
+        "sh" | "bash" => with("bash", plain),
+        "zsh" | "fish" => with(ext, plain),
+        "rb" => with("ruby", plain),
+        "php" => with("php", plain),
+        "lua" => with("lua", plain),
+        "pl" => with("perl", plain),
+        "r" => with("Rscript", plain),
+        "jl" => with("julia", plain),
+        "hs" => with("runghc", plain),
+        "java" => with("java", plain),
+        "c" => compile("gcc clang cc", "-O2 -Wall -fdiagnostics-color=always \"$1\" -o \"$o\" -lm -pthread"),
+        "cc" | "cpp" | "cxx" => compile("g++ clang++ c++", "-O2 -Wall -std=c++20 -fdiagnostics-color=always \"$1\" -o \"$o\" -pthread"),
+        "zig" => compile("zig", "build-exe -OReleaseFast \"-femit-bin=$o\" \"$1\""),
+        "go" => with("go", "go env GOMOD | grep -q /go.mod && exec go run .\nexec go run \"$1\""),
+        "rs" => {
+            // In a Cargo project the file's own program, as far as its place tells.
+            "n=${1##*/}; n=${n%.rs}\nif cargo locate-project >/dev/null 2>&1; then\n  case $1 in\n    */src/bin/*) exec cargo run --release --bin \"$n\";;\n    \
+             */examples/*) exec cargo run --release --example \"$n\";;\n    *) exec cargo run --release;;\n  esac\nfi\n".to_owned()
+                + &compile("rustc", "--edition=2021 -O --color=always -o \"$o\" \"$1\"")
+        }
+        _ => return Err("Dewim doesn't know how to run this kind of file.".into()),
+    })
 }
 
 /// Like `prepare`, for the debugger: builds a C, C++ or Rust file with debug
@@ -209,6 +260,37 @@ mod tests {
 
     fn has(name: &str) -> bool {
         program(&[name]).is_ok()
+    }
+
+    #[test]
+    fn runs_files_on_another_computer() {
+        let dir = env::temp_dir().join(format!("dewim run far {}", std::process::id()));
+        fs::create_dir_all(dir.join("proj/src/bin")).unwrap();
+        let go = |name: &str, text: &str| {
+            let p = dir.join(name);
+            fs::write(&p, text).unwrap();
+            let script = far(p.extension().unwrap().to_str().unwrap(), "box").unwrap();
+            let out = Command::new("sh").args(["-c", &script, "sh"]).arg(&p).current_dir(p.parent().unwrap())
+                .env("XDG_CACHE_HOME", dir.join("cache")).output().unwrap();
+            (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.status.code())
+        };
+        assert_eq!(go("it's $me.py", "print('py')").0, "py\n");
+        assert_eq!(go("-x.sh", "echo ${0##*/}; exit 3"), ("-x.sh\n".into(), "".into(), Some(3)));
+        if has("gcc") {
+            assert_eq!(go("a b.c", "#include <stdio.h>\nint main(){puts(\"c\");}").0, "c\n");
+            let bad = go("a b.c", "int main(){ return x; }");
+            assert!(bad.0.is_empty() && bad.1.contains("undeclared") && bad.2 == Some(1));
+        }
+        if has("cargo") {
+            fs::write(dir.join("proj/Cargo.toml"), "[package]\nname=\"p\"\nversion=\"0.1.0\"\nedition=\"2021\"\n").unwrap();
+            assert_eq!(go("proj/src/bin/two.rs", "fn main(){println!(\"two\")}").0, "two\n");
+        }
+        // The project's own Python, from a folder below.
+        fs::create_dir_all(dir.join(".venv/bin")).unwrap();
+        std::os::unix::fs::symlink("/bin/echo", dir.join(".venv/bin/python")).unwrap();
+        assert!(go("proj/x.py", "").0.ends_with("proj/x.py\n"));
+        assert!(far("txt", "box").is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Search in files with ripgrep, or a plain literal search without it.
 
-use crate::{files::HIDDEN, replace, Json, Res};
+use crate::{files::HIDDEN, replace, ssh, Json, Res};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -212,6 +212,14 @@ fn rg(root: &Path) -> Command {
     c
 }
 
+/// ripgrep on the computer that has the files, if it is installed there. Reading them all from here is slow, but works.
+fn near_files(root: &Path, c: Command) -> std::io::Result<(Command, Option<ssh::Turn>)> {
+    let Some(place) = root.to_str().and_then(ssh::locate).filter(|p| p.has_rg()) else { return Ok((c, None)) };
+    let (mut c, turn) = place.wrap(&c).map_err(std::io::Error::other)?;
+    c.stdin(Stdio::null()).stdout(Stdio::piped());
+    Ok((c, Some(turn)))
+}
+
 /// What makes ripgrep look for the query the same way every time.
 pub(crate) fn rg_query(c: &mut Command, q: &Query) {
     c.arg(if q.case { "-s" } else { "-i" });
@@ -226,7 +234,9 @@ fn with_rg(root: &Path, q: &Query, id: u64, found: &mut Found) -> std::io::Resul
     let mut c = rg(root);
     c.args(["--json", "--max-filesize", "5M"]);
     rg_query(&mut c, q);
-    let mut child = c.args(["--", q.text, "."]).stderr(Stdio::piped()).spawn()?;
+    c.args(["--", q.text, "."]);
+    let (mut c, _turn) = near_files(root, c)?;
+    let mut child = c.stderr(Stdio::piped()).spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
     {
         let mut slot = CHILD.lock().unwrap_or_else(|e| e.into_inner());
@@ -362,7 +372,10 @@ fn files(root: &Path) -> Vec<String> {
 }
 
 fn rg_files(root: &Path) -> std::io::Result<Vec<String>> {
-    let mut child = rg(root).args(["--files", "-0"]).stderr(Stdio::null()).spawn()?;
+    let mut c = rg(root);
+    c.args(["--files", "-0"]);
+    let (mut c, _turn) = near_files(root, c)?;
+    let mut child = c.stderr(Stdio::null()).spawn()?;
     let mut list = Vec::new();
     if let Some(out) = child.stdout.take() {
         for name in BufReader::new(out).split(0).map_while(Result::ok).take(MAX_FILES) {
