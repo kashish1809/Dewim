@@ -11,6 +11,7 @@ import { activeEditor } from "./lsp";
 import { M, whenMonaco } from "./monaco";
 import { drawPanel } from "./plugin-panel";
 import { workerScript } from "./plugin-runtime";
+import { remoteOf } from "./remote";
 import { getSetting, onSetting } from "./settings";
 import { h, type App } from "./types";
 
@@ -388,6 +389,7 @@ method("run", async (p, program, args, options) => {
     seconds: seconds === undefined ? 30 : whole(seconds, "seconds"),
   };
   if (!p.info.programs.includes(job.program)) throw new Error(`${job.program} isn't among the "programs" in plugin.json.`);
+  if (remoteOf(job.root)) throw new Error("Programs of plugins work only in folders on this computer.");
   if (p.programs >= 4) throw new Error("A plugin can run 4 programs at once.");
   if (!app.trusted() && !p.refused) {
     // Asked once: a plugin can't go on until the user gives in.

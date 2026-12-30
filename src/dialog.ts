@@ -3,6 +3,11 @@
 
 import { h } from "./types";
 
+/** After a dialog: the focus goes back, unless it's somewhere by now. "close" comes a moment later, when the user may be typing in the palette. */
+export function giveBack(before: HTMLElement | null) {
+  if (!document.activeElement || document.activeElement === document.body) before?.focus();
+}
+
 /** Each answer is a value and its button; the last one is the main one. Resolves to "" when cancelled. */
 function show(message: string, body: HTMLElement | null, answers: [value: string, text: string][], cancel = "Cancel"): Promise<string> {
   return new Promise((resolve) => {
@@ -25,7 +30,7 @@ function show(message: string, body: HTMLElement | null, answers: [value: string
     });
     dialog.onclose = () => {
       dialog.remove();
-      before?.focus();
+      giveBack(before);
       resolve(dialog.returnValue);
     };
     document.body.append(dialog);

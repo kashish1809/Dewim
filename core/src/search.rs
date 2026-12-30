@@ -296,6 +296,9 @@ fn add_event(found: &mut Found, q: &Query, line: &str, name: Option<&str>) -> bo
     let d = e.get("data");
     let Some(path) = name.or(d.get("path").get("text").as_str()) else { return true };
     let path = path.strip_prefix("./").unwrap_or(path);
+    if ssh::climbs(path) {
+        return true; // another computer's ripgrep may say anything
+    }
     let number = |j: &Json, k| j.get(k).as_i64().unwrap_or(0) as usize;
     match (e.get("type").as_str(), d.get("lines").get("text").as_str()) {
         (Some("match"), Some(text)) => {
@@ -379,7 +382,7 @@ fn rg_files(root: &Path) -> std::io::Result<Vec<String>> {
     let mut list = Vec::new();
     if let Some(out) = child.stdout.take() {
         for name in BufReader::new(out).split(0).map_while(Result::ok).take(MAX_FILES) {
-            list.extend(String::from_utf8(name).ok());
+            list.extend(String::from_utf8(name).ok().filter(|n| !ssh::climbs(n)));
         }
     }
     let _ = child.kill();
@@ -466,6 +469,17 @@ pub(crate) static TURN: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_outside_the_folder_are_not_shown() {
+        let q = Query { text: "x", regex: false, case: false, word: false, limit: 9 };
+        let mut found = Found::default();
+        for path in ["../../home/me/.bashrc", "./a/../../b", "./a..b"] {
+            let line = format!(r#"{{"type":"match","data":{{"path":{{"text":"{path}"}},"lines":{{"text":"x\n"}},"line_number":1,"absolute_offset":0,"submatches":[{{"start":0,"end":1}}]}}}}"#);
+            assert!(add_event(&mut found, &q, &line, None));
+        }
+        assert_eq!(found.files.keys().collect::<Vec<_>>(), ["a..b"]);
+    }
 
     #[test]
     fn ripgrep_and_plain_search_agree() {

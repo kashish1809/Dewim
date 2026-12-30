@@ -5,7 +5,7 @@ use crate::{
     desktop_app,
     git::{self, hash, kill_group, run, run_program, text, top, QUICK, SLOW},
     graph::commit_of,
-    trust, Json, Res,
+    ssh, trust, Json, Res,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -112,9 +112,10 @@ impl Gh {
         self.start(Path::new("/"), &[], args, input)
     }
 
-    /// In the repository. If it isn't trusted, its hooks and programs stay off, as in git.rs.
+    /// In the repository. If it isn't trusted, its hooks and programs stay off, as in git.rs. So do
+    /// those of a repository on another computer, since gh and its git run on this one.
     fn run_in(&self, top: &str, args: &[&str], input: &str) -> Result<String, String> {
-        let config = if trust::is_trusted(top) { vec![] } else { git::untrusted(top)? };
+        let config = if trust::is_trusted(top) && ssh::locate(top).is_none() { vec![] } else { git::untrusted(top)? };
         self.start(Path::new(top), &config, args, input)
     }
 

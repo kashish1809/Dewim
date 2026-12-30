@@ -24,7 +24,8 @@ const MAX_PATHS: usize = 500;
 
 /// Says every 3 seconds on stderr that it lives. On stdout come the files and folders
 /// that are newer than the last look, then "end". Big folders are looked at less often,
-/// so that looking takes at most a tenth of the time.
+/// so that looking takes about a tenth of the time, but at least every ten minutes: the
+/// clock may jump. It waits in short steps, or it would outlive a lost connection.
 fn script(root: Option<&str>) -> String {
     let Some(root) = root else { return "while echo . >&2; do sleep 3; done".into() };
     let hidden = HIDDEN.iter().map(|n| format!("-name {}", shell::quote(n))).collect::<Vec<_>>().join(" -o ");
@@ -37,11 +38,14 @@ trap 'rm -rf "$t"; kill "$h" 2>/dev/null' EXIT
 h=$! w=3
 g=$(git rev-parse --absolute-git-dir 2>/dev/null)
 : >"$t/a"
-while sleep "$w" && kill -0 "$h" 2>/dev/null; do
+while
+  while [ "$w" -gt 0 ] && sleep 3 && kill -0 "$h" 2>/dev/null; do w=$((w - 3)); done
+  [ "$w" -le 0 ]
+do
   : >"$t/b"; s=$(date +%s)
   nice find . -xdev \( {hidden} \) -prune -o \( -type d -o -type f \) -newer "$t/a" -print 2>/dev/null | head -n {most}
   [ -z "$g" ] || [ -z "$(find "$g/HEAD" "$g/index" "$g/refs" -newer "$t/a" 2>/dev/null | head -n 1)" ] || echo git
-  mv "$t/b" "$t/a"; w=$(($(date +%s) - s)); w=$((w > 1 ? 10 * w : 3))
+  mv "$t/b" "$t/a"; w=$(($(date +%s) - s)); w=$((w > 60 ? 600 : w > 1 ? 10 * w : 3))
   echo end
 done"#,
         root = shell::quote(root),
@@ -168,7 +172,7 @@ mod tests {
         fs::create_dir_all(dir.join("node_modules")).unwrap();
         fs::write(dir.join("old"), "").unwrap();
         // The same loop without the waiting.
-        let quick = script(dir.to_str()).replace("w=3", "w=1").replace(": 3)", ": 1)");
+        let quick = script(dir.to_str()).replace("sleep 3", "sleep 1");
         let mut child = Command::new("sh").args(["-c", &quick]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         thread::sleep(Duration::from_millis(400));
         fs::write(dir.join("sub/é new"), "").unwrap();
@@ -182,5 +186,19 @@ mod tests {
         unsafe { kill(child.id() as i32, 15) };
         assert!(child.wait().is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_script_ends_with_the_connection() {
+        // As sshd leaves it: its output is closed, and nothing else tells it. A big folder made it wait for a minute.
+        let slow = script(Some("/")).replace("sleep 3", "sleep 1").replace("w=3", "w=60");
+        let mut child = Command::new("sh").args(["-c", &slow]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        thread::sleep(Duration::from_millis(500));
+        drop((child.stdout.take(), child.stderr.take()));
+        let end = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "still there");
+            thread::sleep(Duration::from_millis(100));
+        }
     }
 }

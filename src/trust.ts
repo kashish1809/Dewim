@@ -2,6 +2,7 @@
 // servers and coding agents can run code from the folder they work in, so
 // they wait for a yes. Until then the folder is in restricted mode.
 
+import { giveBack } from "./dialog";
 import { icon, type IconName } from "./icons";
 import { h } from "./types";
 
@@ -75,7 +76,7 @@ export function askTrust(root: string, why?: string, host?: string): Promise<Ans
     });
     dialog.onclose = () => {
       dialog.remove();
-      if (before?.isConnected) before.focus();
+      giveBack(before);
       resolve({ trust: dialog.returnValue === "yes", parent: dialog.returnValue === "yes" && !!parentBox?.checked });
     };
     document.body.append(dialog);

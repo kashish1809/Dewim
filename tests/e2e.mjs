@@ -741,6 +741,7 @@ await check("Plugins ask first, change text in Monaco, and are stopped when they
   await page.locator(".plugins button[title='Look again']").click();
   await plugin("escape").getByText("Look at the change…").click();
   await page.locator("dialog.ask button.primary").click();
+  await plugin("escape").getByText("Turn off").waitFor(); // before that, the palette doesn't have its command
   await command("Escape: Spin");
   await status.filter({ hasText: "Found 0" }).waitFor();
   await failure.filter({ hasText: "stopped answering" }).waitFor({ timeout: 20000 });

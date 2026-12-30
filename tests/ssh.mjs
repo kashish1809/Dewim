@@ -123,6 +123,14 @@ await check("Searches there", async () => {
   await page.locator("#rail button[title=Files]").click();
 });
 
+await check("Runs no program of a plugin or a test here", async () => {
+  for (const cmd of ["plugins.run", "testing.run"]) {
+    const answer = await page.evaluate(([cmd, root]) =>
+      fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd, args: { root, id: "x", program: "id" } }) }).then((r) => r.text()), [cmd, mount + project]);
+    if (!answer.includes("only in folders on this computer")) throw new Error(`${cmd}: ${answer}`);
+  }
+});
+
 await check("Changes made there show up", async () => {
   await node("a.txt").click();
   ssh(`cd ${quoted} && echo 'from there' > a.txt && echo > new.txt`);
