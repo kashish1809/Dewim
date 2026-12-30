@@ -16,8 +16,9 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
 | Debugging | Breakpoints, stepping, the call stack, variables, values on hover and a debug console, for Python (no extra packages needed), C, C++ and Rust (with GDB) |
+| Safety | Unsaved text comes back after a crash or a power cut. Auto save, if you want it: after a pause, or when you leave a file or the window |
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
-| Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings, live CPU and memory use in the status bar |
+| Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search and replace in files with a preview, quick open, command palette, settings, live CPU and memory use in the status bar |
 
 ## Install on CachyOS / Arch
 
@@ -51,7 +52,7 @@ sudo pacman -S --needed neovim ttf-jetbrains-mono-nerd       # Neovim, plugin ic
 sudo pacman -S --needed texlive-basic texlive-latexextra texlive-binextra texlive-fontsrecommended   # LaTeX
 sudo pacman -S --needed libreoffice-fresh                    # view office documents in Dewim
 paru -S onlyoffice-bin                                       # edit them in ONLYOFFICE, with its button
-sudo pacman -S --needed ripgrep                              # faster search
+sudo pacman -S --needed ripgrep                              # faster search, and regular expressions in it
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
 ```
@@ -59,6 +60,20 @@ sudo pacman -S --needed gdb                                  # debug C, C++ and 
 ### Office documents
 
 Dewim shows office documents read-only, as LibreOffice renders them. To edit one, press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
+
+### Unsaved work
+
+About a second after you type, Dewim keeps a copy of the unsaved text, so it comes back if Dewim or the computer stops. If the file changed on disk meanwhile, Dewim asks what to keep, and can keep both. A copy goes when you save the file or close it without saving. Work from another folder waits until you open that folder. Files of several MB are copied less often, and files over 10 million characters not at all. Text in Neovim has Neovim's own swap files.
+
+Settings > Auto save is off at first, so nothing on disk changes until you save. It never overwrites a file that another program changed, and LaTeX's "Build on save" waits for a save of your own.
+
+### Replace in files
+
+The search panel shows the old and the new text of every match. Untick what should stay, then replace all, one file, or one match. With the `.*` button on, `$1`, `$2` and so on stand for the groups, `$&` for the whole match and `$$` for a dollar sign.
+
+- A file that changed after the search is left alone, and the panel says so. So are read-only and UTF-16 files. Binary files, links, files over 5 MB and what `.gitignore` leaves out aren't searched.
+- Files with unsaved changes are changed in their tab, and stay unsaved.
+- Undo in the panel takes back the last replace, until you close Dewim or open another folder.
 
 ### T3 Code
 
@@ -88,6 +103,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | Ctrl+1, Ctrl+2 | Go to the left or right side |
 | Ctrl+Shift+N | Switch between Monaco and Neovim |
 | Ctrl+Shift+F | Search in files |
+| Ctrl+Shift+H | Replace in files |
 | F5, Shift+F5 | Run the open file, stop it |
 | F6 | Debug the open file, or pause it while it runs |
 | F9 | Add or remove a breakpoint on the current line (or click left of the line number) |
@@ -111,7 +127,7 @@ In Neovim and the terminal, plain Ctrl keys go to them, so Ctrl+W and Ctrl+P wor
 
 Settings > Import… (or "Import settings and shortcuts from VS Code" in the command palette) reads your settings and keybindings from VS Code, VS Code Insiders, Code - OSS or VSCodium, Flatpak builds included. It shows what it would change before it changes anything:
 
-- Font, font size, tab size, word wrap, minimap, and the theme as Dark or Light
+- Font, font size, tab size, word wrap, minimap, auto save, and the theme as Dark or Light
 - Code editor options that Monaco shares with VS Code, such as rulers, relative line numbers or how whitespace shows
 - Your shortcuts, for Dewim's own commands and for the code editor; a shortcut that VS Code gives to the editor wins while the editor has the keyboard
 - Start in Neovim, if you use the Neovim extension
@@ -142,6 +158,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
 - In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers).
+- Copies of unsaved text are in `~/.local/state/dewim/backups`, readable only by you.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License

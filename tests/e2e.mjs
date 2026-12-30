@@ -33,9 +33,10 @@ writeFileSync(join(vscode, "keybindings.json"), `[
   { "key": "ctrl+k ctrl+s", "command": "workbench.action.openGlobalKeybindings" },
 ]`);
 
+const env = { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_STATE_HOME: join(dir, ".state") };
 const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml", "--example", "devserver", "--", "dist", "1421"], {
   stdio: ["ignore", "pipe", "inherit"],
-  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config") },
+  env,
 });
 await new Promise((ready) => server.stdout.once("data", ready));
 
@@ -312,6 +313,93 @@ await check("Neovim edits and saves", async () => {
   await page.locator(".tab", { hasText: "Neovim" }).waitFor({ state: "detached" });
 });
 
+const autoSave = async (name) => {
+  await page.keyboard.press("Control+,");
+  await page.locator("#preview .settings-choice button", { hasText: name }).click();
+  await page.locator("#preview-close").click();
+};
+
+await check("Auto save writes after a pause", async () => {
+  writeFileSync(file("auto.txt"), "first\n");
+  await autoSave("After a pause");
+  await node("auto.txt").click();
+  await page.locator(".tab.active", { hasText: "auto.txt" }).waitFor();
+  await page.locator("#editor .view-line").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("typed");
+  await until("the auto save", () => onDisk("auto.txt") === "first\ntyped");
+  await page.locator(".tab.dirty").waitFor({ state: "detached" });
+  await autoSave("Off");
+});
+
+await check("Replace in files shows, replaces and undoes", async () => {
+  writeFileSync(file("rep1.txt"), "zebra one\r\nZebra two\r\n");
+  writeFileSync(file("rep2.txt"), "zebra open\n");
+  await node("rep2.txt").click();
+  await page.locator(".tab.active", { hasText: "rep2.txt" }).waitFor();
+  await page.locator("#editor .view-line").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("zebra unsaved");
+  await page.locator(".tab.dirty").waitFor();
+  await page.keyboard.press("Control+Shift+h");
+  await page.getByLabel("Search in files", { exact: true }).fill("(z)ebra (\\w+)");
+  await page.getByLabel("Replace with").fill("$2 $1oo");
+  await page.locator(".search-toggle", { hasText: ".*" }).click();
+  await until("the preview", async () => (await page.locator(".search-change ins").allInnerTexts()).join() === "one zoo,two Zoo,open zoo,unsaved zoo");
+  if (onDisk("rep1.txt") !== "zebra one\r\nZebra two\r\n") throw new Error("the preview changed a file");
+  await page.locator(".search-all").click();
+  await page.locator("dialog.ask button[value=ok]").click();
+  await page.locator(".search-done", { hasText: "Replaced 4 results in 2 files" }).waitFor();
+  if (onDisk("rep1.txt") !== "one zoo\r\ntwo Zoo\r\n") throw new Error(JSON.stringify(onDisk("rep1.txt")));
+  if (onDisk("rep2.txt") !== "zebra open\n") throw new Error("it changed a file with unsaved changes on disk");
+  const code = () => page.locator("#editor .view-lines").innerText().then((t) => t.replace(/\u00a0/g, " "));
+  await until("the change in the editor", async () => /open zoo[^]*unsaved zoo/.test(await code()));
+  await page.locator(".search-done button").click();
+  await page.locator(".search-done", { hasText: "Undone in 2 files" }).waitFor();
+  if (onDisk("rep1.txt") !== "zebra one\r\nZebra two\r\n") throw new Error("undo left a change");
+  await until("the undo in the editor", async () => /zebra open[^]*zebra unsaved/.test(await code()));
+  await page.keyboard.press("Control+Alt+s");
+  await until("the save", () => onDisk("rep2.txt") === "zebra open\nzebra unsaved");
+  await page.locator("#rail button[data-panel='files']").click();
+});
+
+await check("Unsaved text comes back after kill -9", async () => {
+  // A second Dewim, started without cargo so that the kill reaches it.
+  const start = async () => {
+    const second = spawn("core/target/debug/examples/devserver", ["dist", "1422"], { stdio: ["ignore", "pipe", "inherit"], env });
+    await new Promise((ready) => second.stdout.once("data", ready));
+    return second;
+  };
+  writeFileSync(file("crash.txt"), "saved\n");
+  let second = await start();
+  const other = await browser.newPage();
+  other.setDefaultTimeout(10000);
+  other.on("dialog", (d) => d.accept());
+  try {
+    await other.goto("http://127.0.0.1:1422/");
+    await other.evaluate((s) => (localStorage.session = JSON.stringify(s)), { root: dir, files: [file("crash.txt")] });
+    await other.reload();
+    await other.locator("#editor .view-line", { hasText: "saved" }).click();
+    await other.keyboard.press("Control+End");
+    await other.keyboard.type("not saved");
+    const backup = () => spawnSync("grep", ["-rl", "--include=*.backup", "not saved", join(dir, ".state")]).status === 0;
+    await until("the backup", backup);
+    second.kill("SIGKILL");
+    await new Promise((gone) => second.once("exit", gone));
+    second = await start();
+    await other.reload();
+    await other.locator(".tab.dirty", { hasText: "crash.txt" }).waitFor();
+    await other.locator("#editor .view-line", { hasText: /not.saved/ }).click();
+    if (onDisk("crash.txt") !== "saved\n") throw new Error("the file changed by itself");
+    await other.keyboard.press("Control+s");
+    await until("the save", () => onDisk("crash.txt") === "saved\nnot saved");
+    await until("the backup to go", () => !backup());
+  } finally {
+    await other.close();
+    second.kill("SIGKILL");
+  }
+});
+
 await check("Imports VS Code settings and shortcuts", async () => {
   await page.keyboard.press("Control+Shift+p");
   await page.keyboard.type("import settings");
@@ -322,6 +410,7 @@ await check("Imports VS Code settings and shortcuts", async () => {
   await preview.getByRole("button", { name: "Import" }).click();
   await preview.locator(".vscode-done", { hasText: "Imported" }).waitFor();
   const saved = JSON.parse(readFileSync(join(dir, ".config", "dewim", "settings.json"), "utf8"));
+  if (saved.autoSave !== "pause") throw new Error(`auto save is ${saved.autoSave}`);
   if (saved.fontSize !== 15) throw new Error(`font size is ${saved.fontSize}`);
   if (saved.editorOptions?.renderWhitespace !== "all" || saved.editorOptions?.minimap?.side !== "left") throw new Error(JSON.stringify(saved.editorOptions));
   if (saved.keys?.["palette.files"] !== "Ctrl+Alt+P") throw new Error(JSON.stringify(saved.keys));
