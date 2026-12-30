@@ -1,10 +1,10 @@
 //! Search in files with ripgrep, or a plain literal search without it.
 
-use crate::{files::HIDDEN, Json, Res};
+use crate::{files::HIDDEN, replace, Json, Res};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
-    io::{BufRead, BufReader, ErrorKind, Read},
+    io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{atomic::{AtomicU64, Ordering::SeqCst}, Mutex},
@@ -12,6 +12,10 @@ use std::{
 };
 
 const MAX_MATCHES: usize = 2000;
+/// A replace shows all it would change, so it has room for more.
+const MAX_REPLACED: usize = 20_000;
+/// Text of the lines that are kept for a search, in bytes.
+const MAX_KEPT: usize = 64 * 1024 * 1024;
 const MAX_FILES: usize = 50_000;
 const MAX_FILE_SIZE: u64 = 5 * 1024 * 1024;
 /// Characters shown before a match, and in total, when a line is long.
@@ -25,40 +29,43 @@ static CHILD: Mutex<Option<Child>> = Mutex::new(None);
 pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
         "text" => {
+            let with = a.get("replace").as_str();
             let q = Query {
                 text: a.str_arg("query")?,
                 regex: a.get("regex").as_bool().unwrap_or(false),
                 case: a.get("case").as_bool().unwrap_or(false),
                 word: a.get("word").as_bool().unwrap_or(false),
+                limit: if with.is_some() { MAX_REPLACED } else { MAX_MATCHES },
             };
             let root = folder(a)?;
             let id = cancel();
+            let mut found = Found::default();
             if q.text.is_empty() {
-                return Ok(Found::default().json(false));
+                return Ok(found.json());
             }
-            match with_rg(root, &q, id) {
+            match with_rg(root, &q, id, &mut found) {
                 Err(e) if e.kind() == ErrorKind::NotFound && q.regex => {
-                    Err("Regular expressions need ripgrep. Install it with: sudo pacman -S ripgrep".into())
+                    return Err("Regular expressions need ripgrep. Install it with: sudo pacman -S ripgrep".into());
                 }
-                Err(e) if e.kind() == ErrorKind::NotFound => Ok(plain(root, &q, id)),
-                Err(e) => Err(format!("Could not start ripgrep: {e}")),
-                Ok(r) => r,
+                Err(e) if e.kind() == ErrorKind::NotFound => plain(root, &q, id, &mut found),
+                Err(e) => return Err(format!("Could not start ripgrep: {e}")),
+                Ok(r) => r?,
+            }
+            search_open(root, &q, a.get("open").as_arr().unwrap_or(&[]), &mut found)?;
+            match with {
+                Some(with) if !found.cancelled => replace::preview(root, &q, with, id, found),
+                _ => Ok(found.json()),
             }
         }
+        "replace" => replace::apply(a),
+        "undo_replace" => replace::undo(),
         "cancel" => {
             cancel();
             Ok(Json::Null)
         }
         "files" => {
             let root = folder(a)?;
-            let mut list = rg_files(root).unwrap_or_else(|_| {
-                let mut out = Vec::new();
-                walk(root, &mut |p| {
-                    out.push(p.to_owned());
-                    out.len() < MAX_FILES
-                });
-                out
-            });
+            let mut list = files(root);
             list.sort_unstable();
             Ok(list.into())
         }
@@ -70,11 +77,13 @@ pub fn shutdown() {
     cancel();
 }
 
-struct Query<'a> {
-    text: &'a str,
-    regex: bool,
-    case: bool,
-    word: bool,
+pub(crate) struct Query<'a> {
+    pub text: &'a str,
+    pub regex: bool,
+    pub case: bool,
+    pub word: bool,
+    /// How many matches to look for.
+    pub limit: usize,
 }
 
 fn folder(a: &Json) -> Result<&Path, String> {
@@ -93,41 +102,104 @@ fn cancel() -> u64 {
     id
 }
 
-/// Matches grouped by file.
+/// One match in a line, by bytes.
+pub(crate) struct Hit {
+    pub from: usize,
+    pub to: usize,
+    /// What a replace would put there.
+    pub new: Option<String>,
+}
+
+/// A line with matches, without its line ending.
+pub(crate) struct Line {
+    pub number: i64,
+    /// Where it starts in the file, in bytes and not counting a byte order mark.
+    pub at: usize,
+    pub text: String,
+    pub hits: Vec<Hit>,
+}
+
 #[derive(Default)]
-struct Found {
-    files: BTreeMap<String, Vec<Json>>,
+pub(crate) struct FileHits {
+    pub lines: Vec<Line>,
+    /// Searched as it is in an editor with unsaved changes, not as it is on disk.
+    pub open: bool,
+    /// Why nothing can be replaced in it.
+    pub locked: Option<&'static str>,
+}
+
+#[derive(Default)]
+pub(crate) struct Found {
+    /// By path, relative to the folder.
+    pub files: BTreeMap<String, FileHits>,
     count: usize,
+    kept: usize,
+    full: bool,
+    cancelled: bool,
 }
 
 impl Found {
-    /// Add the match at bytes `from..to` of `line`. False when the list is full.
-    fn add(&mut self, path: &str, number: i64, line: &str, from: usize, to: usize) -> bool {
+    /// Add a line with its matches. False when there is no room for more.
+    fn add(&mut self, q: &Query, path: &str, number: i64, at: usize, line: &str, matches: impl IntoIterator<Item = (usize, usize)>) -> bool {
         let line = line.trim_end_matches(['\n', '\r']);
-        let (Some(before), Some(hit)) = (line.get(..from), line.get(from..to.min(line.len()).max(from))) else {
-            return true;
-        };
-        let utf16 = |s: &str| s.encode_utf16().count(); // what the editor counts in
-        // Show only the part of a long line around the match.
-        let cut = before.char_indices().rev().nth(LEAD).map_or(0, |(i, _)| i);
-        let text: String = line[cut..].chars().take(PREVIEW).collect();
-        let start = utf16(&before[cut..]);
-        let end = (start + utf16(hit)).min(utf16(&text));
-        self.files.entry(path.to_owned()).or_default().push(obj! {
-            "line" => number, "col" => utf16(before) + 1, "text" => text, "start" => start, "end" => end,
-        });
-        self.count += 1;
-        self.count < MAX_MATCHES
+        let mut hits: Vec<Hit> = matches
+            .into_iter()
+            .map(|(from, to)| Hit { from, to: to.min(line.len()), new: None })
+            .filter(|h| line.get(h.from..h.to).is_some())
+            .collect();
+        hits.truncate(q.limit - self.count);
+        if !hits.is_empty() {
+            self.count += hits.len();
+            self.kept += line.len();
+            self.files.entry(path.to_owned()).or_default().lines.push(Line { number, at, text: line.to_owned(), hits });
+        }
+        self.full |= self.count >= q.limit || self.kept >= MAX_KEPT;
+        !self.full
     }
 
-    fn json(self, cancelled: bool) -> Json {
-        let files: Vec<Json> =
-            self.files.into_iter().map(|(path, m)| obj! { "path" => path, "matches" => m }).collect();
-        obj! {
-            "files" => files, "count" => self.count,
-            "truncated" => self.count >= MAX_MATCHES, "cancelled" => cancelled,
+    fn remove(&mut self, path: &str) {
+        if let Some(f) = self.files.remove(path) {
+            self.count -= f.lines.iter().map(|l| l.hits.len()).sum::<usize>();
         }
     }
+
+    pub fn json(&self) -> Json {
+        let files: Vec<Json> = self
+            .files
+            .iter()
+            .map(|(path, f)| {
+                let matches: Vec<Json> = f.lines.iter().flat_map(shown).collect();
+                obj! { "path" => path, "matches" => matches, "open" => f.open, "locked" => f.locked }
+            })
+            .collect();
+        obj! { "files" => files, "count" => self.count, "truncated" => self.full, "cancelled" => self.cancelled }
+    }
+}
+
+/// The matches of a line, with the part of the line to show around each.
+fn shown(line: &Line) -> Vec<Json> {
+    let utf16 = |s: &str| s.encode_utf16().count(); // what the editor counts in
+    let (mut at, mut col) = (0, 1);
+    line.hits
+        .iter()
+        .map(|hit| {
+            col += utf16(&line.text[at..hit.from]);
+            at = hit.from;
+            let before = &line.text[..hit.from];
+            let cut = before.char_indices().rev().nth(LEAD).map_or(0, |(i, _)| i);
+            let text: String = line.text[cut..].chars().take(PREVIEW).collect();
+            let start = utf16(&before[cut..]);
+            let len = utf16(&line.text[hit.from..hit.to]);
+            let mut m = obj! {
+                "line" => line.number, "col" => col, "text" => text.as_str(), "start" => start, "end" => (start + len).min(utf16(&text)),
+            };
+            if let (Json::Obj(m), Some(new)) = (&mut m, &hit.new) {
+                m.insert("endCol".into(), (col + len).into());
+                m.insert("new".into(), new.into());
+            }
+            m
+        })
+        .collect()
 }
 
 fn rg(root: &Path) -> Command {
@@ -140,15 +212,20 @@ fn rg(root: &Path) -> Command {
     c
 }
 
-fn with_rg(root: &Path, q: &Query, id: u64) -> std::io::Result<Res> {
-    let mut c = rg(root);
-    c.args(["--json", "--max-filesize", "5M", if q.case { "-s" } else { "-i" }]);
-    if !q.regex {
-        c.arg("-F");
-    }
+/// What makes ripgrep look for the query the same way every time.
+pub(crate) fn rg_query(c: &mut Command, q: &Query) {
+    c.arg(if q.case { "-s" } else { "-i" });
+    // With --crlf, "$" and "." stop before a Windows line ending instead of taking half of it.
+    c.arg(if q.regex { "--crlf" } else { "-F" });
     if q.word {
         c.arg("-w");
     }
+}
+
+fn with_rg(root: &Path, q: &Query, id: u64, found: &mut Found) -> std::io::Result<Result<(), String>> {
+    let mut c = rg(root);
+    c.args(["--json", "--max-filesize", "5M"]);
+    rg_query(&mut c, q);
     let mut child = c.args(["--", q.text, "."]).stderr(Stdio::piped()).spawn()?;
     let (out, err) = (child.stdout.take(), child.stderr.take());
     {
@@ -156,7 +233,8 @@ fn with_rg(root: &Path, q: &Query, id: u64) -> std::io::Result<Res> {
         if CURRENT.load(SeqCst) != id {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(Ok(Found::default().json(true)));
+            found.cancelled = true;
+            return Ok(Ok(()));
         }
         *slot = Some(child);
     }
@@ -169,21 +247,21 @@ fn with_rg(root: &Path, q: &Query, id: u64) -> std::io::Result<Res> {
         }
         String::from_utf8_lossy(&s).trim().to_owned()
     });
-    let mut found = Found::default();
     if let Some(out) = out {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if !add_event(&mut found, &line) {
+            if !add_event(found, q, &line, None) {
                 break;
             }
         }
     }
     let mut slot = CHILD.lock().unwrap_or_else(|e| e.into_inner());
     if CURRENT.load(SeqCst) != id {
-        return Ok(Ok(Found::default().json(true)));
+        *found = Found { cancelled: true, ..Found::default() };
+        return Ok(Ok(()));
     }
     let mut code = None;
     if let Some(mut child) = slot.take() {
-        if found.count >= MAX_MATCHES {
+        if found.full {
             let _ = child.kill();
         }
         code = child.wait().ok().and_then(|s| s.code());
@@ -195,27 +273,92 @@ fn with_rg(root: &Path, q: &Query, id: u64) -> std::io::Result<Res> {
         if msg.contains("regex parse error") {
             return Ok(Err(msg));
         }
+        if msg.contains("is not allowed in a regex") {
+            return Ok(Err("Search looks at one line at a time, so it can't look for line breaks.".into()));
+        }
     }
-    Ok(Ok(found.json(false)))
+    Ok(Ok(()))
 }
 
-/// One line of `rg --json`. False when the list is full.
-fn add_event(found: &mut Found, line: &str) -> bool {
+/// One line of `rg --json`; `name` is the path of a text it reads from a pipe. False when the list is full.
+fn add_event(found: &mut Found, q: &Query, line: &str, name: Option<&str>) -> bool {
     let Ok(e) = Json::parse(line) else { return true };
     let d = e.get("data");
-    let (Some("match"), Some(path), Some(text)) =
-        (e.get("type").as_str(), d.get("path").get("text").as_str(), d.get("lines").get("text").as_str())
-    else {
-        return true;
-    };
+    let Some(path) = name.or(d.get("path").get("text").as_str()) else { return true };
     let path = path.strip_prefix("./").unwrap_or(path);
-    let at = |m: &Json, k| m.get(k).as_i64().unwrap_or(0) as usize;
-    let number = d.get("line_number").as_i64().unwrap_or(1);
-    d.get("submatches")
-        .as_arr()
-        .unwrap_or(&[])
+    let number = |j: &Json, k| j.get(k).as_i64().unwrap_or(0) as usize;
+    match (e.get("type").as_str(), d.get("lines").get("text").as_str()) {
+        (Some("match"), Some(text)) => {
+            let hits = d.get("submatches").as_arr().unwrap_or(&[]).iter().map(|m| (number(m, "start"), number(m, "end")));
+            found.add(q, path, d.get("line_number").as_i64().unwrap_or(1), number(d, "absolute_offset"), text, hits)
+        }
+        // It turned out to be a binary file further down.
+        (Some("end"), _) if !d.get("binary_offset").is_null() && name.is_none() => {
+            found.remove(path);
+            true
+        }
+        _ => true,
+    }
+}
+
+/// Search files with unsaved changes as they are in the editor. `open` has their full paths and texts.
+fn search_open(root: &Path, q: &Query, open: &[Json], found: &mut Found) -> Result<(), String> {
+    let inside: Vec<(&str, &str)> = open
         .iter()
-        .all(|m| found.add(path, number, text, at(m, "start"), at(m, "end")))
+        .filter_map(|f| Some((Path::new(f.get("path").as_str()?).strip_prefix(root).ok()?.to_str()?, f.get("text").as_str()?)))
+        .collect();
+    if inside.is_empty() || found.cancelled {
+        return Ok(());
+    }
+    // Only files that the search would look at: not ignored ones, and not links.
+    let listed: HashSet<String> = files(root).into_iter().collect();
+    for (path, text) in inside.into_iter().filter(|(p, _)| listed.contains(*p)) {
+        found.remove(path);
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut c = Command::new("rg");
+        c.args(["--no-config", "--json", "-a"]);
+        rg_query(&mut c, q);
+        c.args(["--", q.text, "-"]);
+        match pipe(c, text) {
+            Ok(out) => {
+                let _ = out.lines().all(|line| add_event(found, q, line, Some(path)));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let _ = plain_text(q, path, text, found);
+            }
+            Err(e) => return Err(format!("Could not search {path}: {e}")),
+        }
+        if let Some(f) = found.files.get_mut(path) {
+            f.open = true;
+        }
+    }
+    Ok(())
+}
+
+/// Run a program with `input` and return what it prints.
+pub(crate) fn pipe(mut c: Command, input: &str) -> std::io::Result<String> {
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let stdin = child.stdin.take();
+    let out = thread::scope(|s| {
+        s.spawn(move || stdin.map(|mut i| i.write_all(input.as_bytes())));
+        let mut out = Vec::new();
+        let read = child.stdout.take().map(|mut o| o.read_to_end(&mut out));
+        read.unwrap_or(Ok(0)).map(|_| out)
+    });
+    let _ = child.wait();
+    String::from_utf8(out?).map_err(std::io::Error::other)
+}
+
+/// Every file that a search looks at.
+fn files(root: &Path) -> Vec<String> {
+    rg_files(root).unwrap_or_else(|_| {
+        let mut out = Vec::new();
+        walk(root, &mut |p| {
+            out.push(p.to_owned());
+            out.len() < MAX_FILES
+        });
+        out
+    })
 }
 
 fn rg_files(root: &Path) -> std::io::Result<Vec<String>> {
@@ -253,8 +396,7 @@ fn walk(root: &Path, f: &mut dyn FnMut(&str) -> bool) {
     }
 }
 
-fn plain(root: &Path, q: &Query, id: u64) -> Json {
-    let mut found = Found::default();
+fn plain(root: &Path, q: &Query, id: u64, found: &mut Found) {
     walk(root, &mut |rel| {
         if CURRENT.load(SeqCst) != id {
             return false;
@@ -264,14 +406,20 @@ fn plain(root: &Path, q: &Query, id: u64) -> Json {
             return true;
         }
         let Some(text) = fs::read(&path).ok().and_then(|b| String::from_utf8(b).ok()) else { return true };
-        if text.contains('\0') {
-            return true;
-        }
-        text.lines()
-            .enumerate()
-            .all(|(n, line)| find(line, q).into_iter().all(|(a, b)| found.add(rel, n as i64 + 1, line, a, b)))
+        text.contains('\0') || plain_text(q, rel, text.strip_prefix('\u{feff}').unwrap_or(&text), found)
     });
-    found.json(CURRENT.load(SeqCst) != id)
+    if CURRENT.load(SeqCst) != id {
+        *found = Found { cancelled: true, ..Found::default() };
+    }
+}
+
+fn plain_text(q: &Query, path: &str, text: &str, found: &mut Found) -> bool {
+    let mut at = 0;
+    text.split_inclusive('\n').enumerate().all(|(n, line)| {
+        let start = at;
+        at += line.len();
+        found.add(q, path, n as i64 + 1, start, line, find(line.trim_end_matches(['\n', '\r']), q))
+    })
 }
 
 /// Byte ranges of literal matches in a line.
@@ -298,23 +446,32 @@ fn find(line: &str, q: &Query) -> Vec<(usize, usize)> {
     out
 }
 
+/// A search cancels the one before it, so tests that search take turns.
+#[cfg(test)]
+pub(crate) static TURN: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn ripgrep_and_plain_search_agree() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("dewim-search-{}", std::process::id()));
         fs::create_dir_all(dir.join("node_modules")).unwrap();
         fs::create_dir_all(dir.join("a b")).unwrap();
         fs::write(dir.join("a b/-x.txt"), "nothing\n😀é Foo.bar foo.bar\nfoo.barn\n").unwrap();
         fs::write(dir.join("node_modules/y"), "foo.bar\n").unwrap();
         let root = dir.to_str().unwrap();
-        let q = |text, case, word| Query { text, regex: false, case, word };
+        let q = |text, case, word| Query { text, regex: false, case, word, limit: MAX_MATCHES };
         for (query, count) in [(q("foo.bar", false, false), 3), (q("foo.bar", true, false), 2), (q("foo.bar", false, true), 2), (q("--", false, false), 0)] {
-            // Another test may start a search and cancel this one, so all searching stays in this test.
-            let fast = with_rg(&dir, &query, cancel()).unwrap().unwrap();
-            assert_eq!(fast, plain(&dir, &query, cancel()));
+            let (mut fast, mut slow) = (Found::default(), Found::default());
+            with_rg(&dir, &query, cancel(), &mut fast).unwrap().unwrap();
+            plain(&dir, &query, cancel(), &mut slow);
+            let starts = |f: &Found| f.files.values().flat_map(|f| f.lines.iter().map(|l| l.at)).collect::<Vec<_>>();
+            assert_eq!(starts(&fast), starts(&slow));
+            let fast = fast.json();
+            assert_eq!(fast, slow.json());
             assert_eq!(fast.get("count").as_i64(), Some(count));
         }
         let hit = handle("text", &obj! { "root" => root, "query" => "f.o", "regex" => true, "case" => true }).unwrap();
@@ -322,7 +479,9 @@ mod tests {
         assert_eq!(first.get("path").as_str(), Some("a b/-x.txt"));
         let m = &first.get("matches").as_arr().unwrap()[0];
         assert_eq!((m.get("line").as_i64(), m.get("col").as_i64()), (Some(2), Some(13)));
-        assert!(handle("text", &obj! { "root" => root, "query" => "(", "regex" => true }).is_err());
+        for bad in ["(", "a\\n"] {
+            assert!(handle("text", &obj! { "root" => root, "query" => bad, "regex" => true }).is_err());
+        }
 
         fs::write(dir.join("many"), format!("{}hit\n", "x".repeat(500)).repeat(3000)).unwrap();
         let many = handle("text", &obj! { "root" => root, "query" => "hit" }).unwrap();

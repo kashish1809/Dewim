@@ -187,6 +187,7 @@ const COMMANDS: Record<string, string> = {
   "git.push": "git.push",
   "workbench.view.search": "search.show",
   "workbench.action.findInFiles": "search.show",
+  "workbench.action.replaceInFiles": "search.replace",
   "workbench.actions.view.problems": "lsp.problems",
   "workbench.action.showAllSymbols": "lsp.symbols",
   "editor.action.formatDocument": "lsp.format",

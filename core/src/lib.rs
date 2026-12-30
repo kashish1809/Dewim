@@ -16,6 +16,7 @@ pub mod office;
 pub mod onlyoffice;
 pub mod pty;
 pub mod recovery;
+mod replace;
 pub mod run;
 pub mod search;
 pub mod settings;
