@@ -5,7 +5,8 @@ use super::*;
 use crate::jupyter;
 
 pub const HELPER: &str = include_str!("python.py");
-const BOOT: &str = "import sys; code = sys.argv.pop(1); exec(compile(code, '<dewim-test>', 'exec'), {'__name__': '__dewim_test__'})";
+/// Without the empty path, a token.py in the project isn't taken for the one the helper needs.
+const BOOT: &str = "import sys; sys.path[:] = filter(None, sys.path); code = sys.argv.pop(1); exec(compile(code, '<dewim-test>', 'exec'), {'__name__': '__dewim_test__'})";
 /// Files that mark the folder pytest and imports start from.
 const PROJECT: [&str; 6] = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py", "manage.py"];
 

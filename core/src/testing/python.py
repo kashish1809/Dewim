@@ -6,6 +6,7 @@ What to do comes as JSON on standard input, or as an argument while debugging:
 What it finds goes as lines of JSON to the pipe DEWIM_TEST_FD (see core/src/testing.rs).
 """
 
+import inspect  # and what it loads, before the project's folder is searched for modules
 import json
 import os
 import re
@@ -23,8 +24,6 @@ def say(**message):
 
 def def_line(function):
     """The line of a function's or class's own name, below its decorators."""
-    import inspect
-
     try:
         lines, first = inspect.getsourcelines(inspect.unwrap(function))
     except (OSError, TypeError, ValueError):
