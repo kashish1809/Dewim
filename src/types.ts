@@ -62,6 +62,8 @@ export interface App {
   /** Save every changed tab. */
   saveAll(): Promise<void>;
   openFiles(): OpenFile[];
+  /** Open `text` as unsaved changes of a file, which may be gone from the disk. `kind` is the view it came from. */
+  openUnsaved(path: string, text: string, kind: string): Promise<void>;
   toast(message: string, kind?: "info" | "error"): void;
   status(text: string): void;
 

@@ -264,7 +264,7 @@ fn list(path: &str) -> Res {
 }
 
 /// Reading a pipe or a device could wait for ever.
-fn regular(path: &str) -> Result<fs::Metadata, String> {
+pub(crate) fn regular(path: &str) -> Result<fs::Metadata, String> {
     let m = fs::metadata(path).map_err(err)?;
     if m.is_file() { Ok(m) } else { Err("This is not a regular file.".into()) }
 }
@@ -280,8 +280,17 @@ fn read(path: &str) -> Res {
 
 /// Write to a temporary file next to the target, then rename over it, so a
 /// crash or a power cut can't leave a half-written file. Keeps permissions, follows symlinks.
-#[cfg(unix)]
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_with(path, data, 0o666)
+}
+
+/// The same, but a new file is readable only by its owner.
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    write_with(path, data, 0o600)
+}
+
+#[cfg(unix)]
+fn write_with(path: &Path, data: &[u8], new_mode: u32) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -291,7 +300,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     for n in 0..1000 {
         let tmp = target.with_file_name(format!(".{name}.dewim-{}-{n}", std::process::id()));
         // A new file only: never a file or a link that is already there under this name.
-        let mut f = match fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(0o666)).open(&tmp) {
+        let mut f = match fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(new_mode)).open(&tmp) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             r => r.map_err(err)?,
         };

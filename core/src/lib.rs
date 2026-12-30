@@ -15,6 +15,7 @@ pub mod nvim;
 pub mod office;
 pub mod onlyoffice;
 pub mod pty;
+pub mod recovery;
 pub mod run;
 pub mod search;
 pub mod settings;
@@ -64,6 +65,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
         "pty" => pty::handle(name, args),
+        "recovery" => recovery::handle(name, args),
         "run" => run::handle(name, args),
         "search" => search::handle(name, args),
         "settings" => settings::handle(name, args),
@@ -84,6 +86,7 @@ pub fn shutdown() {
     lsp::shutdown();
     nvim::shutdown();
     pty::shutdown();
+    recovery::shutdown();
     run::shutdown();
     t3code::shutdown();
     watch::shutdown();

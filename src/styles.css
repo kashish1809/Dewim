@@ -224,7 +224,7 @@ dialog.ask { width: min(420px, 90vw); padding: 20px; background: var(--panel); c
 dialog.ask::backdrop { background: #0009; }
 dialog.ask p { margin-bottom: 14px; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
 dialog.ask input { width: 100%; }
-dialog.ask footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+dialog.ask footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 /* Whether to trust a folder (src/trust.ts) */
 dialog.trust {

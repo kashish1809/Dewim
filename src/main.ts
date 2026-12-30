@@ -35,6 +35,7 @@ import * as watch from "./watch";
 import * as palette from "./palette";
 import * as settings from "./settings";
 import * as autosave from "./autosave";
+import * as recovery from "./recovery";
 import * as system from "./system";
 import { RUNNABLE } from "./run";
 import { addEditorKeys, editorCombos, type EditorKey } from "./vscode-keys";
@@ -466,6 +467,28 @@ async function saveTab(tab: Tab, auto = false) {
 /** The tab for each file that can be edited as text. */
 const fileTabs = () => [...new Map(tabs.filter((t) => t.path && t.view.file).map((t) => [t.path!, t])).values()];
 
+async function openUnsaved(path: string, text: string, kind: string) {
+  await opening.get(path);
+  let tab = fileTabs().find((t) => t.path === path);
+  if (!tab) {
+    const gone = (await call<number | null>("files.mtime", { path })) === null;
+    const viewer = gone ? undefined : viewers.find((v) => v.matches(path));
+    const view = await viewer?.create(path).catch(() => null);
+    if (view?.file && view.kind === kind) tab = { path, title: basename(path), group, view };
+    else {
+      // It was open as text, or can't be shown any other way.
+      view?.dispose?.();
+      tab = await textTab(path, group, gone ? text : undefined);
+    }
+    addTab(tab);
+    fire("open", path);
+  }
+  if (tab.view.file!.text() !== text) tab.view.file!.restore(text);
+  if (!active) activate(tab);
+  renderTabs();
+  remember();
+}
+
 const app: App = {
   root: () => root,
   activePath: () => (active === nvimTab && nvimTab ? nvimPath : active?.path ?? null),
@@ -512,6 +535,7 @@ const app: App = {
   openFiles: () => fileTabs().map((t) => ({
     ...t.view.file!, path: t.path!, kind: t.doc ? "text" : t.view.kind, dirty: isDirty(t), autoSave: () => saveTab(t, true),
   })),
+  openUnsaved,
 
   toast(text, kind = "info") {
     const el = h("div", { class: `toast ${kind}`, title: "Click to dismiss", onclick: () => el.remove() }, text);
@@ -610,10 +634,12 @@ async function openFolder(path: string) {
   addRecent(path);
   renderTabs();
   remember();
+  if (!starting) void recovery.recover(); // at the start it waits for the session's tabs
   if (!trusted) void askTrust(); // not awaited: the folder's files open behind the question
 }
 
 let trusted = false;
+let starting = true;
 
 function recentFolders(): string[] {
   try {
@@ -935,7 +961,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
@@ -993,6 +1019,8 @@ async function start() {
   // An extra window starts empty and leaves the saved session alone.
   if (!cli?.newWindow) await restore(cli?.folder);
   if (cli) await openFromCli(cli);
+  starting = false;
+  void recovery.recover();
   ready();
   showRecent();
   renderTabs();
@@ -1013,7 +1041,7 @@ if (inTauri) {
       e.preventDefault();
       quitAt = performance.now();
       closeTab(nvimTab);
-    }
+    } else await recovery.discardAll();
   });
 } else {
   window.addEventListener("beforeunload", (e) => {
