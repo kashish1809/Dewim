@@ -41,7 +41,7 @@ while sleep "$w" && kill -0 "$h" 2>/dev/null; do
   : >"$t/b"; s=$(date +%s)
   nice find . -xdev \( {hidden} \) -prune -o \( -type d -o -type f \) -newer "$t/a" -print 2>/dev/null | head -n {most}
   [ -z "$g" ] || [ -z "$(find "$g/HEAD" "$g/index" "$g/refs" -newer "$t/a" 2>/dev/null | head -n 1)" ] || echo git
-  mv "$t/b" "$t/a"; w=$((3 + 10 * ($(date +%s) - s)))
+  mv "$t/b" "$t/a"; w=$(($(date +%s) - s)); w=$((w > 1 ? 10 * w : 3))
   echo end
 done"#,
         root = shell::quote(root),
@@ -140,7 +140,7 @@ fn follow(conn: &Conn, stop: &AtomicBool, root: Option<&str>, mut news: News) ->
                     Some("end") if news.all || news.git || !news.paths.is_empty() => due = Some(due.unwrap_or(heard + CACHED)),
                     Some("git") => news.git = true,
                     Some(".") => drop(news.paths.insert(base.clone())),
-                    Some(path) => if let Some(path) = path.strip_prefix("./") {
+                    Some(path) => if let Some(path) = path.strip_prefix("./").filter(|p| !super::climbs(p)) {
                         news.paths.insert(format!("{base}/{path}"));
                         news.all |= news.paths.len() > MAX_PATHS;
                     },
@@ -168,7 +168,7 @@ mod tests {
         fs::create_dir_all(dir.join("node_modules")).unwrap();
         fs::write(dir.join("old"), "").unwrap();
         // The same loop without the waiting.
-        let quick = script(dir.to_str()).replace("w=3", "w=1").replace("$((3 +", "$((1 +");
+        let quick = script(dir.to_str()).replace("w=3", "w=1").replace(": 3)", ": 1)");
         let mut child = Command::new("sh").args(["-c", &quick]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         thread::sleep(Duration::from_millis(400));
         fs::write(dir.join("sub/é new"), "").unwrap();

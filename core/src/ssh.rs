@@ -245,12 +245,12 @@ impl Drop for Turn {
 impl Place {
     fn conn(&self) -> Result<Arc<Conn>, String> {
         let conn = lock(&CONNS).get(&self.host).cloned();
-        let conn = conn.ok_or_else(|| format!("Dewim isn't connected to {}. {RESTART}", self.host))?;
-        if lock(&conn.state).up { Ok(conn) } else { Err(format!("The connection to {} is lost. {RESTART}", self.host)) }
+        conn.filter(|c| lock(&c.state).up).ok_or_else(|| format!("Dewim isn't connected to {}. {RESTART}", self.host))
     }
 
-    /// The path here of a path there.
+    /// The path here of a path there. What the other computer says must not lead out of its mount.
     pub fn local(&self, path: &str) -> String {
+        let path = if climbs(path) { "" } else { path };
         base().map(|b| format!("{}{path}", mount_of(b, &self.host).display())).unwrap_or_default()
     }
 
@@ -309,6 +309,11 @@ impl Place {
         let text = text.to_string_lossy().replace(&format!("{mount}/"), "/");
         if text == mount { "/".into() } else { text }
     }
+}
+
+/// Whether a path has a ".." in it.
+fn climbs(path: &str) -> bool {
+    path.split('/').any(|part| part == "..")
 }
 
 fn script(dir: Option<&str>, words: &[String], env: &[(String, String)]) -> String {
@@ -504,7 +509,7 @@ impl Conn {
             });
         }
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let home = text.lines().find_map(|l| l.strip_prefix("dewim-home=")).filter(|h| h.starts_with('/'));
+        let home = text.lines().find_map(|l| l.strip_prefix("dewim-home=")).filter(|h| h.starts_with('/') && !climbs(h));
         let home = home.ok_or_else(|| Refused::Other(format!("{host} doesn't run commands over ssh, so Dewim can't open folders there.")))?;
         Ok((home.to_owned(), text.lines().any(|l| l == "dewim-rg")))
     }
@@ -667,6 +672,11 @@ mod tests {
         let env = [("A".to_owned(), "it's".to_owned())];
         assert_eq!(script(Some("/a b"), &["git".into(), "-x".into()], &env), r"cd -- '/a b' && exec env 'A=it'\''s' 'git' '-x'");
         assert_eq!(script(None, &["$(id)".into()], &[]), "exec '$(id)'");
+    }
+
+    #[test]
+    fn answers_stay_in_the_mount() {
+        assert!(climbs("/a/../../etc") && climbs("..") && !climbs("/a/..b/c.."));
     }
 
     #[test]
