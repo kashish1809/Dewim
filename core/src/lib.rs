@@ -8,6 +8,7 @@ pub mod debug;
 pub mod desktop_app;
 pub mod files;
 pub mod git;
+pub mod graph;
 pub mod jupyter;
 pub mod latex;
 pub mod lsp;
@@ -52,6 +53,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
+        "graph" => graph::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
         "latex" => latex::handle(name, args),
         "lsp" => {

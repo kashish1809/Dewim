@@ -13,9 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const QUICK: Duration = Duration::from_secs(30);
+pub(crate) const QUICK: Duration = Duration::from_secs(30);
 /// Network commands and commits (hooks can take a while).
-const SLOW: Duration = Duration::from_secs(300);
+pub(crate) const SLOW: Duration = Duration::from_secs(300);
 const MAX_DIFF: u64 = 10 * 1024 * 1024;
 /// More changed lines than this are too many to pick from.
 const MAX_LINES: usize = 10_000;
@@ -102,7 +102,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 
 pub fn shutdown() {}
 
-fn text(b: &[u8]) -> String {
+pub(crate) fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
@@ -115,7 +115,7 @@ fn branch(a: &Json) -> Result<&str, String> {
 }
 
 /// A commit id. Only hex digits, so it can't be read as an option or a range.
-fn hash<'a>(a: &'a Json, key: &str) -> Result<&'a str, String> {
+pub(crate) fn hash<'a>(a: &'a Json, key: &str) -> Result<&'a str, String> {
     let id = a.str_arg(key)?;
     if !(4..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("That is not a valid commit.".into());
@@ -142,11 +142,11 @@ fn remote_url(url: &str) -> Result<&str, String> {
     Ok(url)
 }
 
-fn run(dir: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+pub(crate) fn run(dir: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
     run_in(dir, args, b"", limit)
 }
 
-fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
+pub(crate) fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
     let guard = if trust::is_trusted(dir) { Vec::new() } else { untrusted(dir)? };
     spawn(dir, &guard, args, input, limit)
 }
@@ -154,7 +154,7 @@ fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec
 /// Settings for a repository the user hasn't trusted. Its hooks are programs,
 /// and its own config can name programs that even `git status` runs, such as
 /// a filter for files whose time changed. Settings given with -c come first.
-fn untrusted(dir: &str) -> Result<Vec<String>, String> {
+pub(crate) fn untrusted(dir: &str) -> Result<Vec<String>, String> {
     let mut out = vec!["core.hooksPath=/dev/null".to_owned(), "protocol.ext.allow=never".to_owned()];
     // Outside a repository this lists only the user's own config.
     let list = text(&spawn(dir, &[], &["config", "--list", "--show-scope", "-z"], b"", QUICK)?);
@@ -292,7 +292,7 @@ fn kill_group(pid: u32) {
 fn kill_group(_pid: u32) {}
 
 /// Top folder of the repository, or None outside one.
-fn top(root: &str) -> Result<Option<String>, String> {
+pub(crate) fn top(root: &str) -> Result<Option<String>, String> {
     match run(root, &["rev-parse", "--show-toplevel"], QUICK) {
         Ok(out) => Ok(Some(text(&out).trim_end_matches('\n').to_owned())),
         Err(e) if e.contains("not a git repository") => Ok(None),
@@ -318,7 +318,7 @@ fn is_inside(path: &str) -> bool {
     !path.is_empty() && Path::new(path).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-fn status(root: &str) -> Res {
+pub(crate) fn status(root: &str) -> Res {
     let Some(top) = top(root)? else {
         return Ok(obj! { "repo" => false, "files" => Json::Arr(vec![]) });
     };
@@ -376,7 +376,8 @@ fn diff_texts(top: &str, a: &Json) -> Res {
     let (before, after) = if !a.get("commit").is_null() {
         let id = hash(a, "commit")?;
         // The first commit has no parent, so everything in it is new.
-        (blob(top, &format!("{id}^:{from}"))?, blob(top, &format!("{id}:{path}"))?)
+        let base = if a.get("base").is_null() { format!("{id}^") } else { hash(a, "base")?.to_owned() };
+        (blob(top, &format!("{base}:{from}"))?, blob(top, &format!("{id}:{path}"))?)
     } else if staged {
         (blob(top, &format!("HEAD:{from}"))?, blob(top, &format!(":0:{path}"))?)
     } else {
@@ -443,9 +444,15 @@ fn show_commit(top: &str, id: &str) -> Res {
     let args = ["show", "-s", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--format=%P%x00%B", id, "--"];
     let out = text(&run(top, &args, QUICK)?);
     let (parents, message) = out.split_once('\0').unwrap_or_default();
+    let first = parents.split(' ').next().filter(|p| !p.is_empty());
+    Ok(obj! { "message" => message.trim(), "files" => changed_files(top, first, id)? })
+}
+
+/// What changed from one commit to another; without `from`, everything in it.
+pub(crate) fn changed_files(top: &str, from: Option<&str>, to: &str) -> Result<Vec<Json>, String> {
     let mut args = vec!["diff-tree", "-r", "-z", "-M", "--root", "--no-commit-id", "--name-status", "--no-ext-diff", "--no-textconv"];
-    args.extend(parents.split(' ').next().filter(|p| !p.is_empty()));
-    args.extend([id, "--"]);
+    args.extend(from);
+    args.extend([to, "--"]);
     let out = text(&run(top, &args, QUICK)?);
     let mut parts = out.split('\0');
     let mut files = Vec::new();
@@ -456,7 +463,7 @@ fn show_commit(top: &str, id: &str) -> Res {
             _ => obj! { "status" => kind, "path" => path },
         });
     }
-    Ok(obj! { "message" => message.trim(), "files" => files })
+    Ok(files)
 }
 
 /// Newest first, as in stash@{0}, stash@{1}…
@@ -474,7 +481,7 @@ fn find_stash(top: &str, id: &str) -> Result<String, String> {
     at.map(|n| format!("stash@{{{n}}}")).ok_or_else(|| "That stash is no longer there.".into())
 }
 
-fn remotes(top: &str) -> Result<Vec<String>, String> {
+pub(crate) fn remotes(top: &str) -> Result<Vec<String>, String> {
     Ok(text(&run(top, &["remote"], QUICK)?).lines().map(str::to_owned).collect())
 }
 
@@ -845,7 +852,7 @@ fn refuse_rewrite(top: &str, path: &str) -> Result<(), String> {
 // ---------- Conflicts ----------
 
 /// What git is in the middle of; also the name of the command that continues it.
-fn operation(top: &str) -> Result<Option<&'static str>, String> {
+pub(crate) fn operation(top: &str) -> Result<Option<&'static str>, String> {
     let dir = text(&run(top, &["rev-parse", "--absolute-git-dir"], QUICK)?);
     let dir = Path::new(dir.trim_end_matches('\n'));
     // A rebase picks commits, so it comes first.
