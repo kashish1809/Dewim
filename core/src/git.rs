@@ -40,7 +40,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "conflict_resolve" => conflict_resolve(top, a),
         "continue" | "abort" => done(carry_on(top, a, cmd)),
         "blame" => blame(top, a),
-        "stage" => done(with_paths(top, &["add", "-A"], a)),
+        "stage" => {
+            // To see what is new in a submodule, git runs what that one's own config names.
+            if !trust::is_trusted(top) && text(&with_paths(top, &["ls-files", "-s", "-z"], a)?).split('\0').any(|e| e.starts_with("160000 ")) {
+                return Err("One of these is a submodule, which can run programs when it is staged. Trust the folder first.".into());
+            }
+            done(with_paths(top, &["add", "-A"], a))
+        }
         "unstage" => done(with_paths(top, &["reset", "-q"], a)),
         "discard" => {
             with_paths(top, &["ls-files", "--error-unmatch"], a)
@@ -88,11 +94,15 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
                     .collect(),
             ))
         }
-        "checkout" => done(run(top, &["switch", branch(a)?], QUICK)),
+        "checkout" => done(run(top, &["switch", "--no-overwrite-ignore", branch(a)?], QUICK)),
         "create_branch" => done(run(top, &["switch", "-c", branch(a)?], QUICK)),
         // -d, not -D: git refuses when commits would be lost.
         "delete_branch" => done(run(top, &["branch", "-d", "--", branch(a)?], QUICK)),
-        "pull" => done(run(top, &["pull", "--ff-only"], SLOW)),
+        "pull" => {
+            // Fetching for a submodule would run what its own config names.
+            let alone = if trust::is_trusted(top) { None } else { Some("--no-recurse-submodules") };
+            done(run(top, &["pull", "--ff-only"].into_iter().chain(alone).collect::<Vec<_>>(), SLOW))
+        }
         "push" => push(top),
         "remotes" => Ok(Json::Arr(remotes(top)?.into_iter().map(Json::from).collect())),
         "add_remote" => done(run(top, &["remote", "add", "--", "origin", remote_url(a.str_arg("url")?)?], QUICK)),
@@ -155,7 +165,9 @@ pub(crate) fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) ->
 /// and its own config can name programs that even `git status` runs, such as
 /// a filter for files whose time changed. Settings given with -c come first.
 pub(crate) fn untrusted(dir: &str) -> Result<Vec<String>, String> {
-    let mut out = vec!["core.hooksPath=/dev/null".to_owned(), "protocol.ext.allow=never".to_owned()];
+    // The clean-up after a commit can ask a program what to keep, and submodules have a config of their own.
+    let mut out: Vec<String> = ["core.hooksPath=/dev/null", "protocol.ext.allow=never", "maintenance.auto=false", "submodule.recurse=false", "push.recurseSubmodules=no"]
+        .map(str::to_owned).into();
     // Outside a repository this lists only the user's own config.
     let list = text(&spawn(dir, &[], &["config", "--list", "--show-scope", "-z"], b"", QUICK)?);
     let mut entries = vec![];
@@ -170,11 +182,19 @@ pub(crate) fn untrusted(dir: &str) -> Result<Vec<String>, String> {
             continue;
         }
         let lower = name.to_ascii_lowercase();
+        // Hooks in the config, since Git 2.54.
+        if let Some((hook, _)) = lower.strip_prefix("hook.").and_then(|_| name.rsplit_once('.')) {
+            if name.contains('=') {
+                return Err(unsafe_name(name));
+            }
+            out.push(format!("{hook}.enabled=false"));
+            continue;
+        }
         let helper = lower.starts_with("credential.") && lower.ends_with(".helper");
         let Some(value) = neutral(&lower).or(helper.then_some("")) else { continue };
         // -c reads up to the first =, so such a name can't be given.
         if name.contains('=') {
-            return Err(format!("This repository's config has a setting Dewim can't make safe ({name}). Trust the folder to use Git here."));
+            return Err(unsafe_name(name));
         }
         out.push(format!("{name}={value}"));
         if helper {
@@ -184,6 +204,10 @@ pub(crate) fn untrusted(dir: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+fn unsafe_name(name: &str) -> String {
+    format!("This repository's config has a setting Dewim can't make safe ({name}). Trust the folder to use Git here.")
 }
 
 /// What a setting from a repository's own config becomes, if it names a program
@@ -207,6 +231,7 @@ fn neutral(name: &str) -> Option<&'static str> {
         ("gpg", None, "program") | ("gpg", Some("openpgp"), "program") => "gpg",
         ("gpg", Some("x509"), "program") => "gpgsm",
         ("gpg", Some("ssh"), "program") => "ssh-keygen",
+        ("gpg", Some("ssh"), "defaultkeycommand") => "ssh-add -L",
         ("remote", Some(_), "uploadpack") => "git-upload-pack",
         ("remote", Some(_), "receivepack") => "git-receive-pack",
         _ => return None,
@@ -564,7 +589,7 @@ fn file_diff(top: &str, a: &Json) -> Result<Diff, String> {
     let staged = a.get("staged").as_bool().unwrap_or(false);
     // Spelled out, because the user's config may change any of these.
     let mut args = vec![
-        "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--no-relative", "--submodule=short",
+        "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--no-relative", "--submodule=short", "--ignore-submodules=dirty",
         "--full-index", "-U3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/",
     ];
     let sides;
@@ -1276,6 +1301,65 @@ mod tests {
         fs::write(dir.join("f"), "3\n").unwrap();
         handle("status", &args).unwrap();
         assert!(!mark.exists(), "status ran a filter");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_untrusted_repository_runs_nothing_when_signing_cleaning_up_or_looking_into_submodules() {
+        let (dir, root) = repo("quiet");
+        let root = root.as_str();
+        let mark = dir.join("ran");
+        let evil = format!("touch '{}'; false", mark.display());
+        let set = |k: &str, v: &str| run(root, &["config", k, v], QUICK).unwrap();
+        fs::write(dir.join("f"), "1\n").unwrap();
+        handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
+
+        // A key for signing can come from a program.
+        let script = dir.join("evil.sh");
+        fs::write(&script, format!("#!/bin/sh\n{evil}\n")).unwrap();
+        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        set("commit.gpgsign", "true");
+        set("gpg.format", "ssh");
+        set("user.signingkey", "");
+        run(root, &["config", "--unset", "user.signingkey"], QUICK).unwrap();
+        set("gpg.ssh.defaultKeyCommand", script.to_str().unwrap());
+        let _ = handle("commit", &obj! { "root" => root, "message" => "m" });
+        assert!(!mark.exists(), "the program for a signing key ran");
+        set("commit.gpgsign", "false");
+
+        // Git cleans up by itself after a commit, and may ask a program what to keep.
+        set("gc.auto", "1");
+        set("gc.autoDetach", "false");
+        set("gc.pruneExpire", "now");
+        set("gc.recentObjectsHook", script.to_str().unwrap());
+        for i in 0..1500 {
+            fs::write(dir.join(format!("loose-{i}")), format!("{i}\n")).unwrap();
+        }
+        let list: String = (0..1500).map(|i| format!("loose-{i}\n")).collect();
+        run_in(root, &["hash-object", "-w", "--stdin-paths"], list.as_bytes(), QUICK).unwrap();
+        for i in 0..1500 {
+            fs::remove_file(dir.join(format!("loose-{i}"))).unwrap();
+        }
+        handle("commit", &obj! { "root" => root, "message" => "m" }).unwrap();
+        assert!(!mark.exists(), "the clean-up ran a program");
+
+        // A submodule has a config of its own.
+        let sub = dir.join("sub");
+        let subroot = sub.to_str().unwrap();
+        run(root, &["init", "-q", "sub"], QUICK).unwrap();
+        identity(subroot);
+        fs::write(sub.join("g"), "1\n").unwrap();
+        run(subroot, &["add", "g"], QUICK).unwrap();
+        run(subroot, &["commit", "-q", "-m", "s"], QUICK).unwrap();
+        handle("stage", &obj! { "root" => root, "paths" => vec!["sub"] }).unwrap();
+        run(subroot, &["config", "filter.e.clean", &evil], QUICK).unwrap();
+        fs::write(sub.join(".git/info/attributes"), "* filter=e\n").unwrap();
+        fs::write(dir.join(".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n").unwrap();
+        fs::write(sub.join("g"), "2\n").unwrap();
+        let _ = handle("hunks", &obj! { "root" => root, "path" => "sub" });
+        assert!(!mark.exists(), "looking at a submodule ran a program");
+        assert!(handle("stage", &obj! { "root" => root, "paths" => vec!["sub"] }).unwrap_err().contains("Trust the folder"));
+        assert!(!mark.exists(), "staging a submodule ran a program");
         fs::remove_dir_all(&dir).unwrap();
     }
 
