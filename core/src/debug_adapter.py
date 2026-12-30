@@ -6,6 +6,10 @@ reaches the client as output events, and its input comes from "dewimInput"
 requests. Started as: python -c BOOT <this file's text>.
 """
 
+import sys
+
+STARTED_WITH = set(sys.modules)
+
 import bdb
 import builtins
 import codecs
@@ -16,7 +20,6 @@ import queue
 import re
 import reprlib
 import select
-import sys
 import threading
 import tokenize
 import traceback
@@ -516,7 +519,12 @@ def main():
     __main__.__dict__.update({"__name__": "__main__", "__file__": path, "__builtins__": builtins,
                               "__spec__": None, "__package__": None, "__loader__": None})
     sys.argv = [path, *launch.get("args", [])]
-    sys.path[0] = os.path.dirname(path)
+    folder = os.path.dirname(path)
+    sys.path.insert(0, folder)
+    # The program gets its own queue.py, for example, not the one loaded for the debugger.
+    for name in set(sys.modules) - STARTED_WITH:
+        if os.path.isfile(os.path.join(folder, f"{name}.py")):
+            del sys.modules[name]
     dbg.main = dbg.canonic(path)
     dbg.stop_on_entry = bool(launch.get("stopOnEntry"))
     dbg.apply_pending()

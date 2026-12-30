@@ -16,8 +16,9 @@ use std::{fs, thread};
 
 const PYTHON_ADAPTER: &str = include_str!("debug_adapter.py");
 const GDB_POINTS: &str = include_str!("debug_gdb.py");
-/// Runs the adapter in a namespace of its own, so that the program can have __main__.
-const BOOT: &str = "import sys; exec(compile(sys.argv[1], '<dewim-debug>', 'exec'), {'__name__': '__dewim_debug__'})";
+/// Runs the adapter in a namespace of its own, so that the program can have __main__. The empty
+/// path is the program's folder, where a file such as queue.py isn't the one the adapter needs.
+const BOOT: &str = "import sys; sys.path[:] = filter(None, sys.path); exec(compile(sys.argv[1], '<dewim-debug>', 'exec'), {'__name__': '__dewim_debug__'})";
 
 struct Session {
     id: i64,
@@ -394,6 +395,18 @@ mod tests {
         let log = vec![obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" }];
         c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
         assert_eq!(finish(c), "é 18 <NameError: name 'd2' is not defined>\né 19 <NameError: name 'd2' is not defined>\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn python_programs_can_have_files_named_like_modules() {
+        let dir = folder("py-names");
+        let path = dir.join("prog.py");
+        fs::write(dir.join("queue.py"), "print('loaded')\nmine = 5\n").unwrap();
+        fs::write(&path, "import queue\nn = queue.mine\nprint(n)\n").unwrap();
+        let (c, vars) = stop_at(&path, 3);
+        assert!(has(&vars, "n", "5"), "{vars:?}");
+        finish(c);
         fs::remove_dir_all(dir).unwrap();
     }
 
