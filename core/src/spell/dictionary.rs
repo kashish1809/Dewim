@@ -285,8 +285,8 @@ impl Dictionary {
     pub fn parse(aff: &[u8], dic: &[u8]) -> Result<Dictionary, String> {
         let aff = aff.strip_prefix(b"\xef\xbb\xbf").unwrap_or(aff);
         let dic = dic.strip_prefix(b"\xef\xbb\xbf").unwrap_or(dic);
-        let named = aff.split(|&b| b == b'\n').find_map(|l| l.strip_prefix(b"SET "));
-        let set = char_set(&String::from_utf8_lossy(named.unwrap_or(b"UTF-8")))?;
+        let named = aff.split(|&b| b == b'\n').find_map(|l| l.strip_prefix(b"SET"));
+        let set = char_set(String::from_utf8_lossy(named.unwrap_or_default()).trim())?;
         let mut d = Dictionary { compound_min: 3, compound_max: usize::MAX, ..Default::default() };
         let mut reader = Flags::default();
         d.read_affixes(&decode(aff, &set), &mut reader);

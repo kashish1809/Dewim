@@ -25,6 +25,7 @@ optdepends=(
   'libreoffice-fresh: view office documents'
   'onlyoffice-bin: edit office documents (AUR)'
   't3code-bin: run coding agents (AUR)'
+  'hunspell-en_us: spell checking in American English (other languages have their own package)'
   'rust-analyzer: language server for Rust'
   'pyright: language server for Python'
   'clang: language server for C and C++'

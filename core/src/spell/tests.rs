@@ -169,14 +169,16 @@ fn english() {
     let missed = |list: &[(&str, &str)]| -> Vec<String> {
         list.iter().filter_map(|(typed, meant)| {
             let found = suggest::suggest(&d, typed, true, std::iter::empty());
-            (found.first().map(String::as_str) != Some(meant)).then(|| format!("{typed} for {meant}: {found:?}"))
+            assert!(found.iter().take(3).any(|f| f == meant), "{typed} for {meant}: {found:?}");
+            (found[0] != *meant).then(|| format!("{typed} for {meant}: {found:?}"))
         }).collect()
     };
     let missed: Vec<String> = std::thread::scope(|s| {
         let threads: Vec<_> = COMMON_MISTAKES.chunks(COMMON_MISTAKES.len() / 4 + 1).map(|list| s.spawn(|| missed(list))).collect();
         threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
     });
-    assert!(missed.is_empty(), "{}", missed.join("\n"));
+    // Another version of the dictionary has other words, so a few may come second.
+    assert!(missed.len() <= 5, "{}", missed.join("\n"));
 }
 
 const COMMON_MISTAKES: &[(&str, &str)] = &[

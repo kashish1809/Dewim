@@ -49,16 +49,16 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const texts = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((t): t is string => typeof t === "string");
 
 /** The snippets in a file by name, as they are written there. Throws with the line of a mistake. */
-export function readFile(file: Pick<SnippetFile, "text" | "error">): Record<string, Record<string, unknown>> {
+export function readFile(file: Pick<SnippetFile, "text" | "error">): Map<string, Record<string, unknown>> {
   if (file.text === null) throw new Error(file.error ?? "it can't be read");
   const all = parseJsonc(file.text) ?? {};
   if (!isObject(all)) throw new Error("line 1: this must start with {");
-  return Object.fromEntries(Object.entries(all).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]) && texts(e[1].body).length > 0));
+  return new Map(Object.entries(all).filter((e): e is [string, Record<string, unknown>] => isObject(e[1]) && texts(e[1].body).length > 0));
 }
 
 function toSnippets(file: SnippetFile): Snippet[] {
   const own = file.name.endsWith(".json") ? [file.name.slice(0, -5)] : null;
-  return Object.entries(readFile(file)).map(([name, s]) => {
+  return [...readFile(file)].map(([name, s]) => {
     const scope = own ?? (typeof s.scope === "string" ? s.scope.split(",").map((l) => l.trim()).filter(Boolean) : []);
     return {
       name,
@@ -254,7 +254,7 @@ async function saveSelection() {
   if (open && open.getValue() !== old) throw new Error(`Save ${basename(path)} first: it has changes that aren't saved.`);
   let next: string;
   try {
-    if (name in readFile({ text: old, error: null })) throw new Error(`there is already a snippet called "${name}"`);
+    if (readFile({ text: old, error: null }).has(name)) throw new Error(`there is already a snippet called "${name}"`);
     next = addToJsonc(old, [`${JSON.stringify(name)}: ${JSON.stringify({ prefix, body: toBody(text, tabSize) }, null, "\t")}`]);
   } catch (err) {
     throw new Error(`Couldn't add the snippet to ${basename(path)}, ${message(err)}.`);

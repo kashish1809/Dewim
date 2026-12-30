@@ -241,18 +241,18 @@ function planSnippets(plan: Plan, files: SnippetFile[], own: SnippetFile[]) {
     try {
       const all = readFile(file);
       const mine = own.find((f) => f.name === file.name);
-      let there: ReturnType<typeof readFile> = {};
+      let there: ReturnType<typeof readFile> = new Map();
       try {
         if (mine) there = readFile(mine);
       } catch (err) {
         plan.errors.push(`Dewim's own ${file.name} has a mistake, ${(err as Error).message}. Fix it to import more snippets for it.`);
         continue;
       }
-      const added = Object.keys(all).filter((name) => !(name in there));
-      const kept = Object.keys(all).filter((name) => name in there && !same(all[name], there[name]));
+      const added = [...all.keys()].filter((name) => !there.has(name));
+      const kept = [...all.keys()].filter((name) => there.has(name) && !same(all.get(name), there.get(name)));
       if (kept.length) plan.skipped.set(SKIP.snippet, [...(plan.skipped.get(SKIP.snippet) ?? []), ...kept.map((name) => `${file.name}: ${name}`)]);
       if (!added.length) continue;
-      const text = mine ? addToJsonc(mine.text!, added.map((name) => `${JSON.stringify(name)}: ${JSON.stringify(all[name], null, "\t")}`)) : file.text!;
+      const text = mine ? addToJsonc(mine.text!, added.map((name) => `${JSON.stringify(name)}: ${JSON.stringify(all.get(name), null, "\t")}`)) : file.text!;
       plan.snippets.push({ name: file.name, text, added });
     } catch (err) {
       plan.errors.push(`The snippets in ${file.name} could not be read, ${(err as Error).message}.`);

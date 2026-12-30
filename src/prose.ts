@@ -198,7 +198,7 @@ function markdown(): Scanner {
       state = "blank";
     }
     // Without a name below it, "---" was only a line across the page.
-    if (state === "front") state = /^(?:[\w"'-][^:]*:|#|---)/.test(line) ? "…---" : "blank";
+    if (state === "front") state = /^(?:[\w"' -]{1,40}:(?:\s|$)|#|---)/.test(line) ? "…---" : "blank";
     if (state[0] === "…") {
       const sign = state.slice(1);
       const end = line.trim().replace(/^[>\s]+/, "");

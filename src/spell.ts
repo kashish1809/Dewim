@@ -9,12 +9,14 @@ import { CELL } from "./notebook";
 import { scannerFor, wordsIn, type Word } from "./prose";
 import { getSetting, INSTALL_DICTIONARY, onSetting, setSetting } from "./settings";
 import type { App } from "./types";
+import type { Changes } from "./watch";
 
 type Model = monaco.editor.ITextModel;
 interface Line {
   /** What the scanner knew before this line, and after it. */
   before: string;
   after: string;
+  /** Its words, and once the dictionary has answered only the wrong ones. */
   words: Word[];
 }
 
@@ -68,25 +70,33 @@ const isWrong = (w: Word) => known.get(plain(w.text)) === false && !(w.whole && 
 
 class Checker {
   /** One for each line of the text; null when it has to be read again. */
-  private lines: (Line | null)[];
+  private lines: (Line | null)[] = [];
+  /** Lines whose words the dictionary hasn't seen yet. */
+  private fresh: Line[] = [];
   private timer: number | undefined;
   private listener: monaco.IDisposable;
 
   constructor(private model: Model, private how: NonNullable<ReturnType<typeof scannerFor>>) {
-    this.lines = Array(model.getLineCount()).fill(null);
     this.listener = model.onDidChangeContent((e) => {
-      if (e.isFlush) this.lines = Array(model.getLineCount()).fill(null);
+      if (e.isFlush) return this.again(PAUSE);
       // The ranges are those before the change, so go from the end.
-      else for (const { range, text } of [...e.changes].sort((a, b) => b.rangeOffset - a.rangeOffset)) {
-        const added = Array(text.split(/\r\n|\r|\n/).length).fill(null);
-        this.lines.splice(range.startLineNumber - 1, range.endLineNumber - range.startLineNumber + 1, ...added);
+      for (const { range, text } of [...e.changes].sort((a, b) => b.rangeOffset - a.rangeOffset)) {
+        const added: null[] = Array(text.split(/\r\n|\r|\n/).length).fill(null);
+        this.lines = this.lines.slice(0, range.startLineNumber - 1).concat(added, this.lines.slice(range.endLineNumber));
       }
       this.later(PAUSE);
     });
-    this.later(0);
+    this.again();
   }
 
-  later(ms: number, from = 0) {
+  /** Read everything again. The underlines stay until the answer is there. */
+  again(ms = 0) {
+    this.lines = Array(this.model.getLineCount()).fill(null);
+    this.fresh = [];
+    this.later(ms);
+  }
+
+  private later(ms: number, from = 0) {
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => this.read(from), ms);
   }
@@ -106,7 +116,9 @@ class Checker {
       if (lines[i]?.before === before) continue;
       if (performance.now() > until) return this.later(0, i);
       const [prose, after] = how.scan(model.getLineContent(i + 1), before);
-      lines[i] = { before, after, words: wordsIn(prose) };
+      const line = { before, after, words: wordsIn(prose) };
+      lines[i] = line;
+      if (line.words.length) this.fresh.push(line);
     }
     this.timer = undefined;
     void this.check();
@@ -114,9 +126,11 @@ class Checker {
 
   private async check() {
     const asked = known;
+    const fresh = this.fresh;
+    this.fresh = [];
     const unknown = new Set<string>();
-    for (const line of this.lines) {
-      for (const w of line?.words ?? []) for (const word of [w.text, w.whole]) if (word && !asked.has(plain(word))) unknown.add(plain(word));
+    for (const line of fresh) {
+      for (const w of line.words) for (const word of [w.text, w.whole]) if (word && !asked.has(plain(word))) unknown.add(plain(word));
     }
     if (unknown.size) {
       try {
@@ -129,8 +143,10 @@ class Checker {
         return;
       }
     }
-    // Skip it when the dictionary changed meanwhile, or when the text did: then this runs again soon.
-    if (asked === known && this.timer === undefined && checkers.get(this.model) === this) this.mark();
+    if (asked !== known) return; // the dictionary changed meanwhile, so all is read again
+    for (const line of fresh) line.words = line.words.filter(isWrong);
+    // If the text changed meanwhile, this runs again soon.
+    if (this.timer === undefined && checkers.get(this.model) === this) this.mark();
   }
 
   mark() {
@@ -197,11 +213,12 @@ async function restart() {
   M.editor.getModels().forEach(watch);
 }
 
-/** Ask again about all words, but keep the underlines until the answer is there. */
+/** The user's dictionary changed. */
 function checkAgain() {
   known = new Map();
-  for (const c of checkers.values()) c.later(0);
+  for (const c of checkers.values()) c.again();
 }
+const isOwnWords = (path: string) => path.endsWith("/dewim/dictionary.txt");
 
 // ---------- Quick fixes ----------
 
@@ -270,8 +287,9 @@ export function init(a: App): void {
   };
   window.addEventListener("focus", look);
   app.on("open", look);
-  app.on("save", async (path) => {
-    if (path?.endsWith("/dictionary.txt") && path === (await call<string>("spell.own_path").catch(() => null))) checkAgain();
+  app.on("save", (path) => path && isOwnWords(path) && checkAgain());
+  window.addEventListener("files-changed", (e) => {
+    if ((e as CustomEvent<Changes | null>).detail?.paths.some(isOwnWords)) checkAgain(); // saved by another program, or Neovim
   });
   window.addEventListener("file-moved", (e) => {
     const [from, to] = (e as CustomEvent<[string, string | null]>).detail;
