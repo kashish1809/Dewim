@@ -8,6 +8,7 @@ pub mod debug;
 pub mod desktop_app;
 pub mod files;
 pub mod git;
+pub mod github;
 pub mod graph;
 pub mod jupyter;
 pub mod latex;
@@ -53,6 +54,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
+        "github" => github::handle(name, args),
         "graph" => graph::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
         "latex" => latex::handle(name, args),
@@ -81,6 +83,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
 pub fn shutdown() {
     cli::shutdown(); // first, so that no later start hands its files to a closing window
     debug::shutdown();
+    github::shutdown();
     jupyter::shutdown();
     latex::shutdown();
     lsp::shutdown();

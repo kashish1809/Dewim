@@ -8,7 +8,7 @@ use std::{
     hash::{DefaultHasher, Hasher},
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     path::{Component, Path},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -229,16 +229,28 @@ fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Durat
         .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C.UTF-8")
-        .env("LANGUAGE", "")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+        .env("LANGUAGE", "");
+    let out = run_program(cmd, input, limit, |_| {}).map_err(|e| match e.kind() {
         ErrorKind::NotFound => "Git is not installed. Install it with: sudo pacman -S git".to_string(),
         _ => format!("Could not start git: {e}"),
     })?;
+    let Some(out) = out else { return Err(format!("git {} took too long and was stopped.", args[0])) };
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let err = text(&out.stderr);
+    let msg = if err.trim().is_empty() { text(&out.stdout) } else { err };
+    Err(if msg.trim().is_empty() { format!("git {} failed.", args[0]) } else { msg.trim().to_owned() })
+}
+
+/// Runs a program with some input to its end, or gives None when it took longer than `limit`.
+/// `started` gets its process group. Its messages are only kept when it fails.
+pub(crate) fn run_program(mut cmd: Command, input: &[u8], limit: Duration, started: impl Fn(u32)) -> std::io::Result<Option<Output>> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd.spawn()?;
+    started(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.to_vec();
         thread::spawn(move || {
@@ -249,24 +261,20 @@ fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Durat
     let err = reader(child.stderr.take());
     let start = Instant::now();
     let status = loop {
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+        if let Some(s) = child.try_wait()? {
             break s;
         }
         if start.elapsed() > limit {
             kill_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("git {} took too long and was stopped.", args[0]));
+            return Ok(None);
         }
         thread::sleep(Duration::from_millis(3));
     };
-    let out = out.join().unwrap_or_default();
-    if status.success() {
-        return Ok(out);
-    }
-    let err = text(&err.join().unwrap_or_default());
-    let msg = if err.trim().is_empty() { text(&out) } else { err };
-    Err(if msg.trim().is_empty() { format!("git {} failed.", args[0]) } else { msg.trim().to_owned() })
+    // Something left running, such as a shared ssh connection, may keep this output open.
+    let stderr = if status.success() { Vec::new() } else { err.join().unwrap_or_default() };
+    Ok(Some(Output { status, stdout: out.join().unwrap_or_default(), stderr }))
 }
 
 fn reader(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
@@ -281,7 +289,7 @@ fn reader(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8
 
 /// Also stops what git started, such as ssh or a hook.
 #[cfg(unix)]
-fn kill_group(pid: u32) {
+pub(crate) fn kill_group(pid: u32) {
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
@@ -289,7 +297,7 @@ fn kill_group(pid: u32) {
     unsafe { kill(-(pid as i32), 9) };
 }
 #[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
+pub(crate) fn kill_group(_pid: u32) {}
 
 /// Top folder of the repository, or None outside one.
 pub(crate) fn top(root: &str) -> Result<Option<String>, String> {

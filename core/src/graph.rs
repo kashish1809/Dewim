@@ -47,7 +47,7 @@ fn lines(top: &str, args: &[&str]) -> Result<Vec<String>, String> {
 }
 
 /// The commit a name stands for.
-fn commit_of(top: &str, name: &str) -> Option<String> {
+pub(crate) fn commit_of(top: &str, name: &str) -> Option<String> {
     let out = run(top, &["rev-parse", "-q", "--verify", &format!("{name}^{{commit}}")], QUICK).ok()?;
     Some(text(&out).trim().to_owned())
 }
