@@ -7,7 +7,7 @@ import { call, on } from "./api";
 import { fileIcon, icon, iconButton } from "./icons";
 import { askAgent } from "./ask";
 import * as debug from "./debug";
-import { duration, size, type Plan, type Usage } from "./run";
+import { duration, size, type Job, type Plan, type Usage } from "./run";
 import { h, type App } from "./types";
 
 interface Session {
@@ -25,7 +25,7 @@ interface Session {
   number?: number;
   /** For a tab that runs one program instead of a shell. */
   program?: Program;
-  /** For a tab that runs a file: its path, how the last run went, and a way to run it again. */
+  /** For a tab that runs a job: how the last run went, and a way to run it again. */
   run?: Run;
   again?: () => void;
 }
@@ -37,7 +37,7 @@ interface Program {
 }
 
 interface Run {
-  path: string;
+  job: Job;
   state: "compiling" | "running" | "ended";
   started: number;
   compiled: number | null;
@@ -61,9 +61,25 @@ const loadXterm = () => (xterm ??= import("./terminal-xterm"));
 /** A blinking cursor repaints the screen twice a second, so it blinks only while you type. */
 const BLINK_FOR = 10_000;
 
-let runFile: (path: string) => void;
-/** Run a file in a terminal tab of its own, or again in the one it has. */
-export const runInTerminal = (path: string) => runFile(path);
+/** Run a job in a terminal tab of its own, or again in the one it has. */
+export let runJob: (job: Job) => Promise<void>;
+/** Whether a job runs now. */
+export let isRunning: (key: string) => boolean;
+export let stopJob: (key: string) => void;
+/** Show the terminal tab of a job. */
+export let showJob: (key: string) => void;
+const jobListeners: (() => void)[] = [];
+/** Calls back when a job starts or ends. */
+export const onJobs = (cb: () => void) => void jobListeners.push(cb);
+
+export const runInTerminal = (path: string) => runJob({
+  key: path,
+  file: path,
+  name: path.slice(path.lastIndexOf("/") + 1),
+  icon: () => fileIcon(path, 13),
+  prepare: () => call<Plan>("run.prepare", { path }),
+  cancel: () => void call("run.cancel", { path }).catch(console.error),
+});
 
 let startProgram: (program: Program) => void;
 /** Run a program in the open folder, in a terminal tab of its own. Gives its exit code, or null when it was closed or didn't start. */
@@ -106,7 +122,7 @@ export function init(app: App) {
   const add = iconButton("plus", "New terminal", () => create());
   const askIt = iconButton("agent", "Ask an agent about this output, or the part you selected", () => {
     const output = active && outputOf(active.term);
-    if (output) askAgent({ path: active?.run?.path, output });
+    if (output) askAgent({ path: active?.run?.job.file, output });
     else app.toast("There is no output yet.");
   });
   const body = h("div", { class: "terminal-body" });
@@ -144,7 +160,7 @@ export function init(app: App) {
       const plan = s.run ? await prepare(s, s.run) : null;
       if (s.run && !plan) return;
       const { cols, rows } = s.term;
-      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, cols, rows, measure: true } : { cwd: app.root(), cmd: s.program?.cmd, cols, rows });
+      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, env: plan.env ?? null, cols, rows, measure: true } : { cwd: app.root(), cmd: s.program?.cmd, cols, rows });
       if (s.closed) {
         call("pty.close", { id }).catch(console.error);
         return;
@@ -168,11 +184,11 @@ export function init(app: App) {
     flush(s);
   }
 
-  /** Find out how to run the file, compiling it if needed. Null when it can't run. */
+  /** Null when the job can't run. */
   async function prepare(s: Session, run: Run): Promise<Plan | null> {
     Object.assign(run, { state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false });
     showResult();
-    const plan = await call<Plan>("run.prepare", { path: run.path });
+    const plan = await run.job.prepare();
     run.compiled = plan.compiled_ms;
     if (plan.log) s.term.write(plan.log.replace(/\r?\n/g, "\r\n"));
     if (s.closed) return null;
@@ -186,6 +202,7 @@ export function init(app: App) {
 
   /** How the program in the open tab is doing, beside the tabs. */
   function showResult() {
+    jobListeners.forEach((cb) => cb());
     clearInterval(ticking);
     const s = active;
     const run = s?.run;
@@ -212,7 +229,7 @@ export function init(app: App) {
     }
     if (run.compiled !== null && (run.usage || run.state === "running")) parts.push(stat("Compiled in", duration(run.compiled)));
     parts.push(run.state === "ended"
-      ? iconButton("play", "Run again (F5)", () => runFile(run.path))
+      ? iconButton("play", "Run again (F5)", () => runJob(run.job))
       : iconButton("stop", "Stop (Shift+F5)", () => stopRun(s)));
     result.replaceChildren(...parts);
   }
@@ -221,7 +238,7 @@ export function init(app: App) {
     if (!s.run || s.run.state === "ended") return;
     s.run.stopped = true;
     if (s.id !== null) call("pty.close", { id: s.id }).catch(console.error);
-    else call("run.cancel", { path: s.run.path }).catch(console.error);
+    else s.run.job.cancel?.();
   }
 
   /** One write at a time, so keys can't overtake each other. */
@@ -243,15 +260,16 @@ export function init(app: App) {
   /** Terminals still waiting for xterm.js to load. */
   let pending = 0;
 
-  function create(path?: string, program?: Program) {
+  function create(job?: Job, program?: Program) {
     pending++;
     loadXterm().then(
-      (x) => createWith(x, path, program),
+      (x) => createWith(x, job, program),
       (err) => app.toast(`The terminal didn't load: ${(err as Error).message}`, "error"),
     ).finally(() => pending--);
   }
 
-  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), path?: string, program?: Program) {
+  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), job?: Job, program?: Program) {
+    if (job && sessionOf(job.key)) return; // clicked twice while xterm.js was loading
     const term = new Terminal({
       fontFamily: css("--mono"),
       fontSize: 13,
@@ -269,18 +287,18 @@ export function init(app: App) {
     term.loadAddon(fit);
     // A closed terminal's number is free again: the new tab takes the lowest free one.
     let number: number | undefined;
-    if (!path && !program) {
+    if (!job && !program) {
       const taken = new Set(sessions.map((s) => s.number));
       for (number = 1; taken.has(number); number++);
     }
-    const name = path ? path.slice(path.lastIndexOf("/") + 1) : program?.title ?? `Terminal ${number}`;
+    const name = job?.name ?? program?.title ?? `Terminal ${number}`;
     const screen = h("div", { class: "terminal-screen" });
     const tab = h("div", { class: "terminal-tab" },
-      h("button", { onclick: () => show(s) }, path ? fileIcon(path, 13) : icon("terminal", 13), name),
+      h("button", { onclick: () => show(s) }, job?.icon() ?? icon("terminal", 13), name),
       iconButton("x", `Close ${name}`, () => close(s)),
     );
     const s: Session = { id: null, term, fit, screen, tab, input: "", sending: false, closed: false, number, program };
-    if (path) s.run = { path, state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false };
+    if (job) s.run = { job, state: "compiling", started: performance.now(), compiled: null, code: null, usage: null, stopped: false };
     sessions.push(s);
     list.append(tab);
     body.append(screen);
@@ -312,7 +330,7 @@ export function init(app: App) {
     term.attachCustomKeyEventHandler((e) => {
       if (e.ctrlKey && e.code === "Backquote") return false; // toggles the panel
       if (s.run && e.key === "F5" && !e.ctrlKey && !e.altKey) {
-        if (e.type === "keydown") e.shiftKey ? stopRun(s) : runFile(s.run.path);
+        if (e.type === "keydown") e.shiftKey ? stopRun(s) : runJob(s.run.job);
         e.preventDefault();
         return false;
       }
@@ -342,10 +360,22 @@ export function init(app: App) {
     },
   });
 
-  runFile = async (path) => {
+  const sessionOf = (key: string) => sessions.find((s) => s.run?.job.key === key);
+  isRunning = (key) => (sessionOf(key)?.run?.state ?? "ended") !== "ended";
+  stopJob = (key) => {
+    const s = sessionOf(key);
+    if (s) stopRun(s);
+  };
+  showJob = (key) => {
     app.showPanel("terminal");
-    const s = sessions.find((s) => s.run?.path === path);
-    if (!s) return create(path);
+    const s = sessionOf(key);
+    if (s) show(s);
+  };
+  runJob = async (job) => {
+    app.showPanel("terminal");
+    const s = sessionOf(job.key);
+    if (!s) return create(job);
+    s.run!.job = job; // its command line may have changed
     show(s);
     // The old run has to end before the next one starts, or its exit would be taken for the new one's.
     const busy = () => s.run!.state !== "ended";
@@ -384,7 +414,7 @@ export function init(app: App) {
     s.screen.remove();
     s.tab.remove();
     const next = sessions[at] ?? sessions[at - 1];
-    if (active !== s) return;
+    if (active !== s) return showResult();
     active = null;
     if (next) show(next);
     else showResult();

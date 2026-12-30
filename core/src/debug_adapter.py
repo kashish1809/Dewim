@@ -13,6 +13,7 @@ import json
 import linecache
 import os
 import queue
+import re
 import reprlib
 import select
 import sys
@@ -22,6 +23,7 @@ import traceback
 
 ME = "<dewim-debug>"
 MAX_CHILDREN = 300
+RUNNERS = re.compile(r"/(_pytest|pytest|pluggy|unittest)/|^<frozen")
 
 # ---------- The channel to the client ----------
 
@@ -164,6 +166,56 @@ def children(value):
     return None
 
 
+# ---------- Breakpoints ----------
+
+
+class Point:
+    """A breakpoint, with what decides whether it stops the program."""
+
+    def __init__(self, asked, old=None):
+        self.asked = asked
+        self.condition = (asked.get("condition") or "").strip()
+        self.code = compile(self.condition, "<condition>", "eval") if self.condition else None
+        try:
+            self.first = int(asked.get("hitCondition") or 1)
+        except ValueError:
+            raise ValueError("The hit count isn't a whole number.") from None
+        # Every second part is an expression.
+        self.message = re.split("{(.*?)}", asked["logMessage"]) if asked.get("logMessage") else None
+        # Setting the breakpoints of a file again doesn't start the count again.
+        self.hits = old.hits if old else 0
+        self.problem = None
+
+    def hit(self, frame):
+        """Whether to stop here. Writes the message of a log point."""
+        self.problem = None
+        if self.code:
+            try:
+                if not eval(self.code, frame.f_globals, frame.f_locals):
+                    return False
+            except Exception as e:
+                # Stopping shows what is wrong; going on would hide it.
+                self.problem = f"The condition \"{self.condition}\" failed: {type(e).__name__}: {e}"
+                return True
+        self.hits += 1
+        if self.hits < self.first:
+            return False
+        if self.message is None:
+            return True
+        text = "".join(self.value(part, frame) if i % 2 else part for i, part in enumerate(self.message))
+        drain()
+        event("output", {"category": "console", "output": text + "\n"})
+        return False
+
+    @staticmethod
+    def value(expression, frame):
+        try:
+            value = eval(expression.strip(), frame.f_globals, frame.f_locals)
+            return value if isinstance(value, str) else show(value)
+        except Exception as e:
+            return f"<{type(e).__name__}: {e}>"
+
+
 # ---------- The debugger ----------
 
 
@@ -181,37 +233,68 @@ class Debugger(bdb.Bdb):
         self.requests = queue.Queue()
         self.pending = None
         self.pending_lock = threading.Lock()
+        self.points = {}
+        self.point = None
 
     # Breakpoints arrive on the reader thread; the program's thread applies them.
 
     def want(self, args):
-        path = os.path.abspath(args.get("source", {}).get("path", ""))
-        wanted, answer = [], []
+        path = self.canonic(os.path.abspath(args.get("source", {}).get("path", "")))
+        wanted, answer = {}, []
+        linecache.checkcache(path)
         for b in args.get("breakpoints", []):
             line = int(b["line"])
-            ok = bool(linecache.getline(path, line).strip())
-            if ok:
-                wanted.append((line, b.get("condition") or None))
-            answer.append({"verified": ok, "line": line, **({} if ok else {"message": "There's no code on this line."})})
+            problem = None
+            if not linecache.getline(path, line).strip():
+                problem = "There's no code on this line."
+            else:
+                try:
+                    wanted[line] = Point(b, self.points.get((path, line)))
+                except SyntaxError as e:
+                    problem = f"The condition isn't valid Python: {e.msg}"
+                except ValueError as e:
+                    problem = str(e)
+            answer.append({"verified": not problem, "line": line, **({"message": problem} if problem else {})})
         with self.pending_lock:
             if self.pending is None:
                 self.pending = {}
             self.pending[path] = wanted
+        # A function that runs already is only followed if its file had a breakpoint when it was called.
+        if self.started and not self.stopped:
+            frame = sys._current_frames().get(threading.main_thread().ident)
+            while frame is not None:
+                if self.canonic(frame.f_code.co_filename) == path:
+                    frame.f_trace = self.trace_dispatch
+                frame = frame.f_back
         return answer
 
-    def apply_pending(self):
+    def apply_pending(self, frame=None):
         with self.pending_lock:
             pending, self.pending = self.pending, None
         for path, wanted in (pending or {}).items():
-            path = self.canonic(path)
             self.clear_all_file_breaks(path)
-            for line, condition in wanted:
-                self.set_break(path, line, cond=condition)
+            self.points = {at: p for at, p in self.points.items() if at[0] != path}
+            for line, point in wanted.items():
+                self.set_break(path, line)
+                self.points[path, line] = point
+        while frame is not None and frame is not self.botframe:
+            if self.break_anywhere(frame):
+                frame.f_trace = self.trace_dispatch
+            frame = frame.f_back
 
     def trace_dispatch(self, frame, event_name, arg):
         if self.pending is not None:
-            self.apply_pending()
+            self.apply_pending(frame)
         return super().trace_dispatch(frame, event_name, arg)
+
+    def dispatch_line(self, frame):
+        # Looked at on every pass, so that counts and messages are right while stepping too.
+        point = self.points.get((self.canonic(frame.f_code.co_filename), frame.f_lineno))
+        self.point = point if point and point.hit(frame) else None
+        return super().dispatch_line(frame)
+
+    def break_here(self, frame):
+        return self.point is not None
 
     def set_continue(self):
         # Unlike bdb's, keeps tracing on, so breakpoints added later still work.
@@ -223,21 +306,23 @@ class Debugger(bdb.Bdb):
 
     def user_line(self, frame):
         filename = frame.f_code.co_filename
-        if filename.startswith("<dewim"):
+        if filename.startswith("<dewim") and not (self.waiting and filename == self.main):
             return
         reason = "step"
         if self.waiting:
             if self.canonic(filename) != self.main or frame.f_lineno <= 0:
                 return
             self.waiting = False
-            if not self.stop_on_entry and not self.get_breaks(self.main, frame.f_lineno):
+            if not self.stop_on_entry and not self.point:
                 self.set_continue()
                 return
             reason = "entry"
         if self.pause_asked:
             reason = "pause"
-        elif self.get_breaks(self.canonic(filename), frame.f_lineno):
+        elif self.point:
             reason = "breakpoint"
+            if self.point.problem:
+                event("output", {"category": "stderr", "output": self.point.problem + "\n"})
         self.pause_asked = False
         self.interaction(self.stack_of(frame), reason)
 
@@ -247,6 +332,9 @@ class Debugger(bdb.Bdb):
             if not frame.f_code.co_filename.startswith("<dewim"):
                 out.append((frame, frame.f_lineno))
             frame = frame.f_back
+        # Below a test is only what runs the tests.
+        while self.main == "<dewim-test>" and len(out) > 1 and RUNNERS.search(out[-1][0].f_code.co_filename):
+            out.pop()
         return out
 
     def interaction(self, frames, reason, text=None, post_mortem=False):
@@ -347,6 +435,7 @@ dbg = Debugger()
 ON_MAIN = {"initialize", "launch", "configurationDone", "stackTrace", "scopes", "variables",
            "evaluate", "continue", "next", "stepIn", "stepOut"}
 CAPABILITIES = {"supportsConfigurationDoneRequest": True, "supportsConditionalBreakpoints": True,
+                "supportsHitConditionalBreakpoints": True, "supportsLogPoints": True,
                 "supportsEvaluateForHovers": True, "supportsTerminateRequest": True}
 
 
@@ -412,11 +501,14 @@ def main():
     threading.Thread(target=reader, daemon=True).start()
     threading.Thread(target=pump, daemon=True).start()
     launch = handshake()
-    path = os.path.abspath(launch["program"])
     if launch.get("cwd"):
         os.chdir(launch["cwd"])
-    with tokenize.open(path) as f:
-        source = f.read()
+    if launch.get("code"):  # Dewim's own code, which runs a test
+        path, source = "<dewim-test>", launch["code"]
+    else:
+        path = os.path.abspath(launch["program"])
+        with tokenize.open(path) as f:
+            source = f.read()
 
     # As if run with "python path": the program owns __main__.
     import __main__

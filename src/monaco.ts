@@ -31,6 +31,10 @@ export function loadMonaco(): Promise<typeof Monaco> {
   }));
 }
 
+/** Whether an edit replaced everything down to a line, as reading the file again does: no line in it is known to be an old one. */
+export const isNewText = (e: Monaco.editor.IModelContentChangedEvent, last: number) =>
+  e.isFlush || e.changes.some((c) => c.range.startLineNumber === 1 && c.range.startColumn === 1 && c.range.endLineNumber >= last && c.text.includes("\n"));
+
 /** Runs now if Monaco is loaded, or else as soon as it is. */
 export function whenMonaco(cb: (monaco: typeof Monaco) => void): void {
   if (M) cb(M);

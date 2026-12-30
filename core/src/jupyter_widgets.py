@@ -195,7 +195,7 @@ def use_shell(mod):
 
 
 def check_version(mod):
-    if mod.version_info[0] < 8:
+    if int(getattr(mod, "__version__", "8").split(".")[0]) < 8:
         print(f"Widgets need ipywidgets 8 or newer here, and this is {mod.__version__}. {how_to_install()}", file=sys.stderr)
 
 

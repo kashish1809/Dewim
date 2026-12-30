@@ -13,7 +13,6 @@
 - An Arch package, and opening files with the `dewim` command
 - T3 Code for coding agents
 - Running a file with its time and memory, and CPU and memory use in the status bar
-- A debugger for Python, C, C++ and Rust
 - Auto save, and unsaved text that comes back after a crash
 - Replace in files, with a preview and undo
 - Spell check with the hunspell dictionaries, for LaTeX, Markdown, BibTeX, text and notebooks
@@ -22,6 +21,9 @@
 - A commit graph with search, file history and actions
 - GitHub pull requests and issues
 - Asking an agent about code, problems and program output
+- A debugger for Python, C, C++ and Rust, with conditions, hit counts and messages on breakpoints
+- A test panel for Python, Rust, JavaScript, TypeScript and Go
+- Saved commands, and those found in the project's files
 
 ## To check on a real desktop
 
@@ -34,6 +36,8 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Spell check with dictionaries other than en_US; their rules are tested with small examples
 - GitHub pull requests and issues with the real `gh`
 - Starting a T3 Code thread, and asking Claude Code, Codex and opencode, with the real programs
+- Tests with Vitest and Jest: their reports are read as documented, but neither has been run
+- Conditions on breakpoints with GDB versions other than 15
 
 ## Next
 

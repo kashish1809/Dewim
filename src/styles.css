@@ -223,7 +223,11 @@ body.resizing iframe { pointer-events: none; }
 dialog.ask { width: min(420px, 90vw); padding: 20px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); font-size: 14px; }
 dialog.ask::backdrop { background: #0009; }
 dialog.ask p { max-height: 50vh; margin-bottom: 14px; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; text-wrap: pretty; }
-dialog.ask input { width: 100%; }
+dialog.ask :is(input:not([type=checkbox], [type=radio]), select, textarea) { width: 100%; }
+.ask-field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; font-size: 13px; }
+.ask-field > span { font-weight: 500; }
+.ask-field .mono { font-family: var(--mono); font-size: 12.5px; }
+.ask-field small { color: var(--muted); font-size: 12px; line-height: 1.4; }
 dialog.ask footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 /* Right-click menus (src/menu.ts) */

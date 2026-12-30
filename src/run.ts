@@ -8,8 +8,24 @@ export interface Plan {
   /** Null when the file doesn't compile; `log` says why. */
   cmd: string[] | null;
   cwd: string;
+  /** More variables for the program's environment. */
+  env?: Record<string, string>;
   compiled_ms: number | null;
   log: string;
+}
+
+/** Something that runs in a terminal tab of its own: a file, or a named command. */
+export interface Job {
+  /** The same job run again takes the same tab. */
+  key: string;
+  name: string;
+  /** The file it runs, if it runs one. */
+  file?: string;
+  icon(): SVGElement;
+  /** Find out how to run it, compiling it if needed. */
+  prepare(): Promise<Plan>;
+  /** Stop preparing. */
+  cancel?(): void;
 }
 
 export interface Usage {

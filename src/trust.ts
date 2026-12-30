@@ -51,6 +51,7 @@ export function askTrust(root: string, why?: string): Promise<Answer> {
             h("h3", {}, "Trusted"),
             h("ul", {},
               item("check", "Completions, errors and go to definition"),
+              item("check", "Tests and the project's own commands"),
               item("check", "Coding agents in T3 Code"))),
           h("section", { class: "trust-mode no" },
             h("h3", {}, "Restricted"),

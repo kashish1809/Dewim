@@ -250,6 +250,9 @@ mod linux {
         let mut cmd = Command::new(program);
         cmd.args(args).stdin(slave).stdout(slave2).stderr(slave3);
         cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+        if let Json::Obj(vars) = a.get("env") {
+            cmd.envs(vars.iter().filter_map(|(name, value)| Some((name, value.as_str()?))));
+        }
         if let Some(dir) = a.get("cwd").as_str() {
             if !std::path::Path::new(dir).is_dir() {
                 return Err(format!("Folder not found: {dir}"));

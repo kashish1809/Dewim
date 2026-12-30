@@ -74,6 +74,7 @@ export interface App {
   status(text: string): void;
 
   addCommand(command: Command): void;
+  removeCommand(id: string): void;
   runCommand(id: string): Promise<void>;
   commands(): Command[];
 

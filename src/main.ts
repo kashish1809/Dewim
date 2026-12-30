@@ -38,11 +38,14 @@ import * as watch from "./watch";
 import * as palette from "./palette";
 import * as snippets from "./snippets";
 import * as spell from "./spell";
+import * as projectCommands from "./commands";
+import * as tests from "./tests";
 import * as settings from "./settings";
 import * as autosave from "./autosave";
 import * as recovery from "./recovery";
 import * as system from "./system";
 import { RUNNABLE } from "./run";
+import { canBeShortcut, combo, normal } from "./keys";
 import { addEditorKeys, editorCombos, type EditorKey } from "./vscode-keys";
 
 const { basename } = files;
@@ -561,6 +564,10 @@ const app: App = {
     defaultKeys.set(c.id, c.keys);
     commands.set(c.id, c);
   },
+  removeCommand(id) {
+    defaultKeys.delete(id);
+    commands.delete(id);
+  },
   async runCommand(id) {
     try {
       await commands.get(id)?.run();
@@ -622,7 +629,7 @@ const app: App = {
   },
 };
 
-const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", github: "pr", debug: "bug", outline: "outline" };
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", github: "pr", debug: "bug", tests: "tests", commands: "commands", outline: "outline" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
@@ -858,23 +865,6 @@ const builtIn: Command[] = [
 
 // ---------- Shortcuts ----------
 
-// By place on the keyboard, so Shift (Ctrl+Shift+1 gives "!") doesn't change the name.
-const CODES: Record<string, string> = {
-  Backquote: "`", Comma: ",", Period: ".", Slash: "/", Backslash: "\\", Minus: "-", Equal: "=",
-  BracketLeft: "[", BracketRight: "]", Semicolon: ";", Quote: "'", Space: "Space",
-};
-
-function combo(e: KeyboardEvent): string {
-  const key = /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : /^Digit\d$/.test(e.code) ? e.code[5] : CODES[e.code] ?? e.key;
-  return `${e.ctrlKey || e.metaKey ? "Ctrl+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey ? "Shift+" : ""}${key}`;
-}
-
-const normal = (keys: string) => {
-  const parts = keys.split("+");
-  const has = (m: string) => (parts.includes(m) ? `${m}+` : "");
-  return has("Ctrl") + has("Alt") + has("Shift") + parts[parts.length - 1];
-};
-
 /** Each command's own shortcut, before the user changes it. */
 const defaultKeys = new Map<string, string | undefined>();
 /** Keys that the code editor keeps while it has the keyboard. */
@@ -907,7 +897,9 @@ function applyEditorKeys() {
 window.addEventListener(
   "keydown",
   (e) => {
-    if (!(e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key)) || e.getModifierState("AltGraph")) return;
+    if (!canBeShortcut(e)) return;
+    // An open question comes first.
+    if ((e.target as Element | null)?.closest?.("dialog")) return;
     const keys = combo(e);
     // Neovim and the terminal need plain Ctrl keys (Ctrl+W, Ctrl+P…) and copy/paste for themselves.
     const inside = (e.target as Element | null)?.closest?.(".xterm") || (active === nvimTab && nvimTab?.view.el.contains(e.target as Node));
@@ -972,7 +964,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent, projectCommands, tests]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

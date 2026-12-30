@@ -5,6 +5,7 @@
 pub mod json;
 pub mod agent;
 pub mod cli;
+pub mod commands;
 pub mod debug;
 pub mod desktop_app;
 pub mod files;
@@ -27,6 +28,7 @@ pub mod snippets;
 pub mod spell;
 pub mod system;
 pub mod t3code;
+pub mod testing;
 pub mod trust;
 pub mod vscode;
 pub mod watch;
@@ -57,6 +59,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
     match module {
         "agent" => agent::handle(name, args),
         "cli" => cli::handle(name, args),
+        "commands" => commands::handle(name, args),
         "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
@@ -82,6 +85,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "spell" => spell::handle(name, args),
         "system" => system::handle(name, args),
         "t3code" => t3code::handle(name, args),
+        "testing" => testing::handle(name, args),
         "trust" => trust::handle(name, args),
         "watch" => watch::handle(name, args),
         _ => Err(format!("unknown command {cmd}")),
@@ -101,6 +105,7 @@ pub fn shutdown() {
     recovery::shutdown();
     run::shutdown();
     t3code::shutdown();
+    testing::shutdown();
     watch::shutdown();
 }
 

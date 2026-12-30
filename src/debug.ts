@@ -5,10 +5,18 @@
 
 import "./debug.css";
 import type * as monaco from "monaco-editor";
-import { M, whenMonaco } from "./monaco";
+import { isNewText, M, whenMonaco } from "./monaco";
 import { call, on } from "./api";
+import { askForm, field } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
 import { h, type App } from "./types";
+
+/** Python tests to debug: the names below the file, and the project's folder. */
+export interface TestToDebug {
+  dir: string;
+  file: string;
+  names: string[];
+}
 
 /** Files the debugger can run; core/src/debug.rs knows how. */
 export const DEBUGGABLE = /\.(py|c|cc|cpp|cxx|rs)$/i;
@@ -50,6 +58,23 @@ interface Started {
   configure_first: boolean;
 }
 
+interface Breakpoint {
+  /** Its number while Dewim runs; not saved. */
+  id: number;
+  line: number;
+  /** Stops only when this is true. */
+  condition?: string;
+  /** Stops from this hit on. */
+  hits?: number;
+  /** Written to the debug console instead of stopping. */
+  log?: string;
+  /** Why the debugger refused it. */
+  problem?: string;
+  /** GDB's number for it. */
+  gdb?: number;
+}
+type Options = Pick<Breakpoint, "condition" | "hits" | "log">;
+
 type State = "starting" | "running" | "paused" | "ended";
 
 class Session {
@@ -62,10 +87,12 @@ class Session {
   stops = 0;
   why = "";
   exitCode: number | null = null;
+  /** Files whose breakpoints wait until GDB has paused the program for a moment. */
+  readonly changed = new Set<string>();
   readonly pending = new Map<number, { resolve: (body: any) => void; reject: (err: Error) => void }>();
   readonly waiting = new Map<string, (() => void)[]>();
 
-  constructor(readonly id: number, readonly adapter: string, readonly path: string) {}
+  constructor(readonly id: number, readonly adapter: string, readonly path: string, readonly test?: TestToDebug) {}
 
   request<T = any>(command: string, args: unknown = {}): Promise<T> {
     const seq = ++this.seq;
@@ -92,8 +119,9 @@ let session: Session | null = null;
 let api: Debugger | null = null;
 
 interface Debugger {
-  start(path?: string): Promise<void>;
+  start(path?: string, test?: TestToDebug): Promise<void>;
   stop(): Promise<void>;
+  edit(path: string, line: number): Promise<void>;
   resume(command: "continue" | "next" | "stepIn" | "stepOut"): Promise<void>;
 }
 
@@ -103,43 +131,79 @@ export const paused = () => session?.state === "paused";
 export const active = () => !!session && session.state !== "ended";
 export const resume = () => void api?.resume("continue");
 export const stop = () => void api?.stop();
-export const debugFile = (path: string) => void api?.start(path);
+export const debugTest = (test: TestToDebug) => void api?.start(test.file, test);
+export const editBreakpoint = (path: string, line: number) => void api?.edit(path, line);
 
 export function init(app: App) {
   // ---------- Breakpoints, by file ----------
 
-  const breakpoints = new Map<string, number[]>();
+  const breakpoints = new Map<string, Breakpoint[]>();
+  let lastId = 0;
+  const newPoint = (line: number, options: Options = {}): Breakpoint => ({ id: ++lastId, line, ...options });
   try {
-    for (const [path, lines] of Object.entries(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, number[]>)) {
-      if (Array.isArray(lines) && lines.length) breakpoints.set(path, lines.filter((n) => Number.isInteger(n) && n > 0));
+    for (const [path, list] of Object.entries(JSON.parse(localStorage.getItem(KEY) ?? "{}"))) {
+      if (!Array.isArray(list)) continue;
+      // Plain ones are saved as their line only.
+      const points = list.map((p) => (typeof p === "number" ? { line: p } : p)).filter((p) => p && Number.isInteger(p.line) && p.line > 0)
+        .map((p) => newPoint(p.line, options(p)));
+      if (points.length) breakpoints.set(path, points);
     }
   } catch {
     // None remembered.
   }
 
+  /** What was asked of a breakpoint, without empty values or anything of the wrong type. */
+  function options(p: any): Options {
+    return {
+      ...(typeof p.condition === "string" && p.condition.trim() ? { condition: p.condition.trim() } : {}),
+      ...(Number.isInteger(p.hits) && p.hits > 1 ? { hits: p.hits } : {}),
+      ...(typeof p.log === "string" && p.log.trim() ? { log: p.log.trim() } : {}),
+    };
+  }
+
+  const saved = (points: Breakpoint[]) => points.map((p) => (Object.keys(options(p)).length ? { line: p.line, ...options(p) } : p.line));
+
   function remember() {
     try {
-      localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(breakpoints)));
+      localStorage.setItem(KEY, JSON.stringify(Object.fromEntries([...breakpoints].map(([path, points]) => [path, saved(points)]))));
     } catch {
       // Not remembered, but still set.
     }
   }
 
-  function setLines(path: string, lines: number[], tell = true) {
-    const sorted = [...new Set(lines)].sort((a, b) => a - b);
-    const before = breakpoints.get(path) ?? [];
-    if (before.join() === sorted.join()) return;
-    if (sorted.length) breakpoints.set(path, sorted);
+  function setPoints(path: string, points: Breakpoint[]) {
+    if (points.length) breakpoints.set(path, points.sort((a, b) => a.line - b.line));
     else breakpoints.delete(path);
     remember();
     drawAll();
     renderBreakpoints();
-    if (tell) sendLater(path);
+    sendLater(path);
   }
 
+  const pointsIn = (path: string | null) => (path && breakpoints.get(path)) || [];
+  const pointAt = (path: string | null, line: number) => pointsIn(path).find((p) => p.line === line);
+
   function toggle(path: string, line: number) {
-    const lines = breakpoints.get(path) ?? [];
-    setLines(path, lines.includes(line) ? lines.filter((l) => l !== line) : [...lines, line]);
+    const old = pointAt(path, line);
+    setPoints(path, old ? pointsIn(path).filter((p) => p !== old) : [...pointsIn(path), newPoint(line)]);
+  }
+
+  /** Ask for a breakpoint's condition, hit count and message. Adds the breakpoint if there is none. */
+  async function edit(path: string, line: number) {
+    const old = pointAt(path, line);
+    const input = (value: string | number | undefined, more = {}) => h("input", { value: String(value ?? ""), spellcheck: false, ...more });
+    const condition = input(old?.condition, { class: "mono" });
+    const hits = input(old?.hits, { type: "number", min: "1", step: "1", placeholder: "1" });
+    const log = input(old?.log, { class: "mono" });
+    const answer = await askForm(`${old ? "Breakpoint" : "New breakpoint"} on line ${line} of ${name(path)}`, h("div", {},
+      field("Condition", condition, "Stops only when this is true, for example: count > 10"),
+      field("Hit count", hits, "Stops from this hit on. Hits where the condition is false don't count."),
+      field("Message", log, "Writes this to the debug console instead of stopping. {count} shows a value.")),
+    old ? "Save" : "Add", () => options({ condition: condition.value, hits: Number(hits.value), log: log.value }));
+    if (!answer) return;
+    // It may have moved or gone while the question was open.
+    const now = old && pointsIn(path).includes(old) ? old : pointAt(path, line);
+    setPoints(path, [...pointsIn(path).filter((p) => p !== now), { id: now?.id ?? ++lastId, line: now?.line ?? line, ...answer }]);
   }
 
   const timers = new Map<string, number>();
@@ -147,16 +211,39 @@ export function init(app: App) {
     clearTimeout(timers.get(path));
     timers.set(path, window.setTimeout(() => {
       timers.delete(path);
-      if (session && session.state !== "ended" && session.state !== "starting") void send(session, path);
+      const s = session;
+      if (!s || s.state === "ended" || s.state === "starting") return;
+      if (s.adapter !== "gdb" || s.state === "paused") return void send(s, path);
+      // GDB takes breakpoints only while the program is paused: stopped() sends them and goes on.
+      const asked = s.changed.size > 0;
+      s.changed.add(path);
+      if (!asked) s.request("pause", { threadId: s.threadId }).catch((err) => {
+        s.changed.clear();
+        print(`Couldn't set the breakpoints: ${message(err)}\n`, "error");
+      });
     }, 150));
   }
 
   async function send(s: Session, path: string) {
-    const lines = breakpoints.get(path) ?? [];
+    const points = pointsIn(path);
     try {
-      await s.request("setBreakpoints", { source: { path, name: name(path) }, breakpoints: lines.map((line) => ({ line })) });
+      const { breakpoints: got = [] } = await s.request<{ breakpoints: { id?: number; verified: boolean; message?: string }[] }>("setBreakpoints", {
+        source: { path, name: name(path) },
+        breakpoints: points.map(({ id, line, condition, hits, log }) => s.adapter === "gdb"
+          ? { line, condition: gdbCondition(id, { condition, hits, log }) }
+          : { line, condition, hitCondition: hits && String(hits), logMessage: log }),
+      });
+      points.forEach((p, i) => {
+        const before = p.problem;
+        p.gdb = got[i]?.id;
+        // GDB quotes the rest of the condition, with what Dewim added to it.
+        p.problem = got[i]?.verified === false ? got[i].message?.replace(/\)? && \$dewim_point\(.*\)/, "") : undefined;
+        if (p.problem && p.problem !== before && saved([p])[0] !== p.line) print(`The breakpoint on line ${p.line} of ${name(path)} won't stop: ${p.problem}\n`, "error");
+      });
+      drawAll();
+      renderBreakpoints();
     } catch (err) {
-      print(`Couldn't set the breakpoints in ${name(path)}: ${message(err)}`, "error");
+      print(`Couldn't set the breakpoints in ${name(path)}: ${message(err)}\n`, "error");
     }
   }
 
@@ -180,12 +267,11 @@ export function init(app: App) {
     const m = marks.get(e);
     const path = pathOf(e);
     if (!m) return;
-    const lines = (path && breakpoints.get(path)) || [];
-    m.breakpoints.set(lines.map((line) => ({
-      range: new M.Range(line, 1, line, 1),
+    m.breakpoints.set(pointsIn(path).map((p) => ({
+      range: new M.Range(p.line, 1, p.line, 1),
       options: {
-        glyphMarginClassName: "debug-breakpoint",
-        glyphMarginHoverMessage: { value: "Breakpoint: click to remove it" },
+        glyphMarginClassName: `debug-breakpoint ${kindOf(p)}`,
+        glyphMarginHoverMessage: { value: [...describe(p).map(asText), ...(p.problem ? [asText(p.problem)] : []), "Click to remove it, right-click to change it"].join("\n\n") },
         stickiness: M.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
       },
     })));
@@ -203,25 +289,40 @@ export function init(app: App) {
     if (marks.has(e)) return;
     marks.set(e, { breakpoints: e.createDecorationsCollection(), here: e.createDecorationsCollection(), hint: e.createDecorationsCollection() });
     const debuggable = () => DEBUGGABLE.test(pathOf(e) ?? "");
+    /** The line whose breakpoint the mouse is on, or could add. */
+    const lineAt = (target: monaco.editor.IMouseTarget) =>
+      target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && debuggable() && !target.element?.classList.contains("test-glyph") ? target.position?.lineNumber : undefined;
     e.onMouseDown((ev) => {
-      const path = pathOf(e);
-      if (ev.target.type !== M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN || !path || !debuggable()) return;
-      const line = ev.target.position?.lineNumber;
-      if (line) toggle(path, line);
+      const line = lineAt(ev.target);
+      if (!line || !ev.event.leftButton) return;
+      marks.get(e)!.hint.clear();
+      toggle(pathOf(e)!, line);
+    });
+    e.onContextMenu((ev) => {
+      const line = lineAt(ev.target);
+      if (line) void edit(pathOf(e)!, line);
     });
     e.onMouseMove((ev) => {
-      const line = ev.target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && debuggable() ? ev.target.position?.lineNumber : null;
-      const has = line && (breakpoints.get(pathOf(e)!) ?? []).includes(line);
-      marks.get(e)!.hint.set(line && !has ? [{ range: new M.Range(line, 1, line, 1), options: { glyphMarginClassName: "debug-breakpoint-hint" } }] : []);
+      const line = lineAt(ev.target);
+      marks.get(e)!.hint.set(line && !pointAt(pathOf(e), line) ? [{ range: new M.Range(line, 1, line, 1), options: { glyphMarginClassName: "debug-breakpoint-hint" } }] : []);
     });
     e.onMouseLeave(() => marks.get(e)?.hint.clear());
     e.onDidChangeModel(() => draw(e));
     // Typing above a breakpoint moves it with its line.
-    e.onDidChangeModelContent(() => {
+    e.onDidChangeModelContent((ev) => {
       const path = pathOf(e);
       if (!path || !breakpoints.has(path)) return;
-      const lines = marks.get(e)!.breakpoints.getRanges().map((r) => r.startLineNumber);
-      setLines(path, lines);
+      const points = pointsIn(path);
+      if (isNewText(ev, points.at(-1)!.line)) return drawAll();
+      // Fewer when lines with breakpoints were deleted; two can end up on one line.
+      const lines = points.map((_, i) => marks.get(e)!.breakpoints.getRange(i)?.startLineNumber);
+      if (points.every((p, i) => p.line === lines[i])) return;
+      const kept = new Map<number, Breakpoint>();
+      points.forEach((p, i) => {
+        const line = lines[i];
+        if (line && !(kept.has(line) && kindOf(p) === "")) kept.set(line, Object.assign(p, { line }));
+      });
+      setPoints(path, [...kept.values()]);
     });
     e.onDidDispose(() => marks.delete(e));
     draw(e);
@@ -335,14 +436,23 @@ export function init(app: App) {
   }
 
   function renderBreakpoints() {
-    const all = [...breakpoints].flatMap(([path, lines]) => lines.map((line) => ({ path, line })));
+    const all = [...breakpoints].flatMap(([path, points]) => points.map((point) => ({ path, point })));
     removeAll.hidden = !all.length;
     if (!all.length) return points.replaceChildren(h("p", { class: "debug-empty" }, "No breakpoints."));
-    points.replaceChildren(...all.map(({ path, line }) =>
-      h("div", { class: "debug-point" },
-        h("button", { class: "row", title: `${path}:${line}`, onclick: () => app.openFile(path, line) },
-          h("span", { class: "debug-dot" }), h("span", { class: "debug-frame-name" }, name(path)), h("span", { class: "debug-where" }, `line ${line}`)),
-        iconButton("x", `Remove the breakpoint on line ${line} of ${name(path)}`, () => toggle(path, line)))));
+    points.replaceChildren(...all.map(({ path, point }) => {
+      const { line, problem } = point;
+      const more = describe(point).slice(1);
+      return h("div", { class: "debug-point", oncontextmenu: (e: Event) => (e.preventDefault(), edit(path, line)) },
+        h("button", { class: "row", title: [`${path}:${line}`, ...more, ...(problem ? [problem] : [])].join("\n"), onclick: () => app.openFile(path, line) },
+          h("span", { class: `debug-dot ${kindOf(point)}` }),
+          h("span", { class: "debug-point-text" },
+            h("span", { class: "debug-frame-name" }, name(path)),
+            ...more.map((text) => h("small", {}, text)),
+            problem ? h("small", { class: "debug-problem" }, problem) : null),
+          h("span", { class: "debug-where" }, `line ${line}`)),
+        iconButton("edit", `Change the breakpoint on line ${line} of ${name(path)}`, () => edit(path, line)),
+        iconButton("x", `Remove the breakpoint on line ${line} of ${name(path)}`, () => toggle(path, line)));
+    }));
   }
 
   // ---------- Variables ----------
@@ -514,7 +624,7 @@ export function init(app: App) {
         break;
       case "output":
         // GDB is told of breakpoints before it loads the program; they take hold once it has.
-        if (s.adapter === "gdb" && /^(No source file named .*\.|Breakpoint \d+ \(.*\) pending\.)\n?$/.test(body.output ?? "")) break;
+        if (s.adapter === "gdb" && /^(Reading symbols from .*\.\.\.|No source file named .*\.|Breakpoint \d+ (\(.*\) pending|at 0x.*)\.)\n?$/.test(body.output ?? "")) break;
         if (body.category !== "telemetry") print(body.output ?? "", body.category === "stderr" ? "stderr" : body.category === "console" || body.category === "important" ? "console" : "stdout");
         break;
       case "exited":
@@ -527,10 +637,19 @@ export function init(app: App) {
   }
 
   async function stopped(s: Session, body: any) {
-    s.state = "paused";
-    s.threadId = body.threadId ?? s.threadId;
-    const stops = ++s.stops;
     const reason: string = body.reason ?? "";
+    s.threadId = body.threadId ?? s.threadId;
+    if (s.changed.size) {
+      // GDB was paused only to take new breakpoints, unless it stopped for a reason of its own.
+      const paths = [...s.changed];
+      await Promise.all(paths.map((path) => send(s, path)));
+      s.changed.clear();
+      if (reason === "pause" && s.state === "running") {
+        return void s.request("continue", { threadId: s.threadId }).catch((err) => print(`${message(err)}\n`, "error"));
+      }
+    }
+    s.state = "paused";
+    const stops = ++s.stops;
     s.why = reason === "breakpoint" ? "Paused on a breakpoint"
       : reason === "exception" ? `Stopped on an exception: ${body.text ?? body.description ?? ""}`.trim()
       : reason === "pause" ? "Paused"
@@ -546,11 +665,22 @@ export function init(app: App) {
       s.frames = [];
       print(`Couldn't read the call stack: ${message(err)}\n`, "error");
     }
+    if (reason === "breakpoint" && s.adapter === "gdb" && s.frames[0]) void explain(s, body.hitBreakpointIds ?? [], s.frames[0].id);
     const top = s.frames.find((f) => f.source?.path) ?? s.frames[0];
     if (top) s.why += top.source?.path ? ` in ${top.name}, ${name(top.source.path)} line ${top.line}` : ` in ${top.name}`;
     render();
     app.showPanel("debug");
     if (top) await choose(s, top);
+  }
+
+  /** GDB also stops when a condition can't be worked out, but doesn't say so. */
+  async function explain(s: Session, ids: number[], frameId: number) {
+    for (const p of [...breakpoints.values()].flat()) {
+      if (!p.condition || !p.gdb || !ids.includes(p.gdb)) continue;
+      await s.request("evaluate", { expression: p.condition, frameId, context: "watch" }).catch((err) => {
+        if (s.state === "paused") print(`The condition "${p.condition}" failed: ${message(err)}\n`, "error");
+      });
+    }
   }
 
   function running(s: Session) {
@@ -584,21 +714,22 @@ export function init(app: App) {
 
   // ---------- Starting and stopping ----------
 
-  async function start(path = app.activePath() ?? "") {
+  async function start(path = app.activePath() ?? "", test?: TestToDebug) {
     if (!DEBUGGABLE.test(path)) return app.toast("Dewim can debug Python, C, C++ and Rust files. Open one first.");
     if (session && session.state !== "ended") await stopNow();
     if (path === app.activePath()) await app.save();
     output.replaceChildren();
+    for (const p of [...breakpoints.values()].flat()) p.problem = p.gdb = undefined;
     app.showPanel("debug");
     app.showPanel("debug-console");
-    const placeholder = new Session(0, "", path);
+    const placeholder = new Session(0, "", path, test);
     placeholder.why = /\.py$/i.test(path) ? `Starting ${name(path)}…` : `Building ${name(path)} with debug information…`;
     session = placeholder;
     render();
     starting++;
     let r: Started;
     try {
-      r = await call<Started>("debug.start", { path });
+      r = await call<Started>("debug.start", { path, test: test ?? null });
     } catch (err) {
       starting--;
       return end(placeholder, message(err), "error");
@@ -608,7 +739,7 @@ export function init(app: App) {
     if (session !== placeholder || placeholder.state === "ended") return void (r.id !== null && call("debug.stop", { id: r.id }).catch(() => {}));
     if (r.log.trim()) print(stripColours(r.log).replace(/\n*$/, "\n"), r.id === null ? "stderr" : "console");
     if (r.id === null) return end(placeholder, `${name(path)} didn't compile. The messages above say why.`, "error");
-    const s = new Session(r.id, r.adapter, path);
+    const s = new Session(r.id, r.adapter, path, test);
     s.why = `Starting ${name(path)}…`;
     session = s;
     render();
@@ -672,7 +803,7 @@ export function init(app: App) {
     }
   }
 
-  api = { start, stop: stopNow, resume: step };
+  api = { start, stop: stopNow, edit, resume: step };
 
   // ---------- Commands ----------
 
@@ -697,6 +828,16 @@ export function init(app: App) {
       toggle(path, at.line);
     },
   });
+  app.addCommand({
+    id: "debug.edit_breakpoint",
+    title: "Set a condition, hit count or message for the breakpoint on this line",
+    run: () => {
+      const path = app.activePath();
+      const at = app.cursor();
+      if (!path || !at || !DEBUGGABLE.test(path)) return app.toast("Breakpoints work in Python, C, C++ and Rust files.");
+      return edit(path, at.line);
+    },
+  });
   app.addCommand({ id: "debug.continue", title: "Debug: continue (F5)", run: () => step("continue") });
   app.addCommand({ id: "debug.step_over", title: "Debug: step over", keys: "F10", run: () => step("next") });
   app.addCommand({ id: "debug.step_into", title: "Debug: step into", keys: "F11", run: () => step("stepIn") });
@@ -706,18 +847,13 @@ export function init(app: App) {
     id: "debug.restart",
     title: "Restart debugging",
     keys: "Ctrl+Shift+F5",
-    run: () => (session ? start(session.path) : start()),
+    run: () => (session ? start(session.path, session.test) : start()),
   });
   app.addCommand({
     id: "debug.remove_breakpoints",
     title: "Remove all breakpoints",
     run: () => {
-      const paths = [...breakpoints.keys()];
-      breakpoints.clear();
-      remember();
-      drawAll();
-      renderBreakpoints();
-      paths.forEach(sendLater);
+      for (const path of [...breakpoints.keys()]) setPoints(path, []);
     },
   });
   app.addCommand({ id: "view.debug", title: "Show run and debug", run: () => app.showPanel("debug") });
@@ -728,4 +864,30 @@ export function init(app: App) {
 
 function message(err: unknown) {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** The class of a breakpoint's mark. */
+const kindOf = (p: Breakpoint) => `${p.log ? "log" : p.condition || p.hits ? "conditional" : ""}${p.problem ? " refused" : ""}`.trim();
+
+/** What a breakpoint does, a line for each part. */
+function describe(p: Breakpoint): string[] {
+  return [
+    p.log ? "Log point" : "Breakpoint",
+    ...(p.condition ? [`when ${p.condition}`] : []),
+    ...(p.hits ? [`from hit ${p.hits} on`] : []),
+    ...(p.log ? [`writes: ${p.log}`] : []),
+  ];
+}
+
+/** Text for a Markdown message that shows it as it is. */
+const asText = (text: string) => text.replace(/[\\`*_{}[\]()#+\-.!<>|~&]/g, "\\$&");
+
+/** The condition GDB gets: what the user wrote, and a call to core/src/debug_gdb.py for the rest. */
+function gdbCondition(id: number, { condition, hits, log }: Options): string | undefined {
+  if (!hits && !log) return condition;
+  const bytes = new TextEncoder().encode((log ?? "").replaceAll("\0", ""));
+  const numbers: string[] = [];
+  for (let i = 0; i < bytes.length; i += 7) numbers.push(`0x${[...bytes.slice(i, i + 7)].map((b) => b.toString(16).padStart(2, "0")).join("")}`);
+  const call = `$dewim_point(${[id, hits ?? 1, ...numbers].join(", ")})`;
+  return condition ? `(${condition}) && ${call}` : call;
 }
