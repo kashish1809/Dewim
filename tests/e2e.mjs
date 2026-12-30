@@ -51,7 +51,8 @@ writeFileSync(join(own, "snippets", "all.code-snippets"), '{ "Everywhere": { "pr
 // Stand-ins, found before the real programs: an agent, and GitHub's command line, which must not be called for real.
 const programs = mkdtempSync(join(tmpdir(), "dewim-bin-"));
 const program = (name, lines) => writeFileSync(join(programs, name), `#!/bin/sh\n${lines}\n`, { mode: 0o755 });
-program("claude", `printf '%s' "$1" > "${join(programs, "asked")}"; echo "agent started"; read answer`);
+// T3 Code asks it for its version and more, which doesn't count.
+program("claude", `case "$1" in What*) printf '%s' "$1" > "${join(programs, "asked")}"; echo "agent started"; read answer;; esac`);
 const pull = { number: 7, title: "A pull request", author: { login: "ada" }, state: "OPEN", createdAt: "2026-01-02T03:04:05Z", updatedAt: "2026-01-02T03:04:05Z", labels: [], isDraft: false, reviewDecision: "", headRefName: "topic" };
 const pullDetails = {
   ...pull, body: "Fixes **it**", url: "https://github.com/me/app/pull/7", comments: [], baseRefName: "main", headRefOid: "a".repeat(40), headRepositoryOwner: { login: "ada" },
