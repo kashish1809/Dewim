@@ -220,6 +220,18 @@ fn empty_and_broken_input() {
 }
 
 #[test]
+fn a_deep_document_cannot_take_the_app_down() {
+    if !has("pandoc") {
+        return;
+    }
+    let d = folder("deep");
+    let file = d.join("doc/x.md");
+    let (page, _) = html(&file, &format!("{}*x*{} <b>y</b>", "<b>".repeat(5000), "</b>".repeat(5000)), false);
+    assert!(page.contains("<strong><strong>") && page.contains("<em>x</em>") && page.contains("<strong>y</strong>"));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn small_helpers() {
     assert_eq!(scheme("javascript:x").as_deref(), Some("javascript"));
     assert_eq!((scheme("a/b:c"), scheme("img.png"), scheme("C:")), (None, None, Some("c".into())));

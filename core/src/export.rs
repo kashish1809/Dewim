@@ -285,12 +285,19 @@ fn html_tags(list: &mut Vec<Json>) {
         let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_ascii_lowercase();
         PAIRS.iter().find(|(n, _)| *n == name).map(|p| (p, close))
     };
+    // How deep each element is by now. Tags beyond the limit are left out later, as other HTML is.
+    let mut depths = vec![0; list.len()];
     // From the last opening tag back, so that inner pairs close first.
     let mut i = list.len();
     while i > 0 {
         i -= 1;
         let Some((pair, false)) = tag(&list[i]) else { continue };
         if let Some(n) = list[i + 1..].iter().position(|e| tag(e) == Some((pair, true))) {
+            let depth = depths[i..=i + 1 + n].iter().max().unwrap_or(&0) + 1;
+            if depth > 50 {
+                continue;
+            }
+            depths.splice(i..=i + 1 + n, [depth]);
             let inside: Vec<Json> = list.drain(i..=i + 1 + n).collect();
             list.insert(i, el(pair.1, inside[1..inside.len() - 1].to_vec()));
         }
@@ -366,6 +373,13 @@ fn image_kind(data: &[u8]) -> Option<&'static str> {
 }
 
 impl Export {
+    /// Pandoc with a limit on its memory: one line of HTML can ask for a table of any size.
+    fn pandoc(&self) -> Command {
+        let mut cmd = Command::new(&self.pandoc);
+        cmd.args(["+RTS", "-M2G", "-RTS"]);
+        cmd
+    }
+
     fn run(&self, cmd: &mut Command, secs: u64) -> Result<Vec<u8>, String> {
         tool::run(cmd.current_dir(&self.tmp), JOB, secs)
     }
@@ -381,7 +395,7 @@ impl Export {
         for (name, text) in names.iter().zip(texts) {
             fs::write(self.tmp.join(name), text).map_err(|e| e.to_string())?;
         }
-        let out = self.run(Command::new(&self.pandoc).args(["--sandbox", "--file-scope", "-t", "json", "-f", format]).args(&names), 120);
+        let out = self.run(self.pandoc().args(["--sandbox", "--file-scope", "-t", "json", "-f", format]).args(&names), 120);
         let out = out.map_err(|e| if e == tool::STOPPED { e } else { format!("Pandoc couldn't read this document. {e}") })?;
         let mut doc = Json::parse(&String::from_utf8_lossy(&out)).map_err(|e| format!("Pandoc's answer can't be read: {e}"))?;
         let blocks = std::mem::replace(field(&mut doc, "blocks"), Json::Null);
@@ -692,7 +706,7 @@ impl Export {
         };
         // Not in the sandbox: distributions keep Pandoc's own templates in files, which it couldn't
         // read then. Nothing in the document names a file any more.
-        let mut cmd = Command::new(&self.pandoc);
+        let mut cmd = self.pandoc();
         cmd.args(["-f", "json", "-t", format, "--standalone", "--mathml", "--highlight-style=tango", "-o", file]).args(&args).arg("doc.json");
         self.run(&mut cmd, 120).map_err(|e| if e == tool::STOPPED { e } else { format!("Pandoc couldn't write this document. {e}") })?;
         Ok(self.tmp.join(file))
@@ -711,7 +725,7 @@ impl Export {
                 _ => "biblatex",
             };
             fs::copy(&path, self.tmp.join("bibliography")).map_err(|e| format!("{name}: {e}"))?;
-            let json = self.run(Command::new(&self.pandoc).args(["--sandbox", "-f", format, "-t", "csljson", "bibliography"]), 60);
+            let json = self.run(self.pandoc().args(["--sandbox", "-f", format, "-t", "csljson", "bibliography"]), 60);
             let json = json.map_err(|e| if e == tool::STOPPED { e } else { format!("{name} can't be read. {e}") })?;
             fs::write(self.tmp.join(format!("bibliography-{i}.json")), json).map_err(|e| e.to_string())?;
             args.push(format!("--bibliography=bibliography-{i}.json"));
