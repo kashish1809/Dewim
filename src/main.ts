@@ -276,7 +276,8 @@ function addTab(tab: Tab) {
   }
 }
 
-async function closeTab(tab: Tab) {
+/** `reopening`: the file goes on in another tab, so what others keep about it stays. */
+async function closeTab(tab: Tab, reopening = false) {
   // Neovim asks about its own unsaved files, then its exit closes the tab.
   if (tab === nvimTab && nvimTab.nvim.running) {
     activate(tab);
@@ -301,7 +302,7 @@ async function closeTab(tab: Tab) {
     if (group === g) activate(next ?? groups.find((x) => x.active)?.active ?? null);
   }
   if (last) tab.view.dispose?.();
-  if (last && tab.view.file && tab.path) fire("close", tab.path);
+  if (last && !reopening && tab.view.file && tab.path) fire("close", tab.path);
   if (!tab.doc) tab.view.el.remove();
   renderTabs();
   remember();
@@ -483,6 +484,11 @@ const fileTabs = () => [...new Map(tabs.filter((t) => t.path && t.view.file).map
 async function openUnsaved(path: string, text: string, kind: string) {
   await opening.get(path);
   let tab = fileTabs().find((t) => t.path === path);
+  // A half-edited notebook or table may only be readable as the text it was.
+  if (tab && !tab.doc && kind === "text" && !isDirty(tab)) {
+    await closeTab(tab, true);
+    tab = undefined;
+  }
   if (!tab) {
     const gone = (await call<number | null>("files.mtime", { path })) === null;
     const viewer = gone ? undefined : viewers.find((v) => v.matches(path));
