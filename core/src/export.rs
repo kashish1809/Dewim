@@ -297,11 +297,23 @@ fn html_tags(list: &mut Vec<Json>) {
     }
 }
 
-/// Whether a link or image names another place than a file.
+/// Whether a link or image names another place than a file. Read as browsers do, which
+/// skip control characters: "java\tscript:" is a script to them.
 fn scheme(url: &str) -> Option<String> {
-    let (scheme, _) = url.trim_start().split_once(':')?;
+    let url: String = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control()).chars().filter(|c| !c.is_control()).collect();
+    let (scheme, _) = url.split_once(':')?;
     let ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
     ok.then(|| scheme.to_ascii_lowercase())
+}
+
+/// Whether a citation style points to another one, which Pandoc would download. XML has
+/// ways to hide that, and no real style uses them.
+fn is_pointer(csl: &str) -> bool {
+    let value = |after: &str| {
+        let v = after.trim_start().strip_prefix('=')?.trim_start();
+        v.get(1..)?.split(v.chars().next()?).next().map(|v| v.contains('&'))
+    };
+    csl.contains("independent-parent") || csl.contains("<!DOCTYPE") || csl.split("rel").skip(1).any(|after| value(after) == Some(true))
 }
 
 fn percent_decoded(s: &str) -> String {
@@ -510,7 +522,9 @@ impl Export {
                 }
                 Some((folder, r)) if results::kind(&r) == "figure" => {
                     let kinds: &[&str] = if target == Target::Latex { &["pdf", "png", "jpg", "jpeg", "svg"] } else { &["png", "jpg", "jpeg", "svg", "pdf"] };
-                    match results::image(&folder, &r, kinds) {
+                    // A link in the results folder can lead out of it.
+                    let own = |p: &PathBuf| self.trusted || matches!((fs::canonicalize(p), fs::canonicalize(&folder)), (Ok(p), Ok(f)) if p.starts_with(&f));
+                    match results::image(&folder, &r, kinds).filter(own) {
                         Some(file) => out.extend(self.picture(&file, no_attr(), Json::Arr(vec![]), name, target)?),
                         None => out.push(strong(format!("[no image for {name}]"))),
                     }
@@ -707,8 +721,7 @@ impl Export {
         }
         if let Some(path) = style.first().and_then(|name| self.own_file(name)) {
             let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            // Pandoc downloads the style that such a file points to.
-            if text.contains("independent-parent") {
+            if is_pointer(&text) {
                 self.notes.insert("The citation style only points to another one on the web, so the usual style was used.".into());
             } else {
                 fs::write(self.tmp.join("style.csl"), text).map_err(|e| e.to_string())?;

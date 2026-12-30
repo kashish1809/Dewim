@@ -104,13 +104,16 @@ fn a_strange_document_reaches_nothing() {
     fs::write(d.join("secret.txt"), "TOPSECRET").unwrap();
     fs::write(d.join("secret.png"), from_base64(PNG).unwrap()).unwrap();
     std::os::unix::fs::symlink(d.join("secret.png"), d.join("doc/link.png")).unwrap();
+    fs::create_dir(d.join("doc/results")).unwrap();
+    std::os::unix::fs::symlink(d.join("secret.png"), d.join("doc/results/f.png")).unwrap();
+    fs::write(d.join("doc/results/dewim.json"), r#"{"f": {"type": "figure", "files": ["f.png"]}}"#).unwrap();
     let secret = d.join("secret.txt").display().to_string();
     fs::write(d.join("doc/bad.bib"), format!("@article{{k, title={{\\input{{{secret}}} \\include{{{secret}}}}}, author={{A}}, year=2020}}")).unwrap();
     let text = format!("---\ntitle: x\nbibliography: bad.bib\ncsl: {secret}\ncss: {secret}\ntemplate: {secret}\ninclude-before: {secret}\nheader-includes: |\n  \\input{{{secret}}}\n---\n\n\
         \\input{{{secret}}} $\\input{{{secret}}}$ [@k] \\immediate\\write18{{touch {0}/ran}} $\\directlua{{os.execute('touch {0}/ran')}}$\n\n\
         ![a](../secret.png) ![b](link.png) ![c]({0}/secret.png) ![d](file://{secret}) ![e]({secret})\n\n\
         <iframe src=\"{secret}\"></iframe>\n\n<table><tr><td><iframe src=\"{secret}\"></iframe><script>alert(1)</script>cell</td></tr></table>\n\n<object data=\"{secret}\"></object>\n\n\
-        [click](javascript:alert(1)) <a href=\"javascript:alert(2)\" onclick=\"alert(3)\">raw</a> [span]{{onclick=alert(4) style=\"background:url(http://x)\"}}\n\n\
+        {{{{f}}}} [click](javascript:alert(1)) [click](&#1;javascript:alert(1)) <a href=\"javascript:alert(2)\" onclick=\"alert(3)\">raw</a> [span]{{onclick=alert(4) style=\"background:url(http://x)\"}}\n\n\
         # Head {{onmouseover=alert(5)}}\n\n```{{=html}}\n<script>alert(6)</script>\n```\n\n```{{=openxml}}\n<w:p/>\n```\n\n```{{.include file=\"{secret}\"}}\n```\n", d.display());
     let file = d.join("doc/x.md");
     let mut all = vec![];
@@ -130,6 +133,11 @@ fn a_strange_document_reaches_nothing() {
         assert!(!page.contains(part), "{part} in {page}");
     }
     assert!(!d.join("ran").exists());
+    // Browsers skip control characters in an address.
+    for url in ["javascript:x", " \u{1}javascript:x", "java\tscript:x", "java\nSCRIPT:x"] {
+        assert_eq!(scheme(url).as_deref(), Some("javascript"), "{url:?}");
+    }
+    assert_eq!((scheme("my notes: a.md"), scheme("a/b:c")), (None, None));
     // In a trusted folder the same images are fine.
     assert!(html(&file, "![b](link.png)", true).0.contains("data:image/png"));
     fs::remove_dir_all(d).unwrap();
@@ -222,4 +230,14 @@ fn small_helpers() {
     assert!(is_formula(" \\begin{align*}x") && !is_formula("\\begin{tabular}"));
     assert_eq!(files::base64(&from_base64("Zm9vYg==").unwrap()), "Zm9vYg==");
     assert_eq!(from_base64("a?"), None);
+}
+
+#[test]
+fn knows_styles_that_would_be_downloaded() {
+    let style = |link: &str| format!("<style><info><rel>&amp;</rel><link href=\"http://x/?a&amp;b\" {link}/></info></style>");
+    for bad in ["rel=\"independent-parent\"", "rel = 'independent&#45;parent'", "rel=\n\"&p;\""] {
+        assert!(is_pointer(&style(bad)), "{bad}");
+    }
+    assert!(is_pointer("<!DOCTYPE style [<!ENTITY p \"x\">]><style/>"));
+    assert!(!is_pointer(&style("rel=\"self\"")) && !is_pointer("rel") && !is_pointer("rel=é"));
 }
