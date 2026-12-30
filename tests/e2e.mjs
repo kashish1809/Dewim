@@ -141,7 +141,7 @@ await check("Snippets are offered beside other completions", async () => {
     await page.keyboard.press("Tab");
     await until(`${prefix} in ${name}`, async () => (await text()).includes(expected));
     await page.keyboard.press("Control+s");
-    await page.locator(".tab.dirty").waitFor({ state: "detached" });
+    await page.locator(".tab.active.dirty").waitFor({ state: "detached" });
     await page.locator(".tab.active .close").click();
   };
   await pick("snip.py", "pyguard", "assert value == 'guarded'");
@@ -158,7 +158,11 @@ if (existsSync("/usr/share/hunspell/en_US.dic")) {
     await until("the underline", async () => (await marks.count()) === 1);
     const fix = async (title) => {
       await page.keyboard.press("Control+.");
-      await page.locator(".action-widget").getByText(title, { exact: true }).click();
+      const item = page.locator(".action-widget").getByText(title, { exact: true });
+      await item.waitFor();
+      await page.mouse.move(5, 5); // Monaco shields its menu from clicks until the mouse moves.
+      await page.mouse.move(6, 6);
+      await item.click();
     };
     await page.locator("#editor .view-line").first().click();
     await page.keyboard.press("Home");
