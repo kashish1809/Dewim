@@ -409,7 +409,13 @@ impl<'a> Reader<'a> {
 
 pub fn write(entry: &Entry) -> String {
     let width = entry.fields.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
-    let fields: String = entry.fields.iter().map(|(n, v)| format!("  {n:width$} = {{{v}}},\n")).collect();
+    // A brace too many would end the entry, and take the ones after it along. BibTeX counts \{, too.
+    let whole = |v: &str| {
+        let depths = v.chars().scan(0, |d, c| { *d += (c == '{') as i32 - (c == '}') as i32; Some(*d) });
+        depths.clone().all(|d| d >= 0) && depths.last().unwrap_or(0) == 0
+    };
+    let value = |v: &str| if whole(v) { v.to_owned() } else { v.replace("\\{", "").replace("\\}", "").replace(['{', '}'], "") };
+    let fields: String = entry.fields.iter().map(|(n, v)| format!("  {n:width$} = {{{}}},\n", value(v))).collect();
     format!("@{}{{{},\n{fields}}}\n", entry.kind, entry.key)
 }
 
