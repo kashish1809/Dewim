@@ -224,7 +224,6 @@ class NotebookView implements View {
 
   /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
   constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
-    views.set(path, this);
     this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
     const button = (name: IconName, text: string, title: string, onclick: () => void, kind = "flat") => h("button", { class: kind, title, onclick }, icon(name, 15), h("span", {}, text));
     this.vars = new Variables(app, (question) => this.ask(question), () => this.toggleVars());
@@ -299,6 +298,7 @@ class NotebookView implements View {
       }),
       whenChanged(path, () => this.reload()),
     ];
+    views.set(path, this);
   }
 
   // ----- Cells -----
