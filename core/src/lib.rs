@@ -6,6 +6,7 @@ pub mod json;
 pub mod cli;
 pub mod debug;
 pub mod desktop_app;
+pub mod export;
 pub mod files;
 pub mod git;
 pub mod jupyter;
@@ -52,6 +53,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
     match module {
         "cli" => cli::handle(name, args),
         "debug" => debug::handle(name, args),
+        "export" => export::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
         "jupyter" => jupyter::handle(name, args),
