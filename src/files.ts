@@ -1,6 +1,7 @@
 // The file tree in the left sidebar.
 
 import { call } from "./api";
+import { flush } from "./autosave";
 import { ask, askText } from "./dialog";
 import { fileIcon, icon, iconButton } from "./icons";
 import { showMenu, type MenuItem } from "./menu";
@@ -80,6 +81,7 @@ export function init(app: App) {
     if (!name || name === entry.name) return;
     try {
       const to = `${dirname(entry.path)}/${name}`;
+      await flush(); // a tab with unsaved changes can't follow
       await call("files.rename", { from: entry.path, to });
       moved(entry.path, to);
       await changed(to);

@@ -633,6 +633,7 @@ await check("Unsaved text comes back after kill -9", async () => {
     return second;
   };
   writeFileSync(file("crash.txt"), "saved\n");
+  writeFileSync(file("crash.ipynb"), '{"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}\n');
   let second = await start();
   const other = await browser.newPage();
   other.setDefaultTimeout(10000);
@@ -646,16 +647,33 @@ await check("Unsaved text comes back after kill -9", async () => {
     await other.keyboard.type("not saved");
     const backup = () => spawnSync("grep", ["-rl", "--include=*.backup", "not saved", join(dir, ".state")]).status === 0;
     await until("the backup", backup);
-    second.kill("SIGKILL");
-    await new Promise((gone) => second.once("exit", gone));
-    second = await start();
-    await other.reload();
+    const crash = async () => {
+      second.kill("SIGKILL");
+      await new Promise((gone) => second.once("exit", gone));
+      second = await start();
+      await other.reload();
+    };
+    await crash();
     await other.locator(".tab.dirty", { hasText: "crash.txt" }).waitFor();
     await other.locator("#editor .view-line", { hasText: /not.saved/ }).click();
     if (onDisk("crash.txt") !== "saved\n") throw new Error("the file changed by itself");
     await other.keyboard.press("Control+s");
     await until("the save", () => onDisk("crash.txt") === "saved\nnot saved");
     await until("the backup to go", () => !backup());
+
+    // A notebook edited as text, which is no notebook as it stands.
+    await other.locator(".files .node", { hasText: "crash.ipynb" }).click();
+    await other.locator(".tab.active", { hasText: "crash.ipynb" }).waitFor();
+    await other.keyboard.press("Control+Shift+p");
+    await other.locator(".palette-box input").fill("Open as text");
+    await other.locator(".palette-item", { hasText: "Open as text" }).click();
+    await other.locator("#editor .view-line", { hasText: "nbformat" }).click();
+    await other.keyboard.press("Control+End");
+    await other.keyboard.type("not saved");
+    await until("the second backup", backup);
+    await crash();
+    await other.locator(".tab.dirty", { hasText: "crash.ipynb" }).waitFor();
+    await other.locator("#editor .view-line", { hasText: /not.saved/ }).waitFor();
   } finally {
     await other.close();
     second.kill("SIGKILL");
