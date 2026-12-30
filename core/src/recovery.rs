@@ -332,6 +332,16 @@ mod tests {
         Doc { path: path.to_str().unwrap().into(), kind: "text".into(), mtime: files::mtime(path), base: None }
     }
 
+    /// End a window as the kernel does after kill -9. A program that another test is just
+    /// starting holds a copy of the lock for a moment, so wait until it's free.
+    fn crash(window: Store) {
+        let dirs: Vec<_> = window.open.values().map(|s| s.dir.clone()).collect();
+        drop(window);
+        for dir in dirs {
+            lock_file(&dir).unwrap().lock().unwrap();
+        }
+    }
+
     /// path=text:state of everything found.
     fn list(found: &Json) -> Vec<String> {
         let of = |f: &Json, k: &str| f.get(k).as_str().unwrap().to_owned();
@@ -368,18 +378,18 @@ mod tests {
         assert!(a.home.join("a/1.backup").exists());
         assert!(b.session("a").is_err());
 
-        drop(a); // what the kernel does after kill -9
+        crash(a);
         let found = b.find("b", root, &[]).unwrap();
         assert_eq!(list(&found), ["ä \"1\".txt=mine\r\n\u{0}\nend:same"]);
         assert!(!b.home.join("a").exists() && b.home.join("b/1.backup").exists());
         assert!(list(&b.find("b", root, &["1"]).unwrap()).is_empty());
         // The window that has it now crashes too, before anyone saved.
-        drop(b);
+        crash(b);
         let mut c = window();
         assert_eq!(list(&c.find("c", root, &[]).unwrap()).len(), 1);
         c.remove("c", "1").unwrap();
         c.remove("c", "1").unwrap();
-        drop(c);
+        crash(c);
         assert!(list(&window().find("d", root, &[]).unwrap()).is_empty());
     }
 
@@ -392,13 +402,13 @@ mod tests {
         let mut a = window();
         a.find("a", work.to_str(), &[]).unwrap();
         a.write("a", "1", doc(&work.join("a")), "mine").unwrap();
-        drop(a);
+        crash(a);
         let mut b = window();
         let found = b.find("b", other.to_str(), &[]).unwrap();
         assert!(list(&found).is_empty());
         assert_eq!(found.get("elsewhere"), &vec![work.to_str().unwrap()].into());
         assert_eq!(list(&b.find("b", Some(&format!("{}/other/..", work.display())), &[]).unwrap()), ["a=mine:same"]);
-        drop(b);
+        crash(b);
         // A folder that is gone can't be opened any more, so its work comes back anywhere.
         fs::rename(&work, dir.0.join("moved")).unwrap();
         assert_eq!(list(&window().find("c", None, &[]).unwrap()), ["a=mine:gone"]);
@@ -418,7 +428,7 @@ mod tests {
             }
             a.write("a", name, doc, "mine").unwrap();
         }
-        drop(a);
+        crash(a);
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(work.join("touched"), "disk").unwrap();
         fs::write(work.join("changed"), "disk 2").unwrap();
@@ -443,7 +453,7 @@ mod tests {
             a.write("a", id, doc(&file), "some unsaved text").unwrap();
         }
         let own = a.home.join("a");
-        drop(a);
+        crash(a);
         let change = |id: &str, f: &dyn Fn(Vec<u8>) -> Vec<u8>| {
             let p = own.join(format!("{id}.backup"));
             fs::write(&p, f(fs::read(&p).unwrap())).unwrap();
@@ -474,7 +484,7 @@ mod tests {
         for n in 0..20 {
             a.write(&format!("old-{}", n % 4), &n.to_string(), doc(&file), &format!("text {n}")).unwrap();
         }
-        drop(a);
+        crash(a);
         let all: Vec<_> = std::thread::scope(|s| {
             let jobs: Vec<_> = (0..6)
                 .map(|n| {
