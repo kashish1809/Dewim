@@ -1340,6 +1340,8 @@ mod tests {
         for i in 0..1500 {
             fs::remove_file(dir.join(format!("loose-{i}"))).unwrap();
         }
+        fs::write(dir.join("f"), "2\n").unwrap();
+        handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
         handle("commit", &obj! { "root" => root, "message" => "m" }).unwrap();
         assert!(!mark.exists(), "the clean-up ran a program");
 
