@@ -201,7 +201,7 @@ Select some code and choose **Ask an agent…** from the right-click menu (Ctrl+
 
 - Dewim uses your own `ssh`, with its keys, agent and settings. If ssh asks something, such as a password or whether you know the computer, it does so in a terminal tab. Dewim doesn't store or read the answer.
 - Files are mounted with `sshfs`. Terminals, Run (F5), commands and Git run on the other computer, with the programs installed there. So does search, if `ripgrep` is installed there; without it, searching is slow.
-- Language servers, debugging, the test panel, notebook cells, checking out pull requests and coding agents need a folder on this computer. LaTeX, exports, office previews and Neovim run on this computer and work on the mounted files.
+- Language servers, debugging, the test panel, notebook cells, checking out pull requests, coding agents and the programs of plugins need a folder on this computer. LaTeX, exports, office previews and Neovim run on this computer and work on the mounted files.
 - Changes made on the other computer show up after 3 to 10 seconds, and later in very big folders.
 - If the connection is lost, Dewim says so within about half a minute. With keys it reconnects by itself. Unsaved text stays open.
 - Run shows the time, but not the memory, and `import dewim` for reports isn't available there.

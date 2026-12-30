@@ -181,6 +181,7 @@ const LOCAL_ONLY: &[(&str, &str)] = &[
     ("agent.command", "Coding agents work"),
     ("t3code.open", "T3 Code works"),
     ("t3code.ask", "T3 Code works"),
+    ("plugins.run", "Programs of plugins work"),
     ("github.checkout", "Checking out a pull request works"),
 ];
 
@@ -200,7 +201,7 @@ pub fn enter(cmd: &str, a: &Json) -> Result<Option<Busy>, String> {
     if ["ssh.", "recovery.", "watch."].iter().any(|m| cmd.starts_with(m)) {
         return Ok(None);
     }
-    let Some(place) = ["root", "path", "cwd", "from", "to", "file"].iter().find_map(|k| locate(a.get(k).as_str()?)) else { return Ok(None) };
+    let Some(place) = ["root", "path", "cwd", "from", "to", "file", "folder", "tex", "pdf"].iter().find_map(|k| locate(a.get(k).as_str()?)) else { return Ok(None) };
     if let Some((_, what)) = LOCAL_ONLY.iter().find(|(c, _)| *c == cmd) {
         return Err(format!("{what} only in folders on this computer. A terminal here opens on {}.", place.host));
     }
@@ -312,7 +313,7 @@ impl Place {
 }
 
 /// Whether a path has a ".." in it.
-fn climbs(path: &str) -> bool {
+pub(crate) fn climbs(path: &str) -> bool {
     path.split('/').any(|part| part == "..")
 }
 

@@ -46,7 +46,7 @@ Every plugin can see and change the text in the editor, and show messages, a pan
 |------------|--------|
 | `files:read` | List, read and open files in the open folder |
 | `files:write` | Change and create files there |
-| `run` | Run the `programs`, in folders the user trusts. A program can do anything the user can |
+| `run` | Run the `programs`, in folders the user trusts. A program can do anything the user can. Not in folders over SSH |
 | `network` | Ask the `hosts`, over https |
 | `clipboard` | Read and change the clipboard |
 
@@ -89,6 +89,7 @@ Good to know:
 - **"change" and "selection"** come once the user pauses for a moment. If you change the text in "change", make sure that it ends.
 - **Files** are read from the disk, so without unsaved changes. Paths start at the open folder, and `write` needs the file's folder to exist.
 - **Another folder.** A plugin that may use files or programs starts again when the user opens another folder, so it never mixes up two. Others get "folder".
+- **Folders over SSH.** Files can be listed, read and written there as usual. `run` fails, because the program would run on this computer and not where the files are.
 - **Take breaks.** A plugin that doesn't answer for about 8 seconds is stopped, so don't compute for longer in one go. Waiting for a promise is fine.
 - **console.log** goes to Plugins > Log.
 
