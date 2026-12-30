@@ -136,10 +136,15 @@ pub fn image(folder: &Path, entry: &Json, kinds: &[&str]) -> Option<PathBuf> {
 
 /// What the interface needs to show a result.
 fn show(folder: &Path, e: &Json) -> Json {
-    let image = image(folder, e, &["png", "svg", "jpg", "jpeg"]);
+    let picture = image(folder, e, &["png", "svg", "jpg", "jpeg"]);
+    // LaTeX prefers the PDF, so a new one counts, too.
+    let mtime = [&picture, &image(folder, e, &["pdf"])].into_iter().flatten().filter_map(|p| files::mtime(p)).max();
+    // Any program can write the file, so only what is as expected goes on.
+    let list = |v: &Json| v.as_arr().map(<[Json]>::to_vec);
+    let rows = list(e.get("rows")).map(|rows| rows.into_iter().filter(|r| r.as_arr().is_some()).collect::<Vec<_>>());
     obj! {
-        "type" => kind(e), "text" => words(e), "columns" => e.get("columns").clone(), "rows" => e.get("rows").clone(),
-        "right" => e.get("right").clone(), "mtime" => image.as_deref().and_then(files::mtime), "image" => image.map(|p| text(&p)),
+        "type" => kind(e), "text" => words(e), "columns" => list(e.get("columns")), "rows" => rows,
+        "right" => list(e.get("right")), "mtime" => mtime, "image" => picture.map(|p| text(&p)),
     }
 }
 
@@ -431,6 +436,8 @@ mod tests {
         assert_eq!((words(&entries["n"]).as_str(), words(&entries["p"]).as_str()), ("12", "5 % & more"));
         assert_eq!(image(&folder, &entries["f"], &["pdf", "png"]), Some(folder.join("f.png")));
         assert_eq!(stale(&d, &entries["r"], &Json::Null).as_deref(), Some("sim.R has changed since"));
+        assert_eq!(show(&folder, &entries["t"]).get("rows").to_string(), r#"[["x_1"],["1","2"]]"#);
+        assert!(show(&folder, &obj! { "type" => "table", "columns" => "ab", "rows" => "cd" }).get("columns").is_null());
         fs::remove_dir_all(d).unwrap();
     }
 
