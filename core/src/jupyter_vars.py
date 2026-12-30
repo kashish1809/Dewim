@@ -7,7 +7,8 @@ VARS_MAX = 2000         # rows in the table
 COPY_MAX = 100_000      # cells copied from a grid
 SORT_MAX = 5_000_000    # rows a grid sorts or filters
 PAGE_TEXT = 100_000     # characters of text sent at once
-VARS_SECONDS = 5
+VARS_SECONDS = 5        # for one value
+TABLE_SECONDS = 1       # for the table, which is read after every cell
 HIDDEN = (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType, types.MethodType,
           type(operator.itemgetter(0)), type(len.__call__))
 PLAIN = {"datetime", "decimal", "fractions", "pathlib", "uuid", "re", "ipaddress", "zoneinfo"}
@@ -538,7 +539,7 @@ def on_vars(req):
     global running
     do, reply = req["vars"], {"event": "reply", "req": req["req"]}
     main = threading.main_thread().ident
-    timer = threading.Timer(VARS_SECONDS, lambda: signal.pthread_kill(main, signal.SIGINT))
+    timer = threading.Timer(TABLE_SECONDS if do["do"] == "list" else VARS_SECONDS, lambda: signal.pthread_kill(main, signal.SIGINT))
     timer.daemon = True
     timer.start()
     try:

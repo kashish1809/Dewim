@@ -243,7 +243,8 @@ def how_to_install():
 
 def hint(e):
     """How to get ipywidgets, for the error that says it's missing."""
-    if isinstance(e, ImportError) and "ipywidgets" in f"{e.name} {e}" and not importlib.util.find_spec("ipywidgets"):
+    if isinstance(e, ImportError) and "ipywidgets" in f"{e.name} {e}" and "ipywidgets" not in sys.modules \
+            and not importlib.util.find_spec("ipywidgets"):
         return ["", f"Widgets need the ipywidgets package. {how_to_install()}"]
     return []
 
