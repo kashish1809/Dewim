@@ -1,9 +1,9 @@
 // Drives the built app in Chrome with the real backend, Monaco and Neovim.
 //   npm run build && node tests/e2e.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { chromium } from "playwright-core";
 
 const dir = mkdtempSync(join(tmpdir(), "dewim-e2e-"));
@@ -33,9 +33,27 @@ writeFileSync(join(vscode, "keybindings.json"), `[
   { "key": "ctrl+k ctrl+s", "command": "workbench.action.openGlobalKeybindings" },
 ]`);
 
+// Stand-ins, found before the real programs: an agent, and GitHub's command line, which must not be called for real.
+const programs = mkdtempSync(join(tmpdir(), "dewim-bin-"));
+const program = (name, lines) => writeFileSync(join(programs, name), `#!/bin/sh\n${lines}\n`, { mode: 0o755 });
+program("claude", `printf '%s' "$1" > "${join(programs, "asked")}"; echo "agent started"; read answer`);
+const pull = { number: 7, title: "A pull request", author: { login: "ada" }, state: "OPEN", createdAt: "2026-01-02T03:04:05Z", updatedAt: "2026-01-02T03:04:05Z", labels: [], isDraft: false, reviewDecision: "", headRefName: "topic" };
+const pullDetails = {
+  ...pull, body: "Fixes **it**", url: "https://github.com/me/app/pull/7", comments: [], baseRefName: "main", headRefOid: "a".repeat(40), headRepositoryOwner: { login: "ada" },
+  isCrossRepository: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviews: [], statusCheckRollup: [], additions: 1, deletions: 0, changedFiles: 1,
+};
+program("gh", `echo "$*" >> "${join(programs, "gh-calls")}"
+case "$1 $2" in
+  "auth status") echo '{"hosts":{"github.com":[{"state":"success","active":true,"login":"me"}]}}';;
+  "repo view") echo '{"isFork":false,"parent":null,"defaultBranchRef":{"name":"main"},"mergeCommitAllowed":true,"viewerDefaultMergeMethod":"MERGE","viewerPermission":"WRITE"}';;
+  "pr list") echo '${JSON.stringify([pull])}';;
+  "pr view") echo '${JSON.stringify(pullDetails)}';;
+  api*) echo '[]';;
+esac`);
+
 const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml", "--example", "devserver", "--", "dist", "1421"], {
   stdio: ["ignore", "pipe", "inherit"],
-  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config") },
+  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), PATH: `${programs}${delimiter}${process.env.PATH}` },
 });
 await new Promise((ready) => server.stdout.once("data", ready));
 
@@ -330,6 +348,57 @@ await check("Imports VS Code settings and shortcuts", async () => {
   await page.keyboard.press("Control+Alt+p");
   await page.locator(".palette-back input[placeholder^='Search files']").waitFor();
   await page.keyboard.press("Escape");
+});
+
+await check("The commit graph shows branches, and a commit's diff", async () => {
+  const git = (...args) => {
+    const r = spawnSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(r.stderr);
+  };
+  git("init", "-q", "-b", "main");
+  writeFileSync(file("graph.txt"), "before\n");
+  git("add", "graph.txt");
+  git("commit", "-q", "-m", "Start here");
+  git("switch", "-q", "-c", "topic");
+  writeFileSync(file("graph.txt"), "after\n");
+  git("commit", "-q", "-am", "On the topic");
+  git("switch", "-q", "main");
+  git("commit", "-q", "--allow-empty", "-m", "On main");
+  git("merge", "-q", "--no-ff", "-m", "Merge topic", "topic");
+  await page.keyboard.press("Control+Alt+g");
+  await until("four commits", async () => (await page.locator(".graph-row").count()) === 4);
+  await page.locator(".graph-ref.current", { hasText: "main" }).waitFor();
+  await page.locator(".graph-row", { hasText: "On the topic" }).click();
+  await page.locator(".graph-details .git-open", { hasText: "graph.txt" }).click();
+  await page.locator("#preview .git-diff .view-line", { hasText: "after" }).first().waitFor();
+  await page.locator("#preview-close").click();
+});
+
+await check("Pull requests come from gh", async () => {
+  spawnSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/me/app.git"]);
+  await page.keyboard.press("Control+Alt+h");
+  await page.locator(".github .row", { hasText: "A pull request" }).click();
+  await page.locator(".gh-page strong", { hasText: "it" }).waitFor();
+  await page.locator(".gh-page button", { hasText: "Merge…" }).waitFor();
+  if (/ (comment|review|merge|create) /.test(readFileSync(join(programs, "gh-calls"), "utf8"))) throw new Error("something was sent without being asked for");
+});
+
+await check("Asks an agent about selected code from Monaco's menu", async () => {
+  await page.locator("#rail button[title=Files]").click();
+  await node("b.txt").click();
+  await page.locator(".tab.active", { hasText: "b.txt" }).waitFor();
+  const line = page.locator("#editor .view-line", { hasText: "second" });
+  await line.click();
+  await page.keyboard.press("Control+a");
+  await line.click({ button: "right" });
+  await page.getByText("Ask an agent…").click();
+  const box = page.locator("dialog.ask");
+  await box.locator("select").selectOption("claude");
+  await box.locator("textarea").fill("What is this?");
+  await box.locator("button[value=ok]").click();
+  await until("the agent", () => existsSync(join(programs, "asked")) && readFileSync(join(programs, "asked"), "utf8") !== "");
+  const asked = readFileSync(join(programs, "asked"), "utf8");
+  if (!asked.startsWith("What is this?\n\nFile: b.txt, line") || !asked.includes("second")) throw new Error(asked);
 });
 
 await check("No script errors", async () => {

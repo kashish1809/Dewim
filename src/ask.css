@@ -1,0 +1,8 @@
+dialog.ask:has(.ask-agent) { width: min(600px, 92vw); }
+.ask-agent { display: flex; flex-direction: column; gap: 10px; }
+.ask-agent textarea { min-height: 84px; resize: vertical; }
+.ask-agent label { display: flex; align-items: center; gap: 10px; color: var(--soft); }
+.ask-agent select { flex: 1; }
+.ask-agent small { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.ask-agent summary { color: var(--soft); cursor: pointer; }
+.ask-agent pre { max-height: 30vh; margin: 8px 0 0; padding: 10px 12px; overflow: auto; background: var(--raise); border-radius: 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }

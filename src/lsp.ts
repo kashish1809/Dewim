@@ -7,7 +7,8 @@ import "./palette.css"; // the symbol search looks like the command palette
 import "./lsp.css";
 import { call, on } from "./api";
 import { basename } from "./files";
-import { fileIcon, icon } from "./icons";
+import { askAgent, linesAround } from "./ask";
+import { fileIcon, icon, iconButton } from "./icons";
 import { h, type App } from "./types";
 
 type Model = monaco.editor.ITextModel;
@@ -1144,11 +1145,13 @@ function showProblems() {
         const { line, character } = d.range.start;
         const level = LEVELS[levelOf(d)];
         const from = [d.source, d.code].filter((x) => x !== undefined && x !== null && x !== "").join(" ");
-        return h("button", { class: "row lsp-problem", title: d.message, onclick: () => app.openFile(path, line + 1, character + 1) },
+        const about = `${level}${from ? ` from ${from}` : ""} in line ${line + 1}: ${d.message}`;
+        return h("div", { class: "lsp-line" }, h("button", { class: "row lsp-problem", title: d.message, onclick: () => app.openFile(path, line + 1, character + 1) },
           h("span", { class: `lsp-level lsp-${level.toLowerCase()}` }, level),
           h("span", { class: "lsp-message" }, d.message),
           h("span", { class: "lsp-source" }, from),
-          h("span", { class: "lsp-place" }, `${line + 1}:${character + 1}`));
+          h("span", { class: "lsp-place" }, `${line + 1}:${character + 1}`)),
+          iconButton("agent", "Ask an agent about this problem", async () => askAgent({ ...(await linesAround(path, line + 1)), problem: about })));
       });
       left -= rows.length;
       const short = shortPath(path);

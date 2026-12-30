@@ -3,7 +3,7 @@
 
 use crate::{desktop_app as app, trust, Json, Res};
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -41,6 +41,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let desktop = app::find(DESKTOP).ok_or(MISSING)?;
             app::launch(&desktop, "T3 Code", None)?;
             Ok(obj! { "url" => Json::Null })
+        }
+        "ask" => {
+            let root = a.str_arg("root")?;
+            trust::require(root)?;
+            // The app alone has no way to hand it a question.
+            let Some(t3) = app::find(&["t3"]) else { return Ok(obj! { "url" => Json::Null, "started" => false }) };
+            ask(&t3, root, a.str_arg("prompt")?)
         }
         _ => Err(format!("unknown command t3code.{cmd}")),
     }
@@ -99,6 +106,21 @@ fn open(t3: &Path, root: &str) -> Result<String, String> {
     out.lines().find_map(link).ok_or_else(|| format!("T3 Code didn't give a sign-in link.\n{}", last_lines(&out)))
 }
 
+/// Opens the folder and starts a thread in it with a question. `error` says why there is no thread.
+fn ask(t3: &Path, root: &str, prompt: &str) -> Res {
+    let url = open(t3, root)?;
+    // Straight after its start it may not list the folder yet.
+    for left in (0..5).rev() {
+        // The question goes in as input, so it can be long, and start with a dash.
+        match run_with(command(t3, "/").args(["thread", "start", "--json", root, "-"]), prompt, ASK) {
+            Ok(_) => return Ok(obj! { "url" => url, "started" => true }),
+            Err(e) if left > 0 && (e.contains("No running T3 Code server") || e.contains("No T3 Code project")) => thread::sleep(Duration::from_secs(1)),
+            Err(e) => return Ok(obj! { "url" => url, "started" => false, "error" => e }),
+        }
+    }
+    unreachable!()
+}
+
 fn command(t3: &Path, dir: &str) -> Command {
     let mut cmd = Command::new(t3);
     cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
@@ -126,7 +148,17 @@ fn start(t3: &Path, root: &str) -> Result<String, String> {
 
 /// Everything a command prints, on both outputs.
 fn run(cmd: &mut Command, limit: Duration) -> Result<String, String> {
-    let (mut child, lines) = spawn(cmd)?;
+    run_with(cmd, "", limit)
+}
+
+fn run_with(cmd: &mut Command, input: &str, limit: Duration) -> Result<String, String> {
+    let (mut child, lines) = spawn(cmd.stdin(Stdio::piped()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.to_owned();
+        thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+    }
     let end = Instant::now() + limit;
     let mut out = String::new();
     loop {
@@ -253,12 +285,35 @@ case "$1" in
     echo "Authentication required."; echo "  pairingUrl: http://127.0.0.1:4001/pair#token=first"
     while :; do sleep 0.05; done;;
   project) echo "exists" >&2; exit 1;;
+  thread) if [ -f "$D/old" ]; then echo "Unknown subcommand" >&2; exit 1; fi
+    if [ ! -f "$D/listed" ]; then touch "$D/listed"; echo "No T3 Code project matches '$4'." >&2; exit 1; fi
+    cat > "$D/asked"; echo '{"threadId":"t1","projectId":"p1","runId":"r1"}';;
   pair) echo "Pairing with this computer."; echo "Pairing URL: http://10.0.0.2:4001/pair#token=second";;
 esac
 "#;
         fs::write(&file, script).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         file
+    }
+
+    #[test]
+    fn hands_over_a_question() {
+        let dir = std::env::temp_dir().join(format!("dewim-t3-ask-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let t3 = fake(&dir);
+        fs::write(dir.join("up"), "").unwrap(); // running elsewhere, so this test owns no server
+        let root = dir.to_str().unwrap();
+        let prompt = format!("-why?\n```\né{}\n```", "x".repeat(200_000));
+        let answer = ask(&t3, root, &prompt).unwrap();
+        assert_eq!(answer, obj! { "url" => "http://127.0.0.1:4001/pair#token=second", "started" => true });
+        assert_eq!(fs::read_to_string(dir.join("asked")).unwrap(), prompt);
+        assert!(fs::read_to_string(dir.join("log")).unwrap().contains(&format!("/|thread start --json {root} -\n")));
+        // A version without threads on its command line
+        fs::write(dir.join("old"), "").unwrap();
+        let answer = ask(&t3, root, "why?").unwrap();
+        assert_eq!((answer.get("started"), answer.get("error").as_str()), (&Json::Bool(false), Some("Unknown subcommand")));
+        assert!(answer.get("url").as_str().is_some());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -14,6 +14,10 @@
 .lsp-dir { flex: 1; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .lsp-count, .lsp-source, .lsp-place { color: var(--muted); }
 .lsp-problem { gap: 12px; padding-left: 30px; white-space: nowrap; }
+.lsp-line { display: flex; align-items: center; border-radius: 6px; }
+.lsp-line:hover { background: var(--hover); }
+.lsp-line .icon-button { opacity: 0; margin-right: 4px; }
+.lsp-line:hover .icon-button, .lsp-line:focus-within .icon-button { opacity: 1; }
 .lsp-level { flex: 0 0 52px; }
 .lsp-error { color: var(--error); }
 .lsp-warning { color: var(--warn); }

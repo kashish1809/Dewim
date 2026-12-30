@@ -3,6 +3,7 @@
 
 #[macro_use]
 pub mod json;
+pub mod agent;
 pub mod cli;
 pub mod debug;
 pub mod desktop_app;
@@ -50,6 +51,7 @@ pub fn emit(event: &str, payload: &Json) {
 pub fn dispatch(cmd: &str, args: &Json) -> Res {
     let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
     match module {
+        "agent" => agent::handle(name, args),
         "cli" => cli::handle(name, args),
         "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),

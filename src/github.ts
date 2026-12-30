@@ -318,7 +318,7 @@ export function init(app: App): void {
   }
 
   const open = (of: string, what: Kind, number: number) =>
-    app.openTab(`${of.split("/")[2]}#${number}`, () => page(app, of, what, number, info, () => of === repo && load()));
+    app.openTab(`${plain(of)}#${number}`, () => page(app, of, what, number, info, () => of === repo && load()));
 
   // ---------- Start ----------
 
@@ -459,7 +459,7 @@ function page(app: App, repo: string, kind: Kind, number: number, info: (repo: s
       ...item.comments.map((c): [string, HTMLElement] => [c.createdAt, card(c.author, c.createdAt, c.body)]),
       // A review that only holds comments on lines says nothing by itself.
       ...(item.reviews ?? []).filter((r) => r.body.trim() || r.state !== "COMMENTED").map((r): [string, HTMLElement] => [r.submittedAt ?? "", card(r.author, r.submittedAt, r.body, pill(...(REVIEWS[r.state] ?? ["Reviewed", ""])))]),
-      ...(lines ?? []).map((c): [string, HTMLElement] => [c.created_at, card(c.user, c.created_at, c.body, "on", h("code", { class: "git-hash" }, `${c.path}${c.line ?? c.original_line ? `:${c.line ?? c.original_line}` : ""}`))]),
+      ...(lines ?? []).map((c): [string, HTMLElement] => [c.created_at, card(c.user, c.created_at, c.body, h("span", {}, "on"), h("code", { class: "git-hash" }, `${c.path}${c.line ?? c.original_line ? `:${c.line ?? c.original_line}` : ""}`))]),
     ];
     events.sort((a, b) => (a[0] < b[0] ? -1 : 1));
     return [

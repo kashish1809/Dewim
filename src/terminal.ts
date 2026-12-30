@@ -5,6 +5,7 @@ import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import { call, on } from "./api";
 import { fileIcon, icon, iconButton } from "./icons";
+import { askAgent } from "./ask";
 import * as debug from "./debug";
 import { duration, size, type Plan, type Usage } from "./run";
 import { h, type App } from "./types";
@@ -78,6 +79,20 @@ const LIGHT = {
   brightBlack: "#727775", brightRed: "#c4483b", brightGreen: "#25835a", brightYellow: "#9a6715", brightBlue: "#2f73ab", brightMagenta: "#9150b0", brightCyan: "#1f8290", brightWhite: "#1b1d1c",
 };
 
+/** What is selected in a terminal, or else its last lines. */
+function outputOf(term: Terminal): string {
+  if (term.hasSelection()) return term.getSelection().trim();
+  const buffer = term.buffer.active;
+  const lines: string[] = [];
+  for (let i = Math.max(0, buffer.length - 200); i < buffer.length; i++) {
+    const line = buffer.getLine(i);
+    // A long line goes on in the next row.
+    if (line?.isWrapped && lines.length) lines[lines.length - 1] += line.translateToString(true);
+    else lines.push(line?.translateToString(true) ?? "");
+  }
+  return lines.join("\n").trim();
+}
+
 type PtyEvent = { id: number; data?: string; code?: number | null; usage?: Usage | null };
 
 export function init(app: App) {
@@ -89,9 +104,14 @@ export function init(app: App) {
 
   const list = h("div", { class: "terminal-tab-list", style: "display: contents" });
   const add = iconButton("plus", "New terminal", () => create());
+  const askIt = iconButton("agent", "Ask an agent about this output, or the part you selected", () => {
+    const output = active && outputOf(active.term);
+    if (output) askAgent({ path: active?.run?.path, output });
+    else app.toast("There is no output yet.");
+  });
   const body = h("div", { class: "terminal-body" });
   const result = h("div", { class: "run-result", role: "status" });
-  const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add, result), body);
+  const panel = h("div", { class: "terminal" }, h("div", { class: "terminal-tabs" }, list, add, askIt, result), body);
 
   const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 

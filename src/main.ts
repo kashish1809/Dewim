@@ -27,6 +27,7 @@ import * as latex from "./latex";
 import * as office from "./office";
 import * as onlyoffice from "./onlyoffice";
 import * as t3code from "./t3code";
+import * as askAgent from "./ask";
 import * as notebook from "./notebook";
 import * as markdown from "./markdown";
 import * as media from "./viewers";
@@ -907,7 +908,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, graph, github, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
+  for (const feature of [files, search, git, graph, github, terminal, debug, pdf, latex, office, t3code, askAgent, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
