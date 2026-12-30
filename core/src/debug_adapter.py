@@ -23,6 +23,7 @@ import traceback
 
 ME = "<dewim-debug>"
 MAX_CHILDREN = 300
+RUNNERS = re.compile(r"/(_pytest|pytest|pluggy|unittest)/|^<frozen")
 
 # ---------- The channel to the client ----------
 
@@ -331,6 +332,9 @@ class Debugger(bdb.Bdb):
             if not frame.f_code.co_filename.startswith("<dewim"):
                 out.append((frame, frame.f_lineno))
             frame = frame.f_back
+        # Below a test is only what runs the tests.
+        while self.main == "<dewim-test>" and len(out) > 1 and RUNNERS.search(out[-1][0].f_code.co_filename):
+            out.pop()
         return out
 
     def interaction(self, frames, reason, text=None, post_mortem=False):

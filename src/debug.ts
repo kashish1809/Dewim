@@ -5,11 +5,18 @@
 
 import "./debug.css";
 import type * as monaco from "monaco-editor";
-import { M, whenMonaco } from "./monaco";
+import { isNewText, M, whenMonaco } from "./monaco";
 import { call, on } from "./api";
 import { askForm, field } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
 import { h, type App } from "./types";
+
+/** Python tests to debug: the names below the file, and the project's folder. */
+export interface TestToDebug {
+  dir: string;
+  file: string;
+  names: string[];
+}
 
 /** Files the debugger can run; core/src/debug.rs knows how. */
 export const DEBUGGABLE = /\.(py|c|cc|cpp|cxx|rs)$/i;
@@ -85,7 +92,7 @@ class Session {
   readonly pending = new Map<number, { resolve: (body: any) => void; reject: (err: Error) => void }>();
   readonly waiting = new Map<string, (() => void)[]>();
 
-  constructor(readonly id: number, readonly adapter: string, readonly path: string) {}
+  constructor(readonly id: number, readonly adapter: string, readonly path: string, readonly test?: TestToDebug) {}
 
   request<T = any>(command: string, args: unknown = {}): Promise<T> {
     const seq = ++this.seq;
@@ -112,8 +119,9 @@ let session: Session | null = null;
 let api: Debugger | null = null;
 
 interface Debugger {
-  start(path?: string): Promise<void>;
+  start(path?: string, test?: TestToDebug): Promise<void>;
   stop(): Promise<void>;
+  edit(path: string, line: number): Promise<void>;
   resume(command: "continue" | "next" | "stepIn" | "stepOut"): Promise<void>;
 }
 
@@ -123,7 +131,8 @@ export const paused = () => session?.state === "paused";
 export const active = () => !!session && session.state !== "ended";
 export const resume = () => void api?.resume("continue");
 export const stop = () => void api?.stop();
-export const debugFile = (path: string) => void api?.start(path);
+export const debugTest = (test: TestToDebug) => void api?.start(test.file, test);
+export const editBreakpoint = (path: string, line: number) => void api?.edit(path, line);
 
 export function init(app: App) {
   // ---------- Breakpoints, by file ----------
@@ -282,10 +291,12 @@ export function init(app: App) {
     const debuggable = () => DEBUGGABLE.test(pathOf(e) ?? "");
     /** The line whose breakpoint the mouse is on, or could add. */
     const lineAt = (target: monaco.editor.IMouseTarget) =>
-      target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && debuggable() ? target.position?.lineNumber : undefined;
+      target.type === M.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && debuggable() && !target.element?.classList.contains("test-glyph") ? target.position?.lineNumber : undefined;
     e.onMouseDown((ev) => {
       const line = lineAt(ev.target);
-      if (line && ev.event.leftButton) toggle(pathOf(e)!, line);
+      if (!line || !ev.event.leftButton) return;
+      marks.get(e)!.hint.clear();
+      toggle(pathOf(e)!, line);
     });
     e.onContextMenu((ev) => {
       const line = lineAt(ev.target);
@@ -302,9 +313,7 @@ export function init(app: App) {
       const path = pathOf(e);
       if (!path || !breakpoints.has(path)) return;
       const points = pointsIn(path);
-      // A new version of the whole file, such as one read from disk: no line in it is known to be the old one.
-      const whole = (c: monaco.editor.IModelContentChange) => c.range.startLineNumber === 1 && c.range.startColumn === 1 && c.range.endLineNumber >= points.at(-1)!.line && c.text.includes("\n");
-      if (ev.isFlush || ev.changes.some(whole)) return drawAll();
+      if (isNewText(ev, points.at(-1)!.line)) return drawAll();
       // Fewer when lines with breakpoints were deleted; two can end up on one line.
       const lines = points.map((_, i) => marks.get(e)!.breakpoints.getRange(i)?.startLineNumber);
       if (points.every((p, i) => p.line === lines[i])) return;
@@ -705,7 +714,7 @@ export function init(app: App) {
 
   // ---------- Starting and stopping ----------
 
-  async function start(path = app.activePath() ?? "") {
+  async function start(path = app.activePath() ?? "", test?: TestToDebug) {
     if (!DEBUGGABLE.test(path)) return app.toast("Dewim can debug Python, C, C++ and Rust files. Open one first.");
     if (session && session.state !== "ended") await stopNow();
     if (path === app.activePath()) await app.save();
@@ -713,14 +722,14 @@ export function init(app: App) {
     for (const p of [...breakpoints.values()].flat()) p.problem = p.gdb = undefined;
     app.showPanel("debug");
     app.showPanel("debug-console");
-    const placeholder = new Session(0, "", path);
+    const placeholder = new Session(0, "", path, test);
     placeholder.why = /\.py$/i.test(path) ? `Starting ${name(path)}…` : `Building ${name(path)} with debug information…`;
     session = placeholder;
     render();
     starting++;
     let r: Started;
     try {
-      r = await call<Started>("debug.start", { path });
+      r = await call<Started>("debug.start", { path, test: test ?? null });
     } catch (err) {
       starting--;
       return end(placeholder, message(err), "error");
@@ -730,7 +739,7 @@ export function init(app: App) {
     if (session !== placeholder || placeholder.state === "ended") return void (r.id !== null && call("debug.stop", { id: r.id }).catch(() => {}));
     if (r.log.trim()) print(stripColours(r.log).replace(/\n*$/, "\n"), r.id === null ? "stderr" : "console");
     if (r.id === null) return end(placeholder, `${name(path)} didn't compile. The messages above say why.`, "error");
-    const s = new Session(r.id, r.adapter, path);
+    const s = new Session(r.id, r.adapter, path, test);
     s.why = `Starting ${name(path)}…`;
     session = s;
     render();
@@ -794,7 +803,7 @@ export function init(app: App) {
     }
   }
 
-  api = { start, stop: stopNow, resume: step };
+  api = { start, stop: stopNow, edit, resume: step };
 
   // ---------- Commands ----------
 
@@ -838,7 +847,7 @@ export function init(app: App) {
     id: "debug.restart",
     title: "Restart debugging",
     keys: "Ctrl+Shift+F5",
-    run: () => (session ? start(session.path) : start()),
+    run: () => (session ? start(session.path, session.test) : start()),
   });
   app.addCommand({
     id: "debug.remove_breakpoints",

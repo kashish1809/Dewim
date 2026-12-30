@@ -1,0 +1,46 @@
+/* The test panel, the raw output, and marks in the editor. */
+.tests-tools { display: flex; gap: 2px; }
+.tests-summary { flex: none; display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 0 16px 8px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.tests-summary b { font-weight: 500; }
+.tests-summary .passed { color: var(--ok); }
+.tests-summary .failed { color: var(--error); }
+.tests-tree { overflow: auto; padding: 0 8px 12px; }
+.tests-note { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 2px 8px 10px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.tests-note p { overflow-wrap: anywhere; }
+.tests-note pre { width: 100%; max-height: 260px; margin: 0; padding: 6px 8px; overflow: auto; background: var(--raise); border-radius: 6px; font-family: var(--mono); font-size: 11.5px; line-height: 1.45; user-select: text; }
+
+.tests-line { display: flex; align-items: center; border-radius: 6px; }
+.tests-line:hover { background: var(--hover); }
+.tests-line .row { flex: 1; min-width: 0; min-height: 26px; gap: 6px; }
+.tests-line .icon-chevron { color: var(--muted); transition: transform 0.12s; }
+.tests-line [aria-expanded="true"] > .icon-chevron { transform: rotate(90deg); }
+.tests-line .icon-button { width: 24px; min-height: 24px; }
+.tests-line:not(:hover, :focus-within) .icon-button { display: none; }
+.tests-line:is(:hover, :focus-within) .tests-time { display: none; }
+.tests-leaf { flex: none; width: 14px; }
+.tests-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tests-name small { color: var(--muted); font-size: inherit; }
+.tests-time { flex: none; margin-left: auto; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tests-sign { flex: none; display: flex; color: var(--muted); }
+.tests-sign.none, .tests-sign.waiting { opacity: 0.45; }
+.tests-sign.passed { color: var(--ok); }
+.tests-sign.failed { color: var(--error); }
+.tests-sign.running { color: var(--warn); animation: tests-pulse 1s ease-in-out infinite alternate; }
+@keyframes tests-pulse { from { opacity: 0.35; } }
+.tests-message {
+  display: -webkit-box; max-width: 100%; max-height: 112px; min-height: 0; margin: 0 6px 6px; padding: 5px 8px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 6;
+  background: var(--raise); border: 0; border-radius: 6px; color: var(--soft); font-family: var(--mono); font-size: 11.5px; font-weight: 400; line-height: 1.45; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.tests-message.failed { color: var(--error); }
+.tests-output { margin: 0; padding: 8px 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.tests-output:empty::after { content: "Nothing has run yet."; color: var(--muted); }
+
+/* In the editor */
+.test-glyph { display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--muted); }
+.test-glyph::after { content: ""; width: 9px; height: 10px; margin-left: 2px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.test-glyph:hover { color: var(--text); }
+.test-glyph.passed { color: var(--ok); }
+.test-glyph.failed { color: var(--error); }
+.test-glyph.running { color: var(--warn); }
+.test-failure { background: color-mix(in srgb, var(--error) 11%, transparent); }
+.test-failure-text { color: var(--error); opacity: 0.85; font-style: italic; }

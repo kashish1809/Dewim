@@ -34,6 +34,7 @@ import * as lsp from "./lsp";
 import * as watch from "./watch";
 import * as palette from "./palette";
 import * as projectCommands from "./commands";
+import * as tests from "./tests";
 import * as settings from "./settings";
 import * as system from "./system";
 import { RUNNABLE } from "./run";
@@ -557,7 +558,7 @@ const app: App = {
   },
 };
 
-const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", debug: "bug", commands: "commands", outline: "outline" };
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", debug: "bug", tests: "tests", commands: "commands", outline: "outline" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
@@ -890,7 +891,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, projectCommands, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, projectCommands, tests, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

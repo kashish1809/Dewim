@@ -39,11 +39,10 @@ struct Project {
 }
 
 pub fn find(root: &Path, files: &[PathBuf], only: Option<&Path>) -> Vec<Suite> {
-    let mut manifests: Vec<PathBuf> = match only {
-        Some(f) if f.extension().is_some_and(|e| e == "rs") => above(root, f, |d| d.join("Cargo.toml").is_file()).map(|d| d.join("Cargo.toml")).into_iter().collect(),
-        Some(_) => return vec![],
-        None => files.iter().filter(|f| f.ends_with("Cargo.toml")).cloned().collect(),
-    };
+    let mut manifests: Vec<PathBuf> = files.iter().filter(|f| f.ends_with("Cargo.toml")).cloned().collect();
+    if let Some(only) = only.filter(|_| files.iter().any(|f| f.extension().is_some_and(|e| e == "rs"))) {
+        manifests.extend(above(root, only, |d| d.join("Cargo.toml").is_file()).map(|d| d.join("Cargo.toml")));
+    }
     // Outer folders first, as a workspace covers what is in it.
     manifests.sort_by_key(|m| m.components().count());
     let mut covered = HashSet::new();
@@ -59,7 +58,7 @@ pub fn find(root: &Path, files: &[PathBuf], only: Option<&Path>) -> Vec<Suite> {
                 covered.extend(p.targets.iter().map(|t| t.manifest.clone()));
                 // One file can be part of two programs; it is shown once.
                 let mut seen = HashSet::new();
-                suite.tests = p.known.into_iter().map(|k| k.test).filter(|t| only.is_none_or(|f| t.file == f)).filter(|t| seen.insert((t.file.clone(), t.names.clone()))).collect();
+                suite.tests = p.known.into_iter().map(|k| k.test).filter(|t| only.is_none_or(|o| t.file.starts_with(o))).filter(|t| seen.insert((t.file.clone(), t.names.clone()))).collect();
             }
             Err(e) => suite.problem = Some(e),
         }
@@ -435,7 +434,7 @@ impl<'a> Reader<'a> {
             if let Some(name) = self.open.take() {
                 self.done(&name, state, say);
             }
-        } else if self.errors.len() < 200 && (line.starts_with("error") || !self.errors.is_empty()) {
+        } else if self.errors.len() < 200 && !line.starts_with("For more information about ") && (line.starts_with("error") || !self.errors.is_empty()) {
             self.errors.push(line.to_owned());
             if let Some(how) = trimmed.strip_prefix("process didn't exit successfully: ").and_then(|l| l.rsplit_once("` ")).map(|(_, how)| how) {
                 if how.contains("signal: ") {

@@ -115,7 +115,7 @@ class Plugin:
             if expected is not None:
                 state["message"] = f"Failed, as expected. {expected}".strip()
             elif isinstance(report.longrepr, tuple):
-                state["message"] = report.longrepr[2]
+                state["message"] = report.longrepr[2].removeprefix("Skipped: ")
         # Anything else is a crash of the process that ran it.
         if report.when == "teardown" or report.when not in ("setup", "call"):
             say(file=file, names=names, **self.states.pop(report.nodeid))

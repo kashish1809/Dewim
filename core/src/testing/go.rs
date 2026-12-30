@@ -194,7 +194,7 @@ impl Reader<'_> {
         let noise = ["=== ", "--- ", "FAIL", "PASS", "exit status"];
         // A panic goes on with the stack of every goroutine.
         let message: Vec<&str> = own.lines().take_while(|l| !l.starts_with("goroutine ")).map(str::trim).filter(|l| !l.is_empty() && !noise.iter().any(|n| l.starts_with(n))).collect();
-        let ms = e.get("Elapsed").as_f64().map(|s| s * 1000.0);
+        let ms = e.get("Elapsed").as_f64().filter(|s| *s > 0.0).map(|s| s * 1000.0); // in steps of 10 ms
         say(Outcome { file, names, line: None, state, ms, message: message.join("\n"), at: place(&own, &[&folder]).filter(|_| state == "failed") });
         true
     }

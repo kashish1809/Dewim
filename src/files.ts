@@ -3,6 +3,7 @@
 import { call } from "./api";
 import { ask, askText } from "./dialog";
 import { fileIcon, icon, iconButton } from "./icons";
+import { showMenu, type MenuItem } from "./menu";
 import { h, type App } from "./types";
 import type { Changes } from "./watch";
 import "./files.css";
@@ -123,7 +124,7 @@ export function init(app: App) {
     const root = app.root();
     if (!root) return;
     const dir = !entry ? root : entry.is_dir ? entry.path : dirname(entry.path);
-    const items: [string, string, () => unknown][] = [
+    const items: MenuItem[] = [
       ["New file", "", () => create("create_file", dir)],
       ["New folder", "", () => create("create_dir", dir)],
     ];
@@ -137,37 +138,7 @@ export function init(app: App) {
         ["Move to trash", "Delete", () => trash(entry)],
       );
     }
-    const close = () => {
-      box.remove();
-      window.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("blur", close);
-    };
-    const outside = (e: Event) => box.contains(e.target as Node) || close();
-    // Back to the item first, so dialogs return the focus there.
-    const back = () => {
-      close();
-      if (entry) nodeOf(entry.path)?.focus();
-    };
-    const buttons = items.map(([label, keys, act]) =>
-      h("button", { role: "menuitem", tabIndex: -1, onclick: () => (back(), act()) }, label, keys ? h("span", { class: "keys" }, keys) : null));
-    const box = h("div", { class: "files-menu", role: "menu", "aria-label": entry?.name ?? basename(root) }, ...buttons);
-    box.oncontextmenu = (e) => e.preventDefault();
-    box.onkeydown = (e) => {
-      e.stopPropagation();
-      const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-      const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
-      if (to !== undefined) buttons.at(to % buttons.length)!.focus();
-      else if (e.key === "Escape" || e.key === "Tab") back();
-      else return;
-      e.preventDefault();
-    };
-    document.querySelector(".files-menu")?.remove();
-    document.body.append(box);
-    box.style.left = `${Math.max(0, Math.min(x, innerWidth - box.offsetWidth - 4))}px`;
-    box.style.top = `${Math.max(0, Math.min(y, innerHeight - box.offsetHeight - 4))}px`;
-    window.addEventListener("pointerdown", outside, true);
-    window.addEventListener("blur", close);
-    buttons[0].focus();
+    showMenu(entry?.name ?? basename(root), items, x, y, () => entry && nodeOf(entry.path)?.focus());
   }
   tree.oncontextmenu = (e) => {
     e.preventDefault();

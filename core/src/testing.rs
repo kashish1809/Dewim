@@ -102,7 +102,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "find" => {
             let root = root(a)?;
             let file = match a.get("file").as_str() {
-                // One that was deleted has no tests, but isn't an error.
+                // One that was deleted has no tests, but isn't an error. It can be a folder too.
                 Some(f) => Some(PathBuf::from(f)).filter(|f| f.starts_with(&root)).ok_or("That file isn't in the open folder.")?.into(),
                 None => None,
             };
@@ -183,20 +183,21 @@ fn suite_json(s: &Suite) -> Json {
     obj! { "runner" => s.runner, "dir" => text(&s.dir), "tests" => tests, "broken" => broken, "problem" => s.problem.clone() }
 }
 
-/// All suites below `root`, or only what is in `file`.
-fn find(root: &Path, file: Option<&Path>) -> Vec<Suite> {
-    let files = match file {
+/// All suites below `root`, or only what is in one file or folder.
+fn find(root: &Path, only: Option<&Path>) -> Vec<Suite> {
+    let files = match only {
         Some(f) if f.is_file() => vec![f.to_owned()],
-        Some(_) => vec![],
-        None => walk(root),
+        // One that is left out below `root`, such as target, is left out here too.
+        Some(f) if f.strip_prefix(root).is_ok_and(|p| p.iter().any(|d| left_out(&d.to_string_lossy()))) => vec![],
+        _ => walk(only.unwrap_or(root)),
     };
     // The kinds don't wait for each other: Python and cargo each take a moment.
     thread::scope(|s| {
         let finders = [python::find, rust::find, javascript::find, go::find].map(|find| s.spawn({
             let files = &files;
-            move || find(root, files, file)
+            move || find(root, files, only)
         }));
-        finders.into_iter().flat_map(|f| f.join().unwrap_or_default()).filter(|s| file.is_none() || !s.tests.is_empty() || !s.broken.is_empty()).collect()
+        finders.into_iter().flat_map(|f| f.join().unwrap_or_default()).filter(|s| only.is_none() || !s.tests.is_empty() || !s.broken.is_empty() || s.problem.is_some()).collect()
     })
 }
 
@@ -218,6 +219,10 @@ pub(crate) fn python_launch(test: &Json) -> Res {
     Ok(obj! { "code" => python::HELPER, "args" => vec![ask.to_string()], "cwd" => dir })
 }
 
+fn left_out(folder: &str) -> bool {
+    folder.starts_with('.') || files::HIDDEN.contains(&folder) || folder == "site-packages" || folder == "vendor"
+}
+
 /// Every file below `root`, without hidden folders and installed packages.
 fn walk(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -229,7 +234,7 @@ fn walk(root: &Path) -> Vec<PathBuf> {
             let name = name.to_string_lossy();
             if kind.is_dir() {
                 let environment = || e.path().join("pyvenv.cfg").is_file();
-                if !name.starts_with('.') && !files::HIDDEN.contains(&&*name) && name != "site-packages" && name != "vendor" && !environment() {
+                if !left_out(&name) && !environment() {
                     dirs.push(e.path());
                 }
             } else if kind.is_file() {
@@ -666,6 +671,8 @@ class SetUp(unittest.TestCase):
         let (results, _, _) = ran(&dir, Some(&[("tests/test_math.py", &["Math", "test_add"]), ("test_app.py", &[])]));
         assert_eq!(strs(&results), ["test_app.py > T > test_é = passed", "tests/test_math.py > Math > test_add = passed"]);
         assert_eq!(listed(&dir, Some(&dir.join("test_app.py"))).len(), 2);
+        assert_eq!(listed(&dir, Some(&dir.join("tests"))).len(), 8);
+        assert!(listed(&dir, Some(&dir.join("gone"))).is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -722,7 +729,7 @@ def helper():
         has("test_a.py > test_same > [1-1] = passed");
         has("test_a.py > test_same > [x::y [z]-2] = failed AssertionError: assert 'x::y [z]' == 2 @ test_a.py:5");
         has("test_a.py > TestThings > test_setup = failed In the setup: ValueError: no fixture @ test_a.py:10");
-        has("test_a.py > TestThings > test_later = skipped Skipped: not yet");
+        has("test_a.py > TestThings > test_later = skipped not yet");
         has("test_a.py > TestThings > test_known = skipped Failed, as expected. bug 12");
         has("test_a.py > TestThings > test_deep = failed ValueError: invalid literal for int() with base 10: 'nope' @ test_a.py:26");
         let (results, problem, _) = ran(&dir, Some(&[("test_a.py", &["test_same", "[x::y [z]-2]"]), ("test_a.py", &["TestThings", "test_later"])]));
@@ -778,6 +785,8 @@ def helper():
         let (results, _, _) = ran(&dir, Some(&[("b-b/tests/it.rs", &["works"])]));
         assert_eq!(strs(&results), ["b-b/tests/it.rs > works = passed"]);
         assert_eq!(find(&dir, Some(&dir.join("b-b/tests/it.rs")))[0].dir, dir);
+        assert_eq!(listed(&dir, Some(&dir.join("b-b"))).len(), 2);
+        assert_eq!(listed(&dir, Some(&dir.join("a/src/net.rs"))).len(), 3);
 
         fs::write(dir.join("b-b/tests/it.rs"), "#[test]\nfn works() { let x: i32 = \"\"; }\n#[test]\nfn aborts() {}\n").unwrap();
         let (results, problem, _) = ran(&dir, Some(&[("b-b/tests/it.rs", &[])]));
