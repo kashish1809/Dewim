@@ -806,6 +806,7 @@ const builtIn: Command[] = [
       const text = await textTab(tab.path, tab.group); // fails for binary files, which keeps the view
       await closeTab(tab);
       if (tabs.includes(tab)) return text.view.dispose?.();
+      await checkDisk(); // auto save may have written the file as its tab closed
       addTab(text);
       activate(text);
     },
