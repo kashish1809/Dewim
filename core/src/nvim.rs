@@ -90,7 +90,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         // Files with changes that aren't saved yet.
         "unsaved" => {
             let names = "map(getbufinfo({'bufmodified': 1}), 'v:val.name')";
-            let list = nvim.call("nvim_eval", vec![names.into()], TIMEOUT)?;
+            let list = nvim.call("nvim_eval", vec![names.into()], PROMPT_TIMEOUT)?;
             Ok(list.map_or(Json::Null, |l| l.to_json()))
         }
         "open" => nvim.open(a.str_arg("path")?, a.get("line").as_i64(), a.get("col").as_i64()),

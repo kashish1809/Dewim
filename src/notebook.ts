@@ -508,6 +508,7 @@ class NotebookView implements View {
     text: () => this.text(),
     mtime: () => this.mtime,
     restore: (text) => {
+      if (this.running || this.starting || this.queue.length) throw new Error("its cells are running");
       this.replace(parse(text), this.mtime);
       this.changed();
     },

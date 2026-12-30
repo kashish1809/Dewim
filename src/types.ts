@@ -21,7 +21,7 @@ export interface EditableFile {
   text(): string;
   /** When the loaded file was last changed on disk; null when it wasn't there. */
   mtime(): number | null;
-  /** Put other text in its place, as an unsaved change that can be undone. */
+  /** Put other text in its place, as an unsaved change. Throws when the view can't show it. */
   restore(text: string): void;
 }
 
