@@ -1,7 +1,7 @@
 // Drives the built app in Chrome with the real backend, Monaco and Neovim.
 //   npm run build && node tests/e2e.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
@@ -47,6 +47,17 @@ writeFileSync(join(own, "snippets", "python.json"), `{
   "Guard": { "prefix": "pyguard", "body": ["assert \${1:value} == 'guarded'", "$0"] }
 }`);
 writeFileSync(join(own, "snippets", "all.code-snippets"), '{ "Everywhere": { "prefix": "allguard", "body": "everywhere_$TM_FILENAME_BASE" } }');
+
+// Plugins: two examples, and one that tries to get out.
+for (const name of ["word-count", "sort-lines"]) cpSync(`examples/plugins/${name}`, join(own, "plugins", name), { recursive: true });
+mkdirSync(join(own, "plugins", "escape"));
+writeFileSync(join(own, "plugins", "escape", "plugin.json"), JSON.stringify({ id: "escape", name: "Escape", version: "1", dewim: 1, commands: [{ id: "spin", title: "Spin" }] }));
+writeFileSync(join(own, "plugins", "escape", "main.js"), `
+  function Object() { fetch("/hoisted"); }
+  const found = ["fetch", "XMLHttpRequest", "WebSocket", "Worker", "indexedDB", "navigator", "postMessage", "eval"].filter((name) => name in globalThis);
+  dewim.commands.register({ id: "spin" }, () => { for (;;); });
+  dewim.status.set("Found " + found.length);
+`);
 
 // Stand-ins, found before the real programs: an agent, and GitHub's command line, which must not be called for real.
 const programs = mkdtempSync(join(tmpdir(), "dewim-bin-"));
@@ -668,6 +679,51 @@ await check("Imports VS Code settings, shortcuts and snippets", async () => {
   await page.keyboard.press("Control+Alt+p");
   await page.locator(".palette-back input[placeholder^='Search files']").waitFor();
   await page.keyboard.press("Escape");
+});
+
+await check("Plugins ask first, change text in Monaco, and are stopped when they hang", async () => {
+  const plugin = (id) => page.locator(`.plugin[data-id="${id}"]`);
+  const command = async (text) => {
+    await page.keyboard.press("Control+Shift+p");
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+  };
+  await command("Plugins");
+  for (const id of ["word-count", "sort-lines", "escape"]) {
+    await plugin(id).getByText("Look at it…").click();
+    await page.locator("dialog.ask button.primary").click();
+    await plugin(id).getByText("Turn off").waitFor();
+  }
+  writeFileSync(file("lines.txt"), "b 10\nb 9\na\n");
+  await node("lines.txt").click();
+  await page.locator(".tab.active", { hasText: "lines.txt" }).waitFor();
+  const status = page.locator(".plugin-status");
+  await status.filter({ hasText: "5 words" }).waitFor();
+  await page.locator("#editor .view-line").first().click();
+  await page.keyboard.press("Control+Alt+l");
+  await until("sorted lines", async () => /^a\s+b.9\s+b.10/.test((await page.locator("#editor .view-lines").innerText()).trim()));
+  await page.keyboard.press("Control+a");
+  await status.filter({ hasText: "5 words selected" }).waitFor();
+  await page.keyboard.press("Control+s");
+  await until("the save", () => onDisk("lines.txt") === "a\nb 9\nb 10\n");
+
+  await command("Plugins");
+  await plugin("escape").getByText("Start now").click();
+  // Its own "Object" breaks only itself.
+  const failure = page.locator(".plugin-failure");
+  await failure.first().waitFor();
+  await failure.getByText("Turn off").click();
+  await until("a clean status bar", async () => (await status.filter({ hasText: "Found" }).count()) === 0);
+  const main = join(own, "plugins", "escape", "main.js");
+  writeFileSync(main, readFileSync(main, "utf8").replace(/function Object.*/, ""));
+  await page.locator(".plugins button[title='Look again']").click();
+  await plugin("escape").getByText("Look at the change…").click();
+  await page.locator("dialog.ask button.primary").click();
+  await command("Escape: Spin");
+  await status.filter({ hasText: "Found 0" }).waitFor();
+  await failure.filter({ hasText: "stopped answering" }).waitFor({ timeout: 20000 });
+  await failure.getByText("Turn off").click();
+  await plugin("escape").getByText("Turn on").waitFor();
 });
 
 await check("The commit graph shows branches, and a commit's diff", async () => {

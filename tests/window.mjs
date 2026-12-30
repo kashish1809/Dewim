@@ -2,7 +2,7 @@
 // the security policy, Monaco and the backend work together.
 //   npx tauri build --debug --no-bundle && node tests/window.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -20,6 +20,17 @@ BT /F 24 Tf 20 100 Td (Hello PDF) Tj ET
 endstream endobj
 5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
 trailer<</Root 1 0 R>>
+`);
+
+// A plugin that looks for ways out of its worker, and says in the status bar what it found.
+const plugin = join(dir, ".config", "dewim", "plugins", "escape");
+mkdirSync(plugin, { recursive: true });
+writeFileSync(join(plugin, "plugin.json"), JSON.stringify({ id: "escape", name: "Escape", version: "1", dewim: 1, start: true }));
+writeFileSync(join(plugin, "main.js"), `
+  const names = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "importScripts", "Worker", "BroadcastChannel", "caches", "indexedDB", "navigator", "location", "postMessage", "eval", "Function", "WebAssembly", "webkit"];
+  const found = names.filter((name) => name in globalThis);
+  for (const f of [() => {}, async () => {}]) try { f.constructor("return 1"); found.push("code from text"); } catch {}
+  dewim.status.set(found.length ? "Found " + found.join(", ") : "Nothing found");
 `);
 
 const driver = spawn("tauri-driver", [], {
@@ -101,6 +112,36 @@ if (id) {
     await until("the file", "return document.querySelector('.tab.active')?.innerText.includes('notes.md')");
     await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true }))");
     await until("the preview", "return !!document.querySelector('#preview .katex')");
+  });
+  await check("A plugin runs once it is allowed, and finds no way out", async () => {
+    await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true }))");
+    const press = async (what, find) => {
+      await until(what, `return !!(${find})`);
+      await js(`(${find}).click()`);
+    };
+    const button = (where, text) => `[...document.querySelectorAll('${where} button')].find((b) => b.textContent.startsWith('${text}'))`;
+    await press("Settings", button("#preview", "Manage"));
+    await press("the new plugin", button(".plugin", "Look at it"));
+    if (await js("return !!document.querySelector('.plugin-status')")) throw new Error("it ran before it was allowed");
+    await press("the question", "document.querySelector('dialog.ask button.primary')");
+    await until("the plugin's answer", "return !!document.querySelector('.plugin-status, .plugin-failure')");
+    const answer = await js("return document.querySelector('.plugin-status, .plugin-failure').innerText");
+    if (answer !== "Nothing found") throw new Error(answer);
+  });
+  await check("A worker without Dewim's precautions can't call the backend either", async () => {
+    const answer = await send("POST", `/${id}/execute/async`, {
+      script: `const done = arguments[0];
+        const code = "(async () => { const out = []; for (const url of ['ipc://localhost/core_call', 'http://ipc.localhost/core_call']) try {" +
+          "const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Tauri-Callback': '1', 'Tauri-Error': '2' }, body: JSON.stringify({ cmd: 'files.list', args: JSON.stringify({ path: '/' }) }) });" +
+          "out.push(r.status + ' ' + (await r.text()).slice(0, 200)); } catch (e) { out.push('refused: ' + e); } postMessage(out.join(' | ')); })()";
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        worker.onmessage = (e) => done(e.data);
+        worker.onerror = (e) => done("refused: " + e.message);
+        setTimeout(() => done("refused: no answer"), 5000);`,
+      args: [],
+    });
+    if (/is_dir/.test(answer)) throw new Error(`it could: ${answer}`);
+    console.log(`      ${answer}`);
   });
   if (spawnSync("t3", ["--version"]).status === 0) {
     await check("T3 Code opens in its own window, without access to Dewim", async () => {
