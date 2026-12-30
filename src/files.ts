@@ -4,6 +4,7 @@ import { call } from "./api";
 import { ask, askText } from "./dialog";
 import { fileIcon, icon, iconButton } from "./icons";
 import { showMenu, type MenuItem } from "./menu";
+import { folderName, remoteOf, shownPath } from "./remote";
 import { h, type App } from "./types";
 import type { Changes } from "./watch";
 
@@ -132,7 +133,7 @@ export function init(app: App) {
       items.push(
         ["Rename", "F2", () => rename(entry)],
         ["Duplicate", "", () => duplicate(entry)],
-        ["Copy path", "", () => copy(entry.path)],
+        ["Copy path", "", () => copy(remoteOf(entry.path)?.path ?? entry.path)],
         ["Copy relative path", "", () => copy(entry.path.slice(root.replace(/\/$/, "").length + 1))],
         ["Move to trash", "Delete", () => trash(entry)],
       );
@@ -278,8 +279,8 @@ export function init(app: App) {
   app.on("folder", (root) => {
     open.clear();
     target = null;
-    title.textContent = basename(root);
-    title.title = root;
+    title.textContent = folderName(root);
+    title.title = shownPath(root);
     tree.replaceChildren();
     shown.clear();
     refresh();

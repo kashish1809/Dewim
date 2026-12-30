@@ -28,6 +28,7 @@
 - Paper search at Crossref and arXiv, with clean BibTeX entries
 - Reports in LaTeX and Markdown that update when the code behind them runs
 - Plugins in plain JavaScript, kept apart from Dewim, with permissions
+- Folders on another computer over SSH, with terminals, Run, commands, Git and search there
 
 ## To check on a real desktop
 
@@ -37,6 +38,7 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
 - Pull and push over SSH and HTTPS
 - Terminal copy and paste
+- Folders over SSH on servers other than Linux, and over slow connections
 - Spell check with dictionaries other than en_US; their rules are tested with small examples
 - GitHub pull requests and issues with the real `gh`
 - Starting a T3 Code thread, and asking Claude Code, Codex and opencode, with the real programs

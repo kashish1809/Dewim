@@ -2,7 +2,7 @@
 //! .dewim/commands.json, and those found in package.json, Makefiles, Cargo.toml
 //! and VS Code's tasks.json. They run in a terminal (src/commands.ts, pty.rs).
 
-use crate::{files, trust, Json, Res};
+use crate::{files, ssh, trust, Json, Res};
 use std::{collections::BTreeMap, env, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
 
 /// Two saves at once must not overwrite each other's change.
@@ -61,9 +61,14 @@ fn prepare(a: &Json) -> Res {
             env.insert(name.clone(), Json::from(value));
         }
     }
-    let shell = env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let cmd = if cwd.to_str().and_then(ssh::locate).is_some() {
+        ["sh", "-c", "exec \"${SHELL:-/bin/sh}\" -c \"$1\"", "sh", line].map(String::from).to_vec()
+    } else {
+        let shell = env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+        vec![shell, "-c".into(), line.to_owned()]
+    };
     Ok(obj! {
-        "cmd" => vec![shell, "-c".into(), line.to_owned()], "cwd" => cwd.to_string_lossy().into_owned(), "env" => Json::Obj(env),
+        "cmd" => cmd, "cwd" => cwd.to_string_lossy().into_owned(), "env" => Json::Obj(env),
         "compiled_ms" => Json::Null, "log" => "",
     })
 }
@@ -327,6 +332,7 @@ fn one_task(root: &Path, file: &Json, task: &Json) -> Option<Json> {
 
 /// Fill in VS Code's ${variables}. None when one needs VS Code itself, such as ${input:name}.
 fn fill(root: &Path, text: &str) -> Option<String> {
+    let far = root.to_str().and_then(ssh::locate).is_some();
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("${") {
@@ -336,6 +342,8 @@ fn fill(root: &Path, text: &str) -> Option<String> {
             "workspaceFolder" | "workspaceRoot" | "cwd" => root.to_string_lossy().into_owned(),
             "workspaceFolderBasename" => root.file_name()?.to_string_lossy().into_owned(),
             "pathSeparator" | "/" => "/".into(),
+            // These would be this computer's.
+            name if far && (name == "userHome" || name.starts_with("env:")) => return None,
             "userHome" => env::var("HOME").ok()?,
             name => env::var(name.strip_prefix("env:")?).unwrap_or_default(),
         };

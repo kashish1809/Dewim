@@ -2,6 +2,7 @@
 
 import "./system.css";
 import { call } from "./api";
+import { remoteOf } from "./remote";
 import { size } from "./run";
 import { getSetting, onSetting } from "./settings";
 import { h, type App } from "./types";
@@ -76,7 +77,7 @@ export function init(app: App): void {
     if (!asking) {
       asking = true;
       try {
-        draw(await call<Usage>("system.usage", { path: app.root() ?? "/", detail: card !== null }));
+        draw(await call<Usage>("system.usage", { path: remoteOf(app.root()) ? "/" : app.root() ?? "/", detail: card !== null }));
       } catch {
         button.hidden = true; // not Linux
         return;

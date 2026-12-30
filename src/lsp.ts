@@ -9,6 +9,7 @@ import { call, on } from "./api";
 import { basename } from "./files";
 import { askAgent, linesAround } from "./ask";
 import { fileIcon, icon, iconButton } from "./icons";
+import { remoteOf } from "./remote";
 import { h, type App } from "./types";
 
 type Model = monaco.editor.ITextModel;
@@ -1320,7 +1321,7 @@ async function consider(m: Model) {
   if (client) return client.open(m);
   const root = app.root();
   // Servers can run a project's own code, such as build scripts.
-  if (!inFolder(m.uri.fsPath, root) || !app.trusted()) return;
+  if (!inFolder(m.uri.fsPath, root) || !app.trusted() || remoteOf(root)) return;
   const info = (await servers).find((s) => s.server === server);
   if (m.isDisposed() || app.root() !== root || clients.has(server) || !app.trusted()) return;
   if (info?.installed) await launch(server, root!);
@@ -1409,7 +1410,8 @@ async function showServers() {
     ),
   );
   const head = h("tr", {}, h("th", {}, "Server"), h("th", {}, "Status"), h("th", {}, "Install with"));
-  app.setPreview("Language servers", h("div", { class: "lsp-servers" }, h("table", {}, h("thead", {}, head), h("tbody", {}, ...rows))));
+  const note = remoteOf(app.root()) ? h("p", {}, "Language servers work only in folders on this computer, so none runs here.") : null;
+  app.setPreview("Language servers", h("div", { class: "lsp-servers" }, note, h("table", {}, h("thead", {}, head), h("tbody", {}, ...rows))));
 }
 
 async function format() {

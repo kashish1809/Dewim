@@ -127,7 +127,7 @@ export function init(app: App): void {
 
   /** Run a command that gets GitHub ready in the terminal, then look again. */
   const prepare = async (title: string, cmd: string[]) => {
-    await runProgram(title, cmd);
+    await runProgram(title, cmd, null);
     setup();
   };
   const signIn = (host: string) => prepare("Sign in to GitHub", ["gh", "auth", "login", "--hostname", host]);

@@ -1,0 +1,6 @@
+#status-remote { flex: none; gap: 5px; min-height: 20px; margin-left: -4px; padding: 0 8px; background: var(--hover); border: 0; border-radius: 6px; color: var(--soft); font-size: 12px; font-weight: 500; }
+#status-remote:hover { background: var(--selected); color: var(--text); }
+#status-remote.lost { background: var(--error-bg); color: var(--error); }
+.remote-rows { display: flex; flex-direction: column; max-height: min(260px, 40vh); margin: 10px -8px 0; overflow: auto; }
+.remote-rows .row { flex: none; }
+.remote-note { margin: 4px 8px; color: var(--muted); font-size: 13px; }

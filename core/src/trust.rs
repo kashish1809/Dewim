@@ -1,7 +1,7 @@
 //! Which folders the user trusts. Language servers can run code from the
 //! folder they work in, so they only start in trusted ones.
 
-use crate::{files, settings, Json, Res};
+use crate::{files, settings, ssh, Json, Res};
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, sync::Mutex};
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -43,14 +43,19 @@ fn load(file: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(json.as_arr().unwrap_or(&[]).iter().filter_map(|p| p.as_str()).map(PathBuf::from).collect())
 }
 
-/// Links are resolved first, so a link can't borrow another folder's trust.
+/// Links are resolved first, so a link can't borrow another folder's trust. A folder on
+/// another computer is known as ssh://host/path, wherever its files are mounted.
+fn real(root: &str) -> std::io::Result<PathBuf> {
+    fs::canonicalize(root).map(|p| ssh::address(&p).unwrap_or(p))
+}
+
 fn covers(list: &BTreeSet<PathBuf>, root: &str) -> bool {
-    fs::canonicalize(root).is_ok_and(|real| real.ancestors().any(|p| list.contains(p)))
+    real(root).is_ok_and(|real| real.ancestors().any(|p| list.contains(p)))
 }
 
 fn change(file: &Path, root: &str, on: bool) -> Result<(), String> {
     let mut list = load(file)?;
-    let real = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let real = real(root).map_err(|e| e.to_string())?;
     if on {
         list.insert(real);
     } else {

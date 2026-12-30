@@ -15,6 +15,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Export | Markdown files and notebooks as PDF, Word or one HTML file, with formulas, tables, code, images and references |
 | References | Find a paper at Crossref or arXiv by title, author, DOI or arXiv number, add it to your `.bib` file and cite it |
 | Results | Numbers, tables and figures from your code show in LaTeX and Markdown reports, which update when the code runs again |
+| Over SSH | Open a folder on another computer: edit, run, search and use Git and terminals there |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
 | Spelling | Checks LaTeX, Markdown, BibTeX titles, text files and notebooks with the hunspell dictionaries you have installed, and suggests fixes with Ctrl+. |
@@ -68,6 +69,7 @@ sudo pacman -S --needed texlive-xetex texlive-latexrecommended texlive-fontsreco
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
 sudo pacman -S --needed hunspell-en_us                       # spell check (or hunspell-en_gb, hunspell-de, hunspell-fr…)
+sudo pacman -S --needed openssh sshfs                         # folders on another computer
 sudo pacman -S --needed github-cli                           # pull requests and issues, then: gh auth login
 ```
 
@@ -193,6 +195,18 @@ Select some code and choose **Ask an agent…** from the right-click menu (Ctrl+
 - **T3 Code**, with its command line installed: starts a new thread in the folder at once, with the access you set in T3 Code (full access, unless you changed it). If it can't take the question, Dewim offers to copy it, for you to paste with Ctrl+V.
 - **Claude Code, Codex or opencode** in a terminal tab. Dewim never tells them to skip their own questions.
 
+### Folders on another computer
+
+**Open folder over SSH…**, on the start page and in the command palette, offers the computers in `~/.ssh/config` and takes addresses such as `me@example.com:2222`. Then choose a folder. The status bar shows the computer, with a menu to open a terminal, reconnect and disconnect.
+
+- Dewim uses your own `ssh`, with its keys, agent and settings. If ssh asks something, such as a password or whether you know the computer, it does so in a terminal tab. Dewim doesn't store or read the answer.
+- Files are mounted with `sshfs`. Terminals, Run (F5), commands and Git run on the other computer, with the programs installed there. So does search, if `ripgrep` is installed there; without it, searching is slow.
+- Language servers, debugging, the test panel, notebook cells, checking out pull requests and coding agents need a folder on this computer. LaTeX, exports, office previews and Neovim run on this computer and work on the mounted files.
+- Changes made on the other computer show up after 3 to 10 seconds, and later in very big folders.
+- If the connection is lost, Dewim says so within about half a minute. With keys it reconnects by itself. Unsaved text stays open.
+- Run shows the time, but not the memory, and `import dewim` for reports isn't available there.
+- Only connect to computers you trust: links on them can point to files on yours.
+
 ### GitHub
 
 The GitHub panel (Ctrl+Alt+H) uses GitHub's own command line, `gh`, and the account you signed in to there, on github.com and on GitHub Enterprise servers. Dewim never sees your token. Comments, reviews, merges and everything else that others can see are only sent when you press their button. Pictures in comments are shown as links, as Dewim loads nothing from the web, and comments on single lines can be read but not written.
@@ -273,6 +287,7 @@ Every feature is a module in `core/src` (`handle("command", args)`) and a file i
 cd core && cargo test                                       # backend tests
 npm run build && npm test                                   # the app in Chrome, with the real backend
 node tests/widgets.mjs                                      # the same for widgets, with ipywidgets from pip
+node tests/ssh.mjs far@localhost                            # folders over SSH; .github/workflows/ssh.yml sets up the user
 cargo run --example devserver -- ../dist 1421               # after `npm run build`: Dewim in a browser
 ```
 
@@ -286,6 +301,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 - Tests, and commands that come with a folder, run only after you trust it. Your own commands for all projects always run.
 - In a folder you haven't trusted, exporting reads no images or references outside it, and never runs LaTeX. Scripts in the document don't reach the exported file.
 - Plugins run in workers without access to the network, your files or Dewim's backend. What you allow them goes through Dewim, which checks each request; [docs/plugins.md](docs/plugins.md) says how, and what it doesn't stop.
+- A folder on another computer is trusted by the computer's address and the folder's path. Its files are mounted in `$XDG_RUNTIME_DIR/dewim/ssh`, which only you can read, and unmounted when you quit.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License

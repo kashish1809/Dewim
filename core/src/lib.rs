@@ -30,6 +30,7 @@ pub mod search;
 pub mod settings;
 pub mod snippets;
 pub mod spell;
+pub mod ssh;
 pub mod system;
 pub mod t3code;
 pub mod testing;
@@ -61,6 +62,7 @@ pub fn emit(event: &str, payload: &Json) {
 /// Run a command such as "git.status". May block, so call it off the UI thread.
 pub fn dispatch(cmd: &str, args: &Json) -> Res {
     let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
+    let _busy = ssh::enter(cmd, args)?;
     match module {
         "agent" => agent::handle(name, args),
         "cli" => cli::handle(name, args),
@@ -92,6 +94,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "settings" => settings::handle(name, args),
         "snippets" => snippets::handle(name, args),
         "spell" => spell::handle(name, args),
+        "ssh" => ssh::handle(name, args),
         "system" => system::handle(name, args),
         "t3code" => t3code::handle(name, args),
         "testing" => testing::handle(name, args),
@@ -117,6 +120,7 @@ pub fn shutdown() {
     testing::shutdown();
     tool::shutdown();
     watch::shutdown();
+    ssh::shutdown(); // last, when nothing uses the files there any more
 }
 
 /// Events for unit tests. The emitter can be set only once, so every test

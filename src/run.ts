@@ -30,9 +30,10 @@ export interface Job {
 
 export interface Usage {
   ms: number;
-  cpu_ms: number;
+  /** This and the memory are missing for programs on another computer. */
+  cpu_ms?: number;
   /** Null when it ended before it could be seen. */
-  peak_kb: number | null;
+  peak_kb?: number | null;
 }
 
 /** 0.84 ms, 12.3 ms, 1.24 s, 2 min 5 s */

@@ -16,6 +16,8 @@ optdepends=(
   'git: Git panel'
   'neovim: edit files in Neovim'
   'ttf-jetbrains-mono-nerd: default font, with the icons Neovim plugins use'
+  'openssh: open folders on another computer'
+  'sshfs: open folders on another computer'
   'ripgrep: faster search in files'
   'texlive-basic: LaTeX'
   'texlive-binextra: build LaTeX with latexmk, jump between PDF and source, count words'

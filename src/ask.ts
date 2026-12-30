@@ -6,6 +6,7 @@ import type * as monaco from "monaco-editor";
 import { call, openT3Window } from "./api";
 import { ask, askForm } from "./dialog";
 import { M, monacoLoaded, whenMonaco } from "./monaco";
+import { localOnly } from "./remote";
 import { runProgram } from "./terminal";
 import { h, type App } from "./types";
 
@@ -58,6 +59,7 @@ export function init(app: App): void {
   askAbout = async (about) => {
     const root = app.root();
     if (!root) return app.toast("Open a folder first.");
+    if (localOnly(app, "Coding agents work")) return;
     if (busy || !(await app.askTrust("Coding agents can run commands in this folder."))) return;
     busy = true;
     try {
@@ -85,7 +87,7 @@ export function init(app: App): void {
       await app.saveAll();
       const prompt = [question.value.trim(), context].filter(Boolean).join("\n\n");
       if (id === "t3code") await toT3(root, prompt);
-      else runProgram(agents.find((a) => a.id === id)!.name, await call<string[]>("agent.command", { root, id, prompt }));
+      else runProgram(agents.find((a) => a.id === id)!.name, await call<string[]>("agent.command", { root, id, prompt }), root);
     } catch (err) {
       app.toast((err as Error).message, "error");
     } finally {

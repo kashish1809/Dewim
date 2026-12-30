@@ -2,7 +2,7 @@
 //! Linux only, through inotify. A thread collects changes for a moment and
 //! sends them together as "files-watch" {paths, git, all}.
 
-use crate::{Json, Res};
+use crate::{ssh, Json, Res};
 use std::path::PathBuf;
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
@@ -15,7 +15,17 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             if root.iter().chain(&files).any(|p| !p.is_absolute()) {
                 return Err("watch.set needs absolute paths".into());
             }
-            imp::set(root, files)
+            // inotify sees nothing of what happens on another computer.
+            let (far, files): (Vec<_>, _) = files.into_iter().partition(|f| f.to_str().and_then(ssh::locate).is_some());
+            let far = ssh::watch(a.get("root").as_str(), far);
+            let root = root.filter(|r| r.to_str().and_then(ssh::locate).is_none());
+            let mut out = imp::set(root, files)?;
+            if let Json::Obj(out) = &mut out {
+                if let Some(Json::Arr(missed)) = out.get_mut("missed") {
+                    missed.extend(far.iter().map(|p| Json::from(p.to_string_lossy().into_owned())));
+                }
+            }
+            Ok(out)
         }
         _ => Err(format!("unknown command watch.{cmd}")),
     }
