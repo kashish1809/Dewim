@@ -293,7 +293,7 @@ export function init(app: App): void {
         b.remotes.length > 1 ? field(`${b.name} is pushed to`, remote) : null, h("label", { class: "check" }, isDraft, "Draft: not ready for review yet"));
       form.oninput = () => drafts.set(key, { title: title.value, body: text.value, base: base.value, draft: isDraft.checked ? "yes" : "" });
       if (!(await askForm(`New pull request in ${plain(of)}, with the commits of ${b.name}.`, form, "Create pull request", () => true))) return;
-      const args = { root, repo: of, title: title.value, body: text.value, base: base.value, draft: isDraft.checked, remote: remote.value };
+      const args = { root, repo: of, branch: b.name, title: title.value, body: text.value, base: base.value, draft: isDraft.checked, remote: remote.value };
       app.status("Creating the pull request…");
       let made = await call<{ url?: string; push?: string; to?: string }>("github.create_pr", args);
       if (made.push) {
@@ -471,18 +471,20 @@ function page(app: App, repo: string, kind: Kind, number: number, info: (repo: s
 
   function writeBox(item: Pull) {
     const written = () => text.value.trim() !== "" || (text.focus(), app.toast("Write something first."), false);
-    const clear = (sent: boolean) => {
-      if (!sent) return;
+    // What was typed while it was sent stays.
+    const sendText = async (cmd: string, more: Record<string, unknown>, doneText: string) => {
+      const body = text.value;
+      if (!(await send(cmd, { ...more, body }, doneText)) || text.value !== body) return;
       text.value = "";
       view.onChange?.();
     };
     const review = async (verdict: string, doneText: string) => {
       if (verdict !== "approve" && !written()) return;
       if (verdict === "approve" && !(await ask(`Approve #${number} as it is at commit ${item.headRefOid.slice(0, 8)}?`, "Approve"))) return;
-      clear(await send("review", { verdict, body: text.value, head: item.headRefOid }, doneText));
+      await sendText("review", { verdict, head: item.headRefOid }, doneText);
     };
     return h("div", { class: "gh-write" }, text, h("div", { class: "gh-line" },
-      button("Comment", async () => written() && clear(await send("comment", { body: text.value }, "Comment sent")), "primary"),
+      button("Comment", () => written() && sendText("comment", {}, "Comment sent"), "primary"),
       ...(kind === "pr" && item.state === "OPEN" ? [
         button("Approve", () => review("approve", "Approved")),
         button("Request changes", () => review("request_changes", "Changes requested")),

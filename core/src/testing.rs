@@ -645,7 +645,7 @@ class SetUp(unittest.TestCase):
 
     #[test]
     fn unittest_without_pytest() {
-        let dir = folder("unittest", &[("tests/test_a b.py", ""), ("tests/test_math.py", PY), ("pkg/__init__.py", ""), ("pkg/test_in.py", "import unittest\nfrom . import nothing_here\n"), ("app.py", "X = 1\n"), ("test_app.py", "import unittest, app\n\nclass T(unittest.TestCase):\n    def test_é(self):\n        print('said', input_closed())\n\ndef input_closed():\n    import sys\n    return sys.stdin.read() == ''\n")]);
+        let dir = folder("unittest", &[("tests/test_a b.py", ""), ("tests/test_math.py", PY), ("pkg/__init__.py", ""), ("pkg/test_in.py", "import unittest\nfrom . import nothing_here\n"), ("app.py", "X = 1\n"), ("token.py", "raise RuntimeError\n"), ("test_app.py", "import unittest, app\n\nclass T(unittest.TestCase):\n    def test_é(self):\n        print('said', input_closed())\n\ndef input_closed():\n    import sys\n    return sys.stdin.read() == ''\n")]);
         if !python(&dir, false) {
             return eprintln!("skipped: python3 -m venv doesn't work");
         }
@@ -706,7 +706,7 @@ def helper():
 
     #[test]
     fn pytest_in_a_project() {
-        let dir = folder("pytest", &[("test_a.py", PYTEST), ("sub/test_broken.py", "def test_x(:\n"), ("inner/pyproject.toml", ""), ("inner/test_own.py", "import os\ndef test_cwd():\n    assert os.path.exists('pyproject.toml')\n"), ("no_tests.py", "raise SystemExit")]);
+        let dir = folder("pytest", &[("test_a.py", PYTEST), ("sub/test_broken.py", "def test_x(:\n"), ("inner/pyproject.toml", ""), ("inner/test_own.py", "import os\ndef test_cwd():\n    assert os.path.exists('pyproject.toml')\n"), ("no_tests.py", "raise SystemExit"), ("token.py", "raise RuntimeError\n")]);
         if !python(&dir, true) {
             return eprintln!("skipped: pytest isn't installed");
         }

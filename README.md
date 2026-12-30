@@ -297,7 +297,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
 - Copies of unsaved text are in `~/.local/state/dewim/backups`, readable only by you.
-- In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers). The same goes for the Git that `gh` starts.
+- In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers). The same goes for the Git that `gh` starts. Staging a submodule there waits for your trust, because a submodule has a config of its own.
 - Tests, and commands that come with a folder, run only after you trust it. Your own commands for all projects always run.
 - In a folder you haven't trusted, exporting reads no images or references outside it, and never runs LaTeX. Scripts in the document don't reach the exported file.
 - Plugins run in workers without access to the network, your files or Dewim's backend. What you allow them goes through Dewim, which checks each request; [docs/plugins.md](docs/plugins.md) says how, and what it doesn't stop.

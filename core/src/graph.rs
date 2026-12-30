@@ -303,7 +303,11 @@ impl Lanes {
 fn checkout(top: &str, a: &Json) -> Res {
     let name = shown_ref(top, a)?;
     if let Some(branch) = name.strip_prefix("refs/heads/") {
-        run(top, &["switch", "-q", branch], SLOW)?;
+        // Such a name would be read as an option.
+        if branch.starts_with('-') {
+            return Err(format!("Git can't check out a branch called {branch}. Give it another name in a terminal first."));
+        }
+        run(top, &["switch", "-q", "--no-overwrite-ignore", branch], SLOW)?;
         return Ok(branch.into());
     }
     let short = name.strip_prefix("refs/remotes/").ok_or("That is not a branch.")?;
@@ -313,14 +317,25 @@ fn checkout(top: &str, a: &Json) -> Res {
     if commit_of(top, &format!("refs/heads/{branch}")).is_some() {
         return Err(format!("There is already a branch {branch} here. Check that one out, then pull."));
     }
-    run(top, &["switch", "-q", "-c", branch, "--track", name], SLOW)?;
+    run(top, &["switch", "-q", "--no-overwrite-ignore", "-c", branch, "--track", name], SLOW)?;
     Ok(branch.into())
 }
 
 /// Run a command that may stop at conflicts. Those are left for the Git panel to resolve.
-fn may_conflict(top: &str, args: &[&str]) -> Res {
+/// It brings in what `changes` names, two commits for git diff.
+fn may_conflict(top: &str, args: &[&str], changes: &str) -> Res {
     if let Some(op) = operation(top)? {
         return Err(format!("A {op} is still in progress. Finish or abort it in the Git panel first."));
+    }
+    // Git would replace ignored files, such as one with passwords, without a word.
+    let new = run(top, &["diff", "--no-ext-diff", "--no-renames", "--name-only", "--diff-filter=A", "-z", changes, "--"], QUICK).unwrap_or_default();
+    let new = text(&new);
+    let new: HashSet<&str> = new.split_terminator('\0').collect();
+    if !new.is_empty() {
+        let ignored = run(top, &["ls-files", "-z", "--others", "--ignored", "--exclude-standard"], QUICK)?;
+        if let Some(name) = text(&ignored).split_terminator('\0').find(|f| new.contains(f)) {
+            return Err(format!("This brings in a file {name}, but there is one here already that Git ignores. Move or rename yours first."));
+        }
     }
     match run(top, args, SLOW) {
         Ok(_) => Ok(obj! { "stopped" => false }),
@@ -336,7 +351,8 @@ fn pick(top: &str, a: &Json, cmd: &str) -> Res {
     let mut args = if cmd == "revert" { vec!["revert", "--no-edit"] } else { vec!["cherry-pick"] };
     args.extend(merge.then_some("--mainline=1"));
     args.push(id);
-    may_conflict(top, &args)
+    let (before, after) = (format!("{id}^"), id);
+    may_conflict(top, &args, &if cmd == "revert" { format!("{after}..{before}") } else { format!("{before}..{after}") })
 }
 
 fn merge(top: &str, a: &Json) -> Res {
@@ -353,7 +369,7 @@ fn merge(top: &str, a: &Json) -> Res {
         (name, format!("Merge {kind} '{short}'"))
     };
     let message = if ["", "main", "master"].contains(&&*into) { message } else { format!("{message} into {into}") };
-    may_conflict(top, &["merge", "-q", "-m", &message, what])
+    may_conflict(top, &["merge", "-q", "-m", &message, what], &format!("HEAD...{id}"))
 }
 
 /// Commits that only `from` leads to, once the branch `without` is gone: how many, and the newest.
@@ -382,8 +398,9 @@ fn delete_branch(top: &str, a: &Json) -> Res {
     if lost.get("count") != a.get("count") {
         return Err(MOVED.into());
     }
-    let name = shown_ref(top, a)?.trim_start_matches("refs/heads/");
-    done(run(top, &["branch", "-q", "-D", "--", name], QUICK))
+    let name = shown_ref(top, a)?;
+    let branch = name.strip_prefix("refs/heads/").unwrap_or(name);
+    done(run(top, &["branch", "-q", "-D", "--", branch], QUICK))
 }
 
 /// What a reset to a commit would lose. "key" stands for exactly this answer.
@@ -405,7 +422,8 @@ fn reset_loss(top: &str, id: &str) -> Res {
 
 /// Files Git doesn't track, ignored ones too, that a hard reset would replace without a word.
 fn in_the_way(top: &str, id: &str) -> Result<Vec<String>, String> {
-    let list = |args: &[&str]| run(top, args, QUICK).map(|o| text(&o).split_terminator('\0').map(str::to_owned).collect::<Vec<_>>());
+    let list = |args: &[&str]| run(top, args, QUICK).map(|o| text(&o).split_terminator('\0').map(|p| p.trim_end_matches('/').to_owned()).collect::<Vec<_>>());
+    // A folder that is a repository of its own is listed as one name with a slash.
     let others = list(&["ls-files", "-z", "--others"])?;
     if others.is_empty() {
         return Ok(vec![]);
@@ -428,7 +446,7 @@ fn reset(top: &str, a: &Json) -> Res {
     if reset_loss(top, id)?.get("key") != a.get("key") {
         return Err(MOVED.into());
     }
-    done(run(top, &["reset", "-q", mode, id, "--"], SLOW))
+    done(run(top, &["reset", "-q", "--no-recurse-submodules", mode, id, "--"], SLOW))
 }
 
 #[cfg(test)]
@@ -841,6 +859,59 @@ mod tests {
         r.put("a/in", "x");
         r.put("b", "x");
         assert_eq!(files(&r.go("reset_loss", obj! { "hash" => &target }).unwrap()), ["a/in", "b"]);
+    }
+
+    #[test]
+    fn odd_branch_names_mean_only_themselves() {
+        let r = Repo::new("odd-names");
+        let base = r.commit("base");
+        r.git(&["branch", "keep"]);
+        let id = r.commit("next");
+        // "refs/heads/keep" is a name too, as is one that looks like an option.
+        r.git(&["update-ref", "refs/heads/refs/heads/keep", &id]);
+        r.git(&["update-ref", "refs/heads/-Ckeep", &id]);
+        assert!(r.go("checkout", obj! { "ref" => "refs/heads/-Ckeep", "hash" => &*id }).is_err());
+        assert_eq!(r.id("refs/heads/keep"), base);
+        r.go("delete_branch", obj! { "ref" => "refs/heads/refs/heads/keep", "hash" => &*id, "count" => 0 }).unwrap();
+        assert_eq!(r.id("refs/heads/keep"), base);
+        assert_eq!(commit_of(r.root(), "refs/heads/refs/heads/keep"), None);
+    }
+
+    #[test]
+    fn ignored_files_are_never_replaced() {
+        let r = Repo::new("ignored");
+        r.commit("base");
+        r.git(&["switch", "-q", "-c", "other"]);
+        r.put("env", "from the branch");
+        let id = r.commit("env");
+        r.git(&["switch", "-q", "main"]);
+        r.put(".git/info/exclude", "env\n");
+        r.put("env", "mine");
+        assert!(r.go("checkout", obj! { "ref" => "refs/heads/other", "hash" => &*id }).unwrap_err().contains("env"));
+        r.git(&["commit", "-q", "--allow-empty", "-m", "so that it isn't a fast-forward"]);
+        assert!(r.go("merge", obj! { "hash" => &*id }).unwrap_err().contains("env"));
+        assert!(r.go("cherry_pick", obj! { "hash" => &*id }).unwrap_err().contains("env"));
+        assert_eq!(r.get("env").as_deref(), Some("mine"));
+        fs::remove_file(r.dir.join("env")).unwrap();
+        r.go("merge", obj! { "hash" => &*id }).unwrap();
+        r.git(&["rm", "-q", "env"]);
+        let gone = r.commit("gone");
+        r.put("env", "mine");
+        assert!(r.go("revert", obj! { "hash" => &*gone }).unwrap_err().contains("env"));
+        assert_eq!(r.get("env").as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_hard_reset_names_files_of_a_repository_in_the_way() {
+        let r = Repo::new("nested");
+        r.put("lib/a", "1");
+        let first = r.commit("one");
+        r.git(&["rm", "-q", "-r", "lib"]);
+        r.commit("two");
+        r.put("lib/a", "mine");
+        run(r.dir.join("lib").to_str().unwrap(), &["init", "-q"], QUICK).unwrap();
+        let loss = r.go("reset_loss", obj! { "hash" => &*first }).unwrap();
+        assert_eq!(loss.get("files"), &Json::Arr(vec!["lib".into()]));
     }
 
     #[test]
