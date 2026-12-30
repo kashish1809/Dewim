@@ -224,15 +224,29 @@ class Hooks:
         if not hook:
             return None
         for finder in sys.meta_path:
-            spec = finder.find_spec(name, path, target) if finder is not cls else None
+            find = getattr(finder, "find_spec", None) if finder is not cls else None
+            spec = find(name, path, target) if find else None
             if spec and spec.loader:
-                load = spec.loader.exec_module
-
-                def exec_module(mod):
-                    load(mod)
-                    hook(mod)
-                spec.loader.exec_module = exec_module
+                cls.wrap(spec.loader, name, hook)
                 return spec
+
+    @staticmethod
+    def wrap(loader, name, hook):
+        load = getattr(loader, "exec_module", None)
+
+        def exec_module(mod):
+            load(mod)
+            if mod.__name__ != name:
+                return  # one loader can serve several modules, as for a zip file
+            try:
+                hook(mod)
+            except Exception as e:  # another version can be made differently, and must still import
+                print(f"Dewim doesn't know this version of {name}, so some of its output may not show. ({type(e).__name__}: {e})", file=sys.stderr)
+        if load:
+            try:
+                loader.exec_module = exec_module
+            except AttributeError:
+                pass  # a loader that can't be changed
 
 
 def how_to_install():

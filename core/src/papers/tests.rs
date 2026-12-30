@@ -217,3 +217,19 @@ fn finds_the_files_of_a_document() {
     assert!(bibliographies(&d.join("setup.tex"), &obj! { text(&d.join("main.tex")) => "\\documentclass{x}" }).is_err());
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn nothing_from_the_web_ends_an_entry_early() {
+    let e = from_crossref(&Json::parse(r#"{"type": "book", "title": ["A } b { \\ c } }"], "author": [{"family": "X}, y=", "given": "{"}], "publisher": "P}\n@misc{evil,",
+        "ISBN": ["1}2"], "DOI": "10.1000/a}{b}", "volume": "}"}"#).unwrap()).unwrap();
+    let a = from_arxiv("<entry><id>http://arxiv.org/abs/1706.03762v1</id><title>A $\\mathbb{R$ b} \\} c</title><author><name>A } B</name></author><arxiv:doi>10.1/}</arxiv:doi>\
+        <arxiv:primary_category term=\"cs}\"/></entry>").remove(0);
+    let t = tidy(&bibtex::parse("@article{k, title = {A \\} b}, doi = {10.1/\\}x}, url = {http://x/\\{}, author = \"A \\} B\", year = 2020}").remove(0));
+    for mut e in [e, a, t] {
+        e.key = "k".into();
+        let text = bibtex::write(&e);
+        let all = bibtex::parse(&format!("{text}@misc{{after, x = {{1}}}}"));
+        assert_eq!(all.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), ["k", "after"], "{text}");
+        assert_eq!(all[0].fields.len(), e.fields.len(), "{text}");
+    }
+}

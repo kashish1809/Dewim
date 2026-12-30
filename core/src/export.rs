@@ -285,23 +285,51 @@ fn html_tags(list: &mut Vec<Json>) {
         let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_ascii_lowercase();
         PAIRS.iter().find(|(n, _)| *n == name).map(|p| (p, close))
     };
-    // From the last opening tag back, so that inner pairs close first.
-    let mut i = list.len();
-    while i > 0 {
-        i -= 1;
-        let Some((pair, false)) = tag(&list[i]) else { continue };
-        if let Some(n) = list[i + 1..].iter().position(|e| tag(e) == Some((pair, true))) {
-            let inside: Vec<Json> = list.drain(i..=i + 1 + n).collect();
-            list.insert(i, el(pair.1, inside[1..inside.len() - 1].to_vec()));
+    // How deep each element is by now. Beyond the limit tags are left out later, as other HTML is.
+    let (mut out, mut depths): (Vec<Json>, Vec<usize>) = (vec![], vec![]);
+    let mut open: Vec<(&str, usize)> = vec![];
+    for e in std::mem::take(list) {
+        match tag(&e) {
+            Some((pair, false)) => open.push((pair.0, out.len())),
+            Some((pair, true)) => {
+                if let Some(n) = open.iter().rposition(|(name, _)| *name == pair.0) {
+                    let start = open[n].1;
+                    open.truncate(n);
+                    let depth = depths[start..].iter().max().unwrap_or(&0) + 1;
+                    if depth <= 50 {
+                        depths.truncate(start);
+                        depths.push(depth);
+                        let inside = out.split_off(start).split_off(1);
+                        out.push(el(pair.1, inside));
+                    }
+                    continue;
+                }
+            }
+            None => {}
         }
+        out.push(e);
+        depths.push(0);
     }
+    *list = out;
 }
 
-/// Whether a link or image names another place than a file.
+/// Whether a link or image names another place than a file. Read as browsers do, which
+/// skip control characters: "java\tscript:" is a script to them.
 fn scheme(url: &str) -> Option<String> {
-    let (scheme, _) = url.trim_start().split_once(':')?;
+    let url: String = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control()).chars().filter(|c| !c.is_control()).collect();
+    let (scheme, _) = url.split_once(':')?;
     let ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
     ok.then(|| scheme.to_ascii_lowercase())
+}
+
+/// Whether a citation style points to another one, which Pandoc would download. XML has
+/// ways to hide that, and no real style uses them.
+fn is_pointer(csl: &str) -> bool {
+    let value = |after: &str| {
+        let v = after.trim_start().strip_prefix('=')?.trim_start();
+        v.get(1..)?.split(v.chars().next()?).next().map(|v| v.contains('&'))
+    };
+    csl.contains("independent-parent") || csl.contains("<!DOCTYPE") || csl.split("rel").skip(1).any(|after| value(after) == Some(true))
 }
 
 fn percent_decoded(s: &str) -> String {
@@ -354,6 +382,13 @@ fn image_kind(data: &[u8]) -> Option<&'static str> {
 }
 
 impl Export {
+    /// Pandoc with a limit on its memory: one line of HTML can ask for a table of any size.
+    fn pandoc(&self) -> Command {
+        let mut cmd = Command::new(&self.pandoc);
+        cmd.args(["+RTS", "-M2G", "-RTS"]);
+        cmd
+    }
+
     fn run(&self, cmd: &mut Command, secs: u64) -> Result<Vec<u8>, String> {
         tool::run(cmd.current_dir(&self.tmp), JOB, secs)
     }
@@ -369,7 +404,7 @@ impl Export {
         for (name, text) in names.iter().zip(texts) {
             fs::write(self.tmp.join(name), text).map_err(|e| e.to_string())?;
         }
-        let out = self.run(Command::new(&self.pandoc).args(["--sandbox", "--file-scope", "-t", "json", "-f", format]).args(&names), 120);
+        let out = self.run(self.pandoc().args(["--sandbox", "--file-scope", "-t", "json", "-f", format]).args(&names), 120);
         let out = out.map_err(|e| if e == tool::STOPPED { e } else { format!("Pandoc couldn't read this document. {e}") })?;
         let mut doc = Json::parse(&String::from_utf8_lossy(&out)).map_err(|e| format!("Pandoc's answer can't be read: {e}"))?;
         let blocks = std::mem::replace(field(&mut doc, "blocks"), Json::Null);
@@ -510,7 +545,9 @@ impl Export {
                 }
                 Some((folder, r)) if results::kind(&r) == "figure" => {
                     let kinds: &[&str] = if target == Target::Latex { &["pdf", "png", "jpg", "jpeg", "svg"] } else { &["png", "jpg", "jpeg", "svg", "pdf"] };
-                    match results::image(&folder, &r, kinds) {
+                    // A link in the results folder can lead out of it.
+                    let own = |p: &PathBuf| self.trusted || matches!((fs::canonicalize(p), fs::canonicalize(&folder)), (Ok(p), Ok(f)) if p.starts_with(&f));
+                    match results::image(&folder, &r, kinds).filter(own) {
                         Some(file) => out.extend(self.picture(&file, no_attr(), Json::Arr(vec![]), name, target)?),
                         None => out.push(strong(format!("[no image for {name}]"))),
                     }
@@ -678,7 +715,7 @@ impl Export {
         };
         // Not in the sandbox: distributions keep Pandoc's own templates in files, which it couldn't
         // read then. Nothing in the document names a file any more.
-        let mut cmd = Command::new(&self.pandoc);
+        let mut cmd = self.pandoc();
         cmd.args(["-f", "json", "-t", format, "--standalone", "--mathml", "--highlight-style=tango", "-o", file]).args(&args).arg("doc.json");
         self.run(&mut cmd, 120).map_err(|e| if e == tool::STOPPED { e } else { format!("Pandoc couldn't write this document. {e}") })?;
         Ok(self.tmp.join(file))
@@ -697,7 +734,7 @@ impl Export {
                 _ => "biblatex",
             };
             fs::copy(&path, self.tmp.join("bibliography")).map_err(|e| format!("{name}: {e}"))?;
-            let json = self.run(Command::new(&self.pandoc).args(["--sandbox", "-f", format, "-t", "csljson", "bibliography"]), 60);
+            let json = self.run(self.pandoc().args(["--sandbox", "-f", format, "-t", "csljson", "bibliography"]), 60);
             let json = json.map_err(|e| if e == tool::STOPPED { e } else { format!("{name} can't be read. {e}") })?;
             fs::write(self.tmp.join(format!("bibliography-{i}.json")), json).map_err(|e| e.to_string())?;
             args.push(format!("--bibliography=bibliography-{i}.json"));
@@ -707,8 +744,7 @@ impl Export {
         }
         if let Some(path) = style.first().and_then(|name| self.own_file(name)) {
             let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            // Pandoc downloads the style that such a file points to.
-            if text.contains("independent-parent") {
+            if is_pointer(&text) {
                 self.notes.insert("The citation style only points to another one on the web, so the usual style was used.".into());
             } else {
                 fs::write(self.tmp.join("style.csl"), text).map_err(|e| e.to_string())?;

@@ -103,7 +103,16 @@ export class OutputArea {
     this.shown.splice(0).forEach((s) => s.dispose());
   }
 
+  /** Other programs write notebooks, too: an output that is wrong must not hide the rest. */
   private output(out: Output): HTMLElement {
+    try {
+      return this.make(out);
+    } catch {
+      return h("p", { class: "notebook-note" }, "This output can't be shown.");
+    }
+  }
+
+  private make(out: Output): HTMLElement {
     const id = out.data?.[VIEW]?.model_id;
     if (typeof id !== "string") return renderOutput(out, this.dir);
     const shown = this.widget(id, h("div", {},

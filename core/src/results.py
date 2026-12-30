@@ -159,8 +159,13 @@ def _main_file():
 _sources = {path: _source(path) for path in [_main_file()] if path}
 
 
+def _notebook():
+    return os.environ.get("DEWIM_NOTEBOOK") or os.environ.get("JPY_SESSION_NAME")
+
+
 def _folder():
-    start = os.path.dirname(_main_file() or "") or os.path.realpath(os.getcwd())
+    program = _main_file() or _notebook()  # a cell may have changed the current folder
+    start = os.path.dirname(os.path.realpath(program)) if program and os.path.isfile(program) else os.path.realpath(os.getcwd())
     home = os.path.realpath(os.path.expanduser("~"))
     above, folder = [], start
     while folder != home and os.path.dirname(folder) != folder:
@@ -179,7 +184,7 @@ def _made_by(project):
     while frame and frame.f_code.co_filename == __file__:
         frame = frame.f_back
     caller = frame.f_code.co_filename if frame else ""
-    notebook = os.environ.get("DEWIM_NOTEBOOK") or os.environ.get("JPY_SESSION_NAME")
+    notebook = _notebook()
     if notebook and (caller.startswith("<cell") or "ipykernel" in caller):
         name = _inside(notebook, project)
         return name, {name: _hash("".join(linecache.getlines(caller)).encode())} if name else {}
