@@ -285,23 +285,32 @@ fn html_tags(list: &mut Vec<Json>) {
         let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next()?.to_ascii_lowercase();
         PAIRS.iter().find(|(n, _)| *n == name).map(|p| (p, close))
     };
-    // How deep each element is by now. Tags beyond the limit are left out later, as other HTML is.
-    let mut depths = vec![0; list.len()];
-    // From the last opening tag back, so that inner pairs close first.
-    let mut i = list.len();
-    while i > 0 {
-        i -= 1;
-        let Some((pair, false)) = tag(&list[i]) else { continue };
-        if let Some(n) = list[i + 1..].iter().position(|e| tag(e) == Some((pair, true))) {
-            let depth = depths[i..=i + 1 + n].iter().max().unwrap_or(&0) + 1;
-            if depth > 50 {
-                continue;
+    // How deep each element is by now. Beyond the limit tags are left out later, as other HTML is.
+    let (mut out, mut depths): (Vec<Json>, Vec<usize>) = (vec![], vec![]);
+    let mut open: Vec<(&str, usize)> = vec![];
+    for e in std::mem::take(list) {
+        match tag(&e) {
+            Some((pair, false)) => open.push((pair.0, out.len())),
+            Some((pair, true)) => {
+                if let Some(n) = open.iter().rposition(|(name, _)| *name == pair.0) {
+                    let start = open[n].1;
+                    open.truncate(n);
+                    let depth = depths[start..].iter().max().unwrap_or(&0) + 1;
+                    if depth <= 50 {
+                        depths.truncate(start);
+                        depths.push(depth);
+                        let inside = out.split_off(start).split_off(1);
+                        out.push(el(pair.1, inside));
+                    }
+                    continue;
+                }
             }
-            depths.splice(i..=i + 1 + n, [depth]);
-            let inside: Vec<Json> = list.drain(i..=i + 1 + n).collect();
-            list.insert(i, el(pair.1, inside[1..inside.len() - 1].to_vec()));
+            None => {}
         }
+        out.push(e);
+        depths.push(0);
     }
+    *list = out;
 }
 
 /// Whether a link or image names another place than a file. Read as browsers do, which
