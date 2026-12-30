@@ -261,6 +261,9 @@ impl Gh {
         let title = format!("--title={}", title(a)?);
         let base = format!("--base={}", Some(a.str_arg("base")?.trim()).filter(|b| !b.is_empty()).ok_or("Name the branch to merge into.")?);
         let branch = current_branch(top)?;
+        if a.str_arg("branch")? != branch {
+            return Err(format!("You are on the branch {branch} now, not the one this was written for."));
+        }
         let remotes = remotes(top)?;
         let remote = remotes.iter().find(|r| Some(&*r.name) == a.get("remote").as_str()).ok_or("Choose where the branch is pushed to.")?;
         let same_repo = remote.repo().eq_ignore_ascii_case(repo);
@@ -708,7 +711,7 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
         let p = Place::new("create");
         p.put("answer", "Warning: 1 uncommitted change\nhttps://github.com/me/app/pull/12\n");
         let new = |more: Json| {
-            let mut a = obj! { "title" => "T", "base" => "main", "remote" => "origin" };
+            let mut a = obj! { "title" => "T", "base" => "main", "remote" => "origin", "branch" => current_branch(&p.root()).unwrap_or_default() };
             if let (Json::Obj(a), Json::Obj(more)) = (&mut a, more) { a.extend(more) }
             p.go("create_pr", a)
         };
@@ -725,6 +728,7 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
 
         assert_eq!(new(obj! {}).unwrap(), obj! { "push" => "+topic/x", "to" => "github.com/me/app" });
         assert!(p.calls().is_empty() && p.git(&["ls-remote", "../hub"]).is_empty(), "nothing is sent before the yes");
+        assert!(new(obj! { "branch" => "topic", "push" => true }).unwrap_err().contains("not the one"));
         let made = new(obj! { "push" => true, "draft" => true }).unwrap();
         assert_eq!(made.get("url").as_str(), Some("https://github.com/me/app/pull/12"));
         assert!(p.git(&["ls-remote", "../hub"]).ends_with("refs/heads/+topic/x"));
