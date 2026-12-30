@@ -14,6 +14,8 @@
 - T3 Code for coding agents
 - Running a file with its time and memory, and CPU and memory use in the status bar
 - A debugger for Python, C, C++ and Rust
+- Auto save, and unsaved text that comes back after a crash
+- Replace in files, with a preview and undo
 
 ## To check on a real desktop
 

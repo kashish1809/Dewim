@@ -3,9 +3,11 @@
 
 import { h } from "./types";
 
-function show<T>(message: string, body: HTMLElement | null, okLabel: string, result: () => T, cancelled: T): Promise<T> {
+/** Each answer is a value and its button; the last one is the main one. Resolves to "" when cancelled. */
+function show(message: string, body: HTMLElement | null, answers: [value: string, text: string][], cancel = "Cancel"): Promise<string> {
   return new Promise((resolve) => {
     const before = document.activeElement as HTMLElement | null;
+    const main = answers.length - 1;
     const dialog = h(
       "dialog",
       { class: "ask", "aria-label": message },
@@ -13,28 +15,31 @@ function show<T>(message: string, body: HTMLElement | null, okLabel: string, res
         h("p", {}, message),
         body,
         h("footer", {},
-          h("button", { type: "button", class: "flat", onclick: () => dialog.close("") }, "Cancel"),
-          h("button", { class: "primary", value: "ok" }, okLabel))),
+          h("button", { type: "button", class: "flat", onclick: () => dialog.close("") }, cancel),
+          ...answers.map(([value, text], i) => h("button", { class: i === main ? "primary" : "", value }, text)))),
     );
     // Keep shortcuts and editor keys out of the dialog.
     dialog.addEventListener("keydown", (e) => e.stopPropagation());
     dialog.onclose = () => {
       dialog.remove();
       before?.focus();
-      resolve(dialog.returnValue === "ok" ? result() : cancelled);
+      resolve(dialog.returnValue);
     };
     document.body.append(dialog);
     dialog.showModal();
-    (body ?? dialog.querySelector<HTMLElement>("button[value=ok]")!).focus();
+    (body ?? dialog.querySelector<HTMLElement>("button.primary")!).focus();
   });
 }
 
 /** Ask a yes/no question. */
-export const ask = (message: string, okLabel = "OK") => show(message, null, okLabel, () => true, false);
+export const ask = async (message: string, okLabel = "OK") => (await show(message, null, [["ok", okLabel]])) === "ok";
+
+/** Ask which of several answers it is; "" when the question is put off with `later`. */
+export const askWhich = (message: string, answers: [value: string, text: string][], later: string) => show(message, null, answers, later);
 
 /** Ask for a line of text; null when cancelled. */
-export function askText(message: string, initial = "", okLabel = "OK"): Promise<string | null> {
+export async function askText(message: string, initial = "", okLabel = "OK"): Promise<string | null> {
   const input = h("input", { value: initial });
   input.select();
-  return show<string | null>(message, input, okLabel, () => input.value.trim(), null);
+  return (await show(message, input, [["ok", okLabel]])) === "ok" ? input.value.trim() : null;
 }

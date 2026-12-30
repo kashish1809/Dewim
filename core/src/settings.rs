@@ -20,9 +20,14 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 pub fn shutdown() {}
 
 pub(crate) fn path() -> Result<PathBuf, String> {
+    Ok(home("XDG_CONFIG_HOME", ".config")?.join("dewim/settings.json"))
+}
+
+/// One of the user's base folders: from its variable, or else its usual place in HOME.
+pub(crate) fn home(variable: &str, usual: &str) -> Result<PathBuf, String> {
     let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let dir = absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|h| h.join(".config")));
-    Ok(dir.ok_or("HOME is not set, so settings have no place to go.")?.join("dewim/settings.json"))
+    let dir = absolute(variable).or_else(|| absolute("HOME").map(|h| h.join(usual)));
+    dir.ok_or_else(|| "HOME is not set, so Dewim has no place for its files.".into())
 }
 
 fn load(path: &Path) -> Res {

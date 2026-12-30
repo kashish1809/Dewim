@@ -82,12 +82,19 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 /** Themes count as light by name, since Dewim has one dark and one light theme. */
 const isLight = (theme: string) => /light|latte|dawn|\bday\b/i.test(theme) && !/dark/i.test(theme);
 
+const AUTO_SAVE: Record<string, [value: string, text: string]> = {
+  off: ["off", "Off"],
+  afterDelay: ["pause", "After a pause"],
+  onFocusChange: ["leave", "On leaving a file or the window"],
+  onWindowChange: ["leave", "On leaving a file or the window"],
+};
+
 const SKIP = {
   language: "Settings for one language, like [python]: Dewim uses the same settings for every language",
   editor: "Editor options that Dewim's code editor doesn't have",
   colours: "Colour changes: Dewim has its own dark and light themes",
   terminal: "Terminal settings: Dewim's terminal has none of its own yet",
-  files: "File settings, like auto save: Dewim has none of these yet",
+  files: "File settings, like the auto save delay or hidden files: Dewim has none of these yet",
   window: "Window and layout settings",
   extension: "Settings of extensions",
   key: "Shortcuts for commands that Dewim doesn't have",
@@ -141,6 +148,7 @@ function planSettings(plan: Plan, all: Record<string, unknown>, neovim: boolean)
       }
     } else if (key === "workbench.colorCustomizations") skip(SKIP.colours, key);
     else if (area === "terminal") skip(SKIP.terminal, key);
+    else if (key === "files.autoSave" && typeof value === "string" && Object.hasOwn(AUTO_SAVE, value)) set("autoSave", "off", AUTO_SAVE[value][0], "Auto save", AUTO_SAVE[value][1]);
     else if (area === "files") skip(SKIP.files, key);
     else if (["workbench", "window", "explorer", "breadcrumbs", "zenMode", "search", "scm", "debug", "git", "diffEditor", "security", "telemetry", "update", "extensions"].includes(area)) skip(SKIP.window, key);
     else skip(SKIP.extension, key);
@@ -179,6 +187,7 @@ const COMMANDS: Record<string, string> = {
   "git.push": "git.push",
   "workbench.view.search": "search.show",
   "workbench.action.findInFiles": "search.show",
+  "workbench.action.replaceInFiles": "search.replace",
   "workbench.actions.view.problems": "lsp.problems",
   "workbench.action.showAllSymbols": "lsp.symbols",
   "editor.action.formatDocument": "lsp.format",

@@ -25,13 +25,23 @@ fn edits_and_saves_a_file() {
     };
     step("nvim.start", obj! { "cols" => 80, "rows" => 24, "cwd" => cwd });
     step("nvim.open", obj! { "path" => file.to_string_lossy().into_owned() });
-    for keys in ["o", "two <lt>x> é", "<Esc>", ":w<CR>"] {
+    for keys in ["o", "two <lt>x> é", "<Esc>"] {
         step("nvim.input", obj! { "keys" => keys });
     }
+    let unsaved = || step("nvim.unsaved", Json::Null).as_arr().unwrap().len();
+    for _ in 0..50 {
+        if unsaved() == 1 {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+    }
+    assert_eq!(unsaved(), 1);
+    step("nvim.input", obj! { "keys" => ":w<CR>" });
     for _ in 0..50 {
         if fs::read_to_string(&file).unwrap() == "one\ntwo <x> é\n" {
             let shown = step("nvim.path", Json::Null);
             assert_eq!(shown.as_str().map(|p| fs::canonicalize(p).unwrap()), Some(fs::canonicalize(&file).unwrap()));
+            assert_eq!(unsaved(), 0);
             step("nvim.stop", Json::Null);
             fs::remove_dir_all(&dir).unwrap();
             return;
