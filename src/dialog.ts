@@ -25,7 +25,8 @@ function show<T>(message: string, body: HTMLElement | null, okLabel: string, res
     };
     document.body.append(dialog);
     dialog.showModal();
-    (body ?? dialog.querySelector<HTMLElement>("button[value=ok]")!).focus();
+    const first = body?.matches("input") ? body : body?.querySelector<HTMLElement>("input");
+    (first ?? dialog.querySelector<HTMLElement>("button[value=ok]")!).focus();
   });
 }
 
@@ -38,3 +39,10 @@ export function askText(message: string, initial = "", okLabel = "OK"): Promise<
   input.select();
   return show<string | null>(message, input, okLabel, () => input.value.trim(), null);
 }
+
+/** Ask for several things at once; `body` holds the fields. Null when cancelled. */
+export const askForm = <T>(title: string, body: HTMLElement, okLabel: string, read: () => T) => show<T | null>(title, body, okLabel, read, null);
+
+/** A field for askForm, with its name above and a hint below. */
+export const field = (name: string, input: HTMLElement, hint = "") =>
+  h("label", { class: "ask-field" }, h("span", {}, name), input, hint ? h("small", {}, hint) : null);

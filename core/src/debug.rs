@@ -3,7 +3,7 @@
 //! debug_adapter.py, which needs only python3. C, C++ and Rust files are built
 //! with debug information and run under GDB's own adapter (GDB 14 or newer).
 
-use crate::{jupyter, lsp, run, Json, Res};
+use crate::{files, jupyter, lsp, run, Json, Res};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 const PYTHON_ADAPTER: &str = include_str!("debug_adapter.py");
+const GDB_POINTS: &str = include_str!("debug_gdb.py");
 /// Runs the adapter in a namespace of its own, so that the program can have __main__.
 const BOOT: &str = "import sys; exec(compile(sys.argv[1], '<dewim-debug>', 'exec'), {'__name__': '__dewim_debug__'})";
 
@@ -96,9 +97,12 @@ fn start(path: &Path) -> Res {
         configure_first = gdb_version(&gdb).is_some_and(|major| major < 16);
         let mut cmd = Command::new(gdb);
         // No downloads of debug information for the system's libraries: they make every start slow.
-        cmd.args(["-q", "-iex", "set debuginfod enabled off", "-i", "dap"]);
+        cmd.args(["-q", "-iex", "set debuginfod enabled off", "-iex"]);
+        cmd.arg(format!("python import base64; exec(base64.b64decode('{}').decode())", files::base64(GDB_POINTS.as_bytes())));
+        // The program is loaded from the start: only then does GDB say what is wrong with a condition.
+        cmd.args(["-i", "dap", &program]);
         let cwd = plan.get("cwd").as_str().unwrap_or(&dir).to_owned();
-        (cmd, "gdb", obj! { "program" => program, "cwd" => cwd }, plan.get("compiled_ms").clone(), log)
+        (cmd, "gdb", obj! { "cwd" => cwd }, plan.get("compiled_ms").clone(), log)
     };
 
     // Own process group, so that the program goes with the adapter.
@@ -239,19 +243,25 @@ mod tests {
         }
     }
 
-    /// Starts `file`, stops at `line`, and returns the client, the frame's
-    /// variables by name, and the program's output so far.
+    /// Starts `file`, stops at `line`, and returns the client and the frame's variables by name.
     fn stop_at(path: &Path, line: i64) -> (Client, Vec<(String, String)>) {
+        let (c, vars, _) = stop_with(path, vec![obj! { "line" => line }], line);
+        (c, vars)
+    }
+
+    /// Like `stop_at`, with any breakpoints. Also gives what setting them answered.
+    fn stop_with(path: &Path, points: Vec<Json>, line: i64) -> (Client, Vec<(String, String)>, Json) {
         let rx = crate::test_events();
         let started = handle("start", &obj! { "path" => path.to_string_lossy().into_owned() }).unwrap();
         let id = started.get("id").as_i64().unwrap_or_else(|| panic!("didn't build: {started:?}"));
         let mut c = Client { id, seq: 0, events: rx };
         c.request("initialize", obj! { "adapterID" => "dewim", "linesStartAt1" => true, "columnsStartAt1" => true, "pathFormat" => "path" });
         let source = obj! { "path" => path.to_string_lossy().into_owned() };
-        let breakpoints = obj! { "source" => source, "breakpoints" => vec![obj! { "line" => line }] };
+        let breakpoints = obj! { "source" => source, "breakpoints" => points };
+        let mut set = Json::Null;
         if started.get("configure_first").as_bool() == Some(true) {
             c.wait("initialized", |m| m.get("type").as_str() == Some("event") && m.get("event").as_str() == Some("initialized"));
-            c.request("setBreakpoints", breakpoints.clone());
+            set = c.request("setBreakpoints", breakpoints.clone());
             c.request("configurationDone", obj! {});
         }
         // Adapters answer the launch request before or after configurationDone,
@@ -266,7 +276,7 @@ mod tests {
                 launched |= is_launch(m);
                 is_event(m, "initialized")
             });
-            c.request("setBreakpoints", breakpoints);
+            set = c.request("setBreakpoints", breakpoints);
             done = c.send("configurationDone", obj! {});
         }
         let mut stopped = Json::Null;
@@ -293,7 +303,7 @@ mod tests {
                 vars.push((v.get("name").as_str().unwrap().to_owned(), v.get("value").as_str().unwrap_or("").to_owned()));
             }
         }
-        (c, vars)
+        (c, vars, set)
     }
 
     fn finish(mut c: Client) -> String {
@@ -332,6 +342,105 @@ mod tests {
         let (c, vars) = stop_at(&path, 2);
         assert!(vars.contains(&("a".into(), "2".into())) && vars.contains(&("b".into(), "3".into())), "{vars:?}");
         assert!(finish(c).contains('5'));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn has(vars: &[(String, String)], name: &str, value: &str) -> bool {
+        vars.contains(&(name.into(), value.into()))
+    }
+
+    /// Why each breakpoint was refused, or "" for one that was not.
+    fn problems(set: &Json) -> Vec<&str> {
+        set.get("breakpoints").as_arr().unwrap().iter().map(|b| b.get("message").as_str().unwrap_or("")).collect()
+    }
+
+    #[test]
+    fn python_conditions_counts_and_messages() {
+        let dir = folder("py-points");
+        let path = dir.join("prog.py");
+        fs::write(&path, "for i in range(20):\n    a = i\n    b = i\n    c = i\n    d = i\n    e = i\n").unwrap();
+        let points = vec![
+            obj! { "line" => 2, "condition" => "i % 2", "hitCondition" => "3" }, // the third odd one: 5
+            obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" },
+            obj! { "line" => 4, "condition" => "i ==" },
+            obj! { "line" => 5, "hitCondition" => "many" },
+        ];
+        let (mut c, vars, set) = stop_with(&path, points, 2);
+        assert!(has(&vars, "i", "5"), "{vars:?}");
+        let p = problems(&set);
+        assert!(p[0].is_empty() && p[1].is_empty() && p[2].contains("isn't valid Python") && p[3].contains("whole number"), "{p:?}");
+
+        // A condition that can't be worked out stops, once for each pass, and says why.
+        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let again = vec![obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" }, obj! { "line" => 6, "condition" => "nope" }];
+        c.request("setBreakpoints", obj! { "source" => source.clone(), "breakpoints" => again });
+        c.send("continue", obj! { "threadId" => 1 });
+        c.wait("the reason", |m| m.get("body").get("output").as_str().is_some_and(|o| o.contains("\"nope\" failed: NameError")));
+        c.wait("the stop", |m| m.get("event").as_str() == Some("stopped"));
+        let log = vec![obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" }];
+        c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
+        assert_eq!(finish(c), "é 18 <NameError: name 'd2' is not defined>\né 19 <NameError: name 'd2' is not defined>\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn python_takes_a_breakpoint_while_it_runs() {
+        let dir = folder("py-live");
+        let path = dir.join("prog.py");
+        fs::write(&path, "import time\ndef spin():\n    n = 0\n    while n < 3000:\n        n += 1\n        time.sleep(0.01)\nn = 0\nspin()\n").unwrap();
+        let (mut c, _) = stop_at(&path, 7);
+        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        c.request("setBreakpoints", obj! { "source" => source.clone(), "breakpoints" => Vec::<Json>::new() });
+        c.request("continue", obj! { "threadId" => 1 });
+        thread::sleep(Duration::from_millis(300));
+        // spin() was called while no breakpoint was set in this file.
+        c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => vec![obj! { "line" => 5, "condition" => "n > 40" }] });
+        c.wait("the stop", |m| m.get("event").as_str() == Some("stopped"));
+        let _ = handle("stop", &obj! { "id" => c.id });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Conditions as src/debug.ts writes them, for a loop over `i` whose body is on `line`.
+    fn gdb_points(path: &Path, line: i64, odd: &str) {
+        let points = vec![
+            obj! { "line" => line, "condition" => format!("({odd}) && $dewim_point(1, 3)") },
+            // "é {i}" and "{zz}", seven bytes to a number.
+            obj! { "line" => line + 1, "condition" => "(i > 17) && $dewim_point(2, 1, 0xc3a9207b697d7b, 0x7a7a7d)" },
+            obj! { "line" => line, "condition" => "nope == 1" },
+        ];
+        let (c, vars, set) = stop_with(path, points, line);
+        assert!(has(&vars, "i", "5"), "{vars:?}");
+        let p = problems(&set);
+        assert!(p[0].is_empty() && p[1].is_empty() && p[2].starts_with("No symbol") && p[2].contains("nope"), "{p:?}");
+        let mut c = c;
+        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let log = vec![obj! { "line" => line + 1, "condition" => "(i > 17) && $dewim_point(2, 1, 0xc3a9207b697d7b, 0x7a7a7d)" }];
+        c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
+        let output = finish(c);
+        assert!(output.contains("é 18<No symbol") && output.contains("é 19<No symbol") && !output.contains("é 17"), "{output}");
+    }
+
+    #[test]
+    fn c_conditions_counts_and_messages() {
+        if run::program(&["gdb"]).is_err() || run::program(&["gcc"]).is_err() {
+            return eprintln!("skipped: gdb or gcc isn't installed");
+        }
+        let dir = folder("c-points");
+        let path = dir.join("prog.c");
+        fs::write(&path, "int main(void) {\n  int sum = 0;\n  for (int i = 0; i < 20; i++) {\n    sum += i;\n    sum -= 1;\n  }\n  return sum != 170;\n}\n").unwrap();
+        gdb_points(&path, 4, "i % 2");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rust_conditions_counts_and_messages() {
+        if run::program(&["rust-gdb", "gdb"]).is_err() || run::program(&["rustc"]).is_err() {
+            return eprintln!("skipped: gdb or rustc isn't installed");
+        }
+        let dir = folder("rs-points");
+        let path = dir.join("prog.rs");
+        fs::write(&path, "fn main() {\n    let mut sum = 0;\n    for i in 0..20 {\n        sum += i;\n        sum -= 1;\n    }\n    assert!(sum == 170);\n}\n").unwrap();
+        gdb_points(&path, 4, "i % 2 == 1");
         fs::remove_dir_all(dir).unwrap();
     }
 
