@@ -98,6 +98,12 @@ function renderOutput(out: Output, dir: string): HTMLElement {
 
 // ---------- Cells ----------
 
+/** The open notebooks, by path. */
+const views = new Map<string, NotebookView>();
+/** An open notebook as it would be saved, or null when it isn't open. */
+export const notebookText = (path: string) => views.get(path)?.text() ?? null;
+export const runNotebook = (path: string) => views.get(path)?.runAll();
+
 let nextUid = 1;
 
 class Cell {
@@ -244,6 +250,7 @@ class NotebookView implements View {
 
   /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
   constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
+    views.set(path, this);
     this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
     const button = (name: IconName, text: string, title: string, onclick: () => void, kind = "flat") => h("button", { class: kind, title, onclick }, icon(name, 15), h("span", {}, text));
     this.el.append(
@@ -404,7 +411,7 @@ class NotebookView implements View {
     this.next();
   }
 
-  private runAll() {
+  runAll() {
     this.cells.forEach((c) => this.run(c));
   }
 
@@ -485,16 +492,20 @@ class NotebookView implements View {
 
   isDirty() { return this.version !== this.savedVersion; }
 
+  text(): string {
+    const cells = this.cells.map(({ data }) => {
+      if (!data.outputs) return data;
+      return { ...data, outputs: data.outputs.map((o) => (typeof o.text === "string" ? { ...o, text: lines(o.text) } : o)) };
+    });
+    return JSON.stringify({ ...this.nb, cells }, null, 1) + "\n";
+  }
+
   async save() {
     const onDisk = await call<number | null>("files.mtime", { path: this.path });
     if (onDisk !== null && onDisk !== this.mtime &&
       !(await ask("This notebook was changed by another program. Overwrite it?", "Overwrite"))) return;
     const version = this.version;
-    const cells = this.cells.map(({ data }) => {
-      if (!data.outputs) return data;
-      return { ...data, outputs: data.outputs.map((o) => (typeof o.text === "string" ? { ...o, text: lines(o.text) } : o)) };
-    });
-    this.mtime = await call<number>("files.write", { path: this.path, text: JSON.stringify({ ...this.nb, cells }, null, 1) + "\n" });
+    this.mtime = await call<number>("files.write", { path: this.path, text: this.text() });
     this.savedVersion = version;
     this.onChange?.();
   }
@@ -539,6 +550,7 @@ class NotebookView implements View {
 
   dispose() {
     this.closed = true;
+    if (views.get(this.path) === this) views.delete(this.path);
     this.unlisten.forEach((f) => f());
     this.cells.forEach((c) => c.closeEditor());
     if (this.kernel !== null) call("jupyter.stop", { id: this.kernel }).catch(() => {});

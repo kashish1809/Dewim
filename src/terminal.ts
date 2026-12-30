@@ -108,7 +108,7 @@ export function init(app: App) {
       const plan = s.run ? await prepare(s, s.run) : null;
       if (s.run && !plan) return;
       const { cols, rows } = s.term;
-      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, cols, rows, measure: true } : { cwd: app.root(), cols, rows });
+      const id = await call<number>("pty.open", plan ? { cwd: plan.cwd, cmd: plan.cmd, env: plan.env, cols, rows, measure: true } : { cwd: app.root(), cols, rows });
       if (s.closed) {
         call("pty.close", { id }).catch(console.error);
         return;

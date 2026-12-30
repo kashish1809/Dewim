@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { askText } from "./dialog";
 
 export const inTauri = "__TAURI_INTERNALS__" in window;
@@ -54,6 +54,9 @@ export async function pickFolder(): Promise<string | null> {
   const dir = await open({ directory: true, multiple: false });
   return typeof dir === "string" ? dir : null;
 }
+
+/** Choose where to save a file, in the desktop's own dialog. */
+export const pickSave = (path: string): Promise<string | null> => save({ defaultPath: path });
 
 /** Show T3 Code's page in its own window. It may not be framed, and has no access to Dewim. */
 export async function openT3Window(url: string): Promise<void> {

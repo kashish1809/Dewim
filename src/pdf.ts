@@ -5,6 +5,7 @@ import { findIn, hitRects, itemAt, readText, type Hit, type PageText } from "./p
 import { linkLayer, type Place } from "./pdf-links";
 import { iconButton } from "./icons";
 import { h, type App, type View } from "./types";
+import { whenChanged } from "./watch";
 
 // PDF.js loads with the first PDF, so that a start without one doesn't pay for it.
 let loading: Promise<typeof Pdfjs> | null = null;
@@ -389,5 +390,19 @@ export async function createPdfView(path: string): Promise<PdfView> {
 
 export function init(a: App): void {
   app = a;
-  app.addViewer((path) => /\.pdf$/i.test(path), createPdfView);
+  app.addViewer((path) => /\.pdf$/i.test(path), async (path) => {
+    // The tab follows the file, such as when it is exported or built again.
+    const mtime = () => call<number | null>("files.mtime", { path }).catch(() => null);
+    let shown = await mtime();
+    const view = await createPdfView(path);
+    const { dispose } = view;
+    const stop = whenChanged(path, async () => {
+      const now = await mtime();
+      if (now === null || now === shown) return;
+      shown = now;
+      await view.reload().catch(() => {}); // still being written: the next change comes soon
+    });
+    view.dispose = () => (stop(), dispose?.());
+    return view;
+  });
 }

@@ -3,6 +3,7 @@
 
 import "./markdown.css";
 import type * as Render from "./markdown-render";
+import { onResults, resultsFor } from "./results";
 import { h, type App } from "./types";
 
 let app: App | null = null;
@@ -28,12 +29,17 @@ export function init(a: App): void {
   let timer = 0;
   let render: typeof Render | null = null;
 
-  const update = () => {
+  let updates = 0;
+
+  const update = async () => {
+    const mine = ++updates;
     const path = a.activePath();
     const text = a.activeText();
     if (!open || !render || !isMarkdown(path) || text === null) return;
+    const results = text.includes("{{") ? await resultsFor(a, path).catch(() => null) : null;
+    if (mine !== updates || !open) return;
     const top = path === shown ? pane.scrollTop : 0;
-    pane.replaceChildren(render.renderMarkdown(text, dirname(path)));
+    pane.replaceChildren(render.renderMarkdown(text, dirname(path), results));
     pane.scrollTop = top;
     shown = path;
   };
@@ -54,8 +60,13 @@ export function init(a: App): void {
       a.setPreview("Preview", pane, () => { open = false; });
       open = true;
       shown = null;
-      update();
+      await update();
     },
+  });
+  onResults(() => {
+    if (!open) return;
+    render?.clearImages();
+    later();
   });
   a.on("change", later);
   a.on("active", later);

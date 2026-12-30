@@ -3,7 +3,8 @@
 
 import { h } from "./types";
 
-function show<T>(message: string, body: HTMLElement | null, okLabel: string, result: () => T, cancelled: T): Promise<T> {
+/** Ask with fields of your own in `body`. */
+export function askWith<T>(message: string, body: HTMLElement | null, okLabel: string, result: () => T, cancelled: T): Promise<T> {
   return new Promise((resolve) => {
     const before = document.activeElement as HTMLElement | null;
     const dialog = h(
@@ -25,16 +26,17 @@ function show<T>(message: string, body: HTMLElement | null, okLabel: string, res
     };
     document.body.append(dialog);
     dialog.showModal();
-    (body ?? dialog.querySelector<HTMLElement>("button[value=ok]")!).focus();
+    const field = body?.matches("input") ? body : body?.querySelector<HTMLElement>("input, button");
+    (field ?? dialog.querySelector<HTMLElement>("button[value=ok]")!).focus();
   });
 }
 
 /** Ask a yes/no question. */
-export const ask = (message: string, okLabel = "OK") => show(message, null, okLabel, () => true, false);
+export const ask = (message: string, okLabel = "OK") => askWith(message, null, okLabel, () => true, false);
 
 /** Ask for a line of text; null when cancelled. */
 export function askText(message: string, initial = "", okLabel = "OK"): Promise<string | null> {
   const input = h("input", { value: initial });
   input.select();
-  return show<string | null>(message, input, okLabel, () => input.value.trim(), null);
+  return askWith<string | null>(message, input, okLabel, () => input.value.trim(), null);
 }

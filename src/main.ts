@@ -21,6 +21,9 @@ import * as git from "./git";
 import * as terminal from "./terminal";
 import * as debug from "./debug";
 import * as pdf from "./pdf";
+import * as exporting from "./export";
+import * as papers from "./papers";
+import * as results from "./results";
 import * as latex from "./latex";
 import * as office from "./office";
 import * as onlyoffice from "./onlyoffice";
@@ -132,12 +135,14 @@ function renderTabs() {
     const run = canRun ? iconButton("play", "Run this file (F5)", () => (activate(g.active), app.runCommand("file.run"))) : null;
     const canDebug = g.active && g.active !== nvimTab && debug.DEBUGGABLE.test(g.active.path ?? "");
     const debugIt = canDebug ? iconButton("bug", "Debug this file (F6)", () => (activate(g.active), app.runCommand("debug.start"))) : null;
+    const exportIt = g.active && exporting.EXPORTABLE.test(g.active.path ?? "")
+      ? iconButton("export", "Export as PDF, Word or HTML", () => (activate(g.active), app.runCommand("export.open"))) : null;
     const on = codeColours();
     const colours = g.active && (g.active.doc || /\.ipynb$/i.test(g.active.path ?? ""))
       ? iconButton("palette", `Turn code colours ${on ? "off" : "on"}`, () => (activate(g.active), app.runCommand("view.colours")))
       : null;
     colours?.classList.toggle("on", on);
-    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, colours, debugIt, run, split)] : []));
+    g.bar.replaceChildren(...inGroup(g).map(tabElement), ...(g.active ? [h("div", { class: "tab-tools" }, colours, exportIt, debugIt, run, split)] : []));
     // Keep the open tab in sight when there are many.
     const shown = g.bar.querySelector<HTMLElement>(".tab.active");
     if (shown) g.bar.scrollLeft = Math.min(shown.offsetLeft - 8, Math.max(g.bar.scrollLeft, shown.offsetLeft + shown.offsetWidth + 48 - g.bar.clientWidth));
@@ -441,6 +446,15 @@ const app: App = {
   cursor() {
     const p = active?.doc && group.editor?.getPosition();
     return p ? { line: p.lineNumber, col: p.column } : null;
+  },
+  inNeovim: () => !!nvimTab && active === nvimTab,
+  async insert(text) {
+    if (app.inNeovim()) return void (await call("nvim.paste", { text }));
+    const editor = active?.doc ? group.editor : null;
+    const range = editor?.getSelection();
+    if (!editor || !range) return;
+    editor.executeEdits("dewim", [{ range, text, forceMoveMarkers: true }]);
+    editor.focus();
   },
   trusted: () => trusted,
   askTrust,
@@ -899,7 +913,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, exporting, papers, results, outline, templates, lsp, palette, settings, system, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

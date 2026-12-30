@@ -34,6 +34,8 @@ function languageFor(path: string): string | undefined {
   return best[1];
 }
 
+export const openDocs = () => [...docs.values()];
+
 /** Open a file, or return it if it is open already. */
 export async function openDoc(path: string, onEdit: (doc: Doc) => void): Promise<Doc> {
   const open = docs.get(path);

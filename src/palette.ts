@@ -5,12 +5,17 @@ import { call } from "./api";
 import { icon } from "./icons";
 import { h, type App } from "./types";
 
-interface Item {
+export interface Item {
   label: string;
+  /** A second line under the label. */
+  detail?: string;
   /** Shown on the right, e.g. a shortcut. */
   hint?: string;
   run(): unknown;
 }
+
+/** Finds items for what is typed. It may give them more than once, as they come, with a note under the list. */
+export type Search = (query: string, put: (items: Item[], note?: string) => void) => void;
 
 const MAX_SHOWN = 100;
 let close: (() => void) | null = null;
@@ -54,7 +59,8 @@ function highlighted(text: string, at: number[]): HTMLElement {
   return el;
 }
 
-function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
+/** Choose from a list, which is filtered here, or found by `source` itself. */
+export function pick(label: string, empty: string, source: Item[] | Promise<Item[]> | Search) {
   close?.();
   const before = document.activeElement as HTMLElement | null;
   const input = h("input", { type: "text", spellcheck: false, placeholder: label });
@@ -70,7 +76,9 @@ function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
   box.setAttribute("aria-label", label);
   const back = h("div", { class: "palette-back" }, box);
 
+  const search = typeof source === "function" ? source : null;
   let all: Item[] | null = null;
+  let note = "";
   let shown: Item[] = [];
   let selected = 0;
 
@@ -96,14 +104,15 @@ function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
   const render = () => {
     if (!all) return list.replaceChildren(h("div", { class: "palette-empty" }, "Loading…"));
     const found = all
-      .map((item) => ({ item, m: fuzzy(input.value, item.label) }))
+      .map((item) => ({ item, m: search ? { score: 0, at: [] } : fuzzy(input.value, item.label) }))
       .filter((r) => r.m !== null);
-    if (input.value.trim()) found.sort((a, b) => b.m!.score - a.m!.score);
+    if (!search && input.value.trim()) found.sort((a, b) => b.m!.score - a.m!.score);
     shown = found.slice(0, MAX_SHOWN).map((r) => r.item);
     list.replaceChildren(
       ...found.slice(0, MAX_SHOWN).map(({ item, m }, i) => {
         const el = h("div", { class: "palette-item", id: `palette-${i}` },
-          highlighted(item.label, m!.at), item.hint ? h("kbd", {}, item.hint) : null);
+          item.detail ? h("span", { class: "palette-two" }, highlighted(item.label, m!.at), h("small", {}, item.detail)) : highlighted(item.label, m!.at),
+          item.hint ? h("kbd", {}, item.hint) : null);
         el.setAttribute("role", "option");
         // mousedown would take the focus from the input
         el.onmousedown = (e) => e.preventDefault();
@@ -111,11 +120,21 @@ function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
         return el;
       }),
     );
-    if (!shown.length) list.append(h("div", { class: "palette-empty" }, all.length ? "No matches" : empty));
+    if (note || !shown.length) list.append(h("div", { class: "palette-empty", role: "status" }, note || (all.length || (search && input.value.trim()) ? "No matches" : empty)));
     select(0);
   };
+  const find = () => {
+    const query = input.value;
+    search!(query, (items, text = "") => {
+      if (close !== end || input.value !== query) return; // closed, or an answer to older words
+      const at = selected;
+      [all, note] = [items, text];
+      render();
+      if (at < shown.length) select(at);
+    });
+  };
 
-  input.oninput = render;
+  input.oninput = search ? () => (select(0), find()) : render;
   back.onmousedown = (e) => { if (e.target === back) { e.preventDefault(); end(); } };
   back.onkeydown = (e) => {
     const page = 10;
@@ -135,7 +154,8 @@ function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
   document.body.append(back);
   input.focus();
   render();
-  Promise.resolve(items).then(
+  if (typeof source === "function") return find();
+  Promise.resolve(source).then(
     (r) => { all = r; if (close === end) render(); },
     (err) => { if (close === end) list.replaceChildren(h("div", { class: "palette-empty" }, (err as Error).message)); },
   );
@@ -146,7 +166,7 @@ export function init(app: App): void {
     id: "palette.commands",
     title: "Show all commands",
     keys: "Ctrl+Shift+P",
-    run: () => show("Type a command", "No commands",
+    run: () => pick("Type a command", "No commands",
       app.commands()
         .filter((c) => c.id !== "palette.commands")
         .map((c) => ({ label: c.title, hint: c.keys, run: () => app.runCommand(c.id) }))),
@@ -158,7 +178,7 @@ export function init(app: App): void {
     run() {
       const root = app.root();
       if (!root) return app.toast("Open a folder first.");
-      show("Search files by name", "No files in this folder", call<string[]>("search.files", { root }).then((files) =>
+      pick("Search files by name", "No files in this folder", call<string[]>("search.files", { root }).then((files) =>
         files.map((f) => ({ label: f, run: () => app.openFile(`${root.replace(/\/$/, "")}/${f}`) }))));
     },
   });

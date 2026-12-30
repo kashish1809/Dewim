@@ -9,5 +9,7 @@
 .palette-item[aria-selected="true"] { background: var(--selected); color: var(--text); }
 .palette-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .palette-label mark { background: none; color: var(--accent); font-weight: 650; }
+.palette-two { display: flex; flex-direction: column; min-width: 0; padding: 3px 0; }
+.palette-two small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .palette-item kbd { white-space: nowrap; }
 .palette-empty { padding: 10px; color: var(--muted); }
