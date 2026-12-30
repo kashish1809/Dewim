@@ -1280,7 +1280,7 @@ function findSymbols() {
 
 // ---------- Starting and stopping ----------
 
-const activeEditor = () => {
+export const activeEditor = () => {
   if (!monacoLoaded()) return null;
   // One file can be open on both sides of a split.
   const same = M.editor.getEditors().filter((e) => e.getModel()?.uri.fsPath === app.activePath());

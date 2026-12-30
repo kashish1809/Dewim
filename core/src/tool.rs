@@ -3,9 +3,9 @@
 
 use std::{
     collections::BTreeMap,
-    io::Read,
+    io::{Read, Write},
     os::unix::process::CommandExt,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::{Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
@@ -14,7 +14,7 @@ use std::{
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 
 struct Running {
-    job: &'static str,
+    job: String,
     stopped: bool,
 }
 
@@ -30,28 +30,43 @@ pub const STOPPED: &str = "Stopped.";
 
 /// Run a program and return what it writes to stdout. The error is what it
 /// writes to stderr. After `secs` it is killed, with everything it started.
-pub fn run(cmd: &mut Command, job: &'static str, secs: u64) -> Result<Vec<u8>, String> {
+pub fn run(cmd: &mut Command, job: &str, secs: u64) -> Result<Vec<u8>, String> {
+    let out = output(cmd, &[], job, secs, MAX_OUTPUT)?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    let err = text(&out.stderr);
+    Err(if err.is_empty() { text(&out.stdout) } else { err })
+}
+
+/// The same with some input, and whatever the program's exit code is. It may write up to `max` bytes.
+pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -> Result<Output, String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = {
         let mut list = running();
         let child = cmd
             .spawn()
             .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { format!("{name} is not installed") } else { e.to_string() })?;
-        list.insert(child.id(), Running { job, stopped: false });
+        list.insert(child.id(), Running { job: job.to_owned(), stopped: false });
         child
     };
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.to_vec();
+        thread::spawn(move || stdin.write_all(&input)); // a program may end without reading it
+    }
     // Past the limit the pipe closes, which ends the program.
-    fn drain(r: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    fn drain(r: Option<impl Read + Send + 'static>, max: u64) -> thread::JoinHandle<Vec<u8>> {
         thread::spawn(move || {
             let mut b = vec![];
             if let Some(r) = r {
-                let _ = r.take(MAX_OUTPUT).read_to_end(&mut b);
+                let _ = r.take(max).read_to_end(&mut b);
             }
             b
         })
     }
-    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let (out, err) = (drain(child.stdout.take(), max), drain(child.stderr.take(), max));
     let end = Instant::now() + Duration::from_secs(secs);
     let mut late = false;
     let (status, stopped) = loop {
@@ -69,22 +84,25 @@ pub fn run(cmd: &mut Command, job: &'static str, secs: u64) -> Result<Vec<u8>, S
         drop(list);
         thread::sleep(Duration::from_millis(15));
     };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    // Something it left running may keep the pipes open.
+    while !stopped && !late && !(out.is_finished() && err.is_finished()) {
+        if Instant::now() > end {
+            late = true;
+            kill_group(child.id()); // its group still has that program, so the number isn't free
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
     if stopped {
         return Err(STOPPED.into());
     }
     if late {
         return Err(format!("{name} took too long and was stopped"));
     }
-    if out.len() as u64 == MAX_OUTPUT {
+    let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if stdout.len().max(stderr.len()) as u64 == max {
         return Err(format!("{name} wrote too much and was stopped"));
     }
-    if status?.success() {
-        return Ok(out);
-    }
-    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-    let err = text(&err);
-    Err(if err.is_empty() { text(&out) } else { err })
+    Ok(Output { status: status?, stdout, stderr })
 }
 
 fn kill_group(pid: u32) {
@@ -133,6 +151,13 @@ mod tests {
         assert!(!slow.is_finished());
         stop("tool-test");
         assert_eq!(slow.join().unwrap().unwrap_err(), STOPPED);
+        // What a program leaves running doesn't keep Dewim waiting for ever.
+        assert!(sh("sleep 30 & echo done", "a", 1).unwrap_err().contains("too long"));
+        let cat = |text: &[u8], max| output(&mut Command::new("cat"), text, "a", 5, max);
+        assert_eq!(cat(&[b'x'; 300_000], 1 << 20).unwrap().stdout.len(), 300_000);
+        assert!(cat(&[b'x'; 300_000], 1000).unwrap_err().contains("too much"));
+        let mut early = Command::new("sh");
+        assert_eq!(output(early.args(["-c", "exit 4"]), &[b'x'; 300_000], "a", 5, 1000).unwrap().status.code(), Some(4));
         assert!(t.elapsed() < Duration::from_secs(20));
     }
 }

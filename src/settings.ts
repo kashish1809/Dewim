@@ -62,6 +62,18 @@ function languageName(id: string): string {
   return rest ? `${name}, ${rest.replace(/^[-_]/, "")}` : name;
 }
 
+/** What makes the rows of the form, for features that add their own. */
+export interface Rows {
+  row(label: string, input: HTMLElement, hint?: string): HTMLElement;
+  group(title: string, ...rows: HTMLElement[]): HTMLElement;
+  text(key: string, fallback: string, placeholder: string): HTMLElement;
+  number(key: string, fallback: number, min: number, max: number): HTMLElement;
+  check(key: string, fallback: boolean): HTMLElement;
+  choice(key: string, fallback: string, options: [string, string][]): HTMLElement;
+}
+/** More groups for the form, asked for each time it opens. */
+export const settingsSections: ((rows: Rows) => HTMLElement[])[] = [];
+
 function form(): HTMLElement {
   // A label, with an optional line under it, and its control on the right.
   const row = (label: string, input: HTMLElement, hint = ""): HTMLElement =>
@@ -87,7 +99,8 @@ function form(): HTMLElement {
   const number = (key: string, fallback: number, min: number, max: number) => {
     const el = h("input", { type: "number", class: "settings-number", min: String(min), max: String(max), value: String(getSetting(key, fallback)) });
     el.onchange = () => {
-      const n = Math.min(max, Math.max(min, Math.round(Number(el.value)) || fallback));
+      const given = el.value === "" ? fallback : Math.round(Number(el.value));
+      const n = Math.min(max, Math.max(min, given));
       el.value = String(n);
       setSetting(key, n);
     };
@@ -170,6 +183,10 @@ function form(): HTMLElement {
     group("VS Code",
       h("div", { class: "settings-row" }, h("span", { class: "settings-label" }, "Import from VS Code", vscodeHint), vscode),
     ),
+    group("Plugins",
+      row("Plugins", h("button", { type: "button", onclick: () => app?.runCommand("plugins.show") }, "Manage…"), "Small programs that add to Dewim"),
+    ),
+    ...settingsSections.flatMap((section) => section({ row, group, text, number, check, choice })),
     file,
   );
 }

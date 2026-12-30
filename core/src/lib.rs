@@ -20,6 +20,7 @@ pub mod nvim;
 pub mod office;
 pub mod onlyoffice;
 pub mod papers;
+pub mod plugins;
 pub mod pty;
 pub mod recovery;
 mod replace;
@@ -82,6 +83,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
         "papers" => papers::handle(name, args),
+        "plugins" => plugins::handle(name, args),
         "pty" => pty::handle(name, args),
         "recovery" => recovery::handle(name, args),
         "results" => results::handle(name, args),

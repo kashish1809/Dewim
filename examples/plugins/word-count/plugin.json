@@ -1,0 +1,12 @@
+{
+  "id": "word-count",
+  "name": "Word count",
+  "version": "1.0.0",
+  "description": "Counts the words and characters of the selection, or of the whole file, in the status bar.",
+  "dewim": 1,
+  "start": true,
+  "commands": [{ "id": "details", "title": "Count words" }],
+  "settings": [
+    { "key": "characters", "title": "Show characters too", "type": "switch", "default": false }
+  ]
+}

@@ -28,6 +28,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live. Ask an agent about selected code, a problem or a program's output |
 | Commit graph | All branches as lanes in a tab, with diffs, search and the history of a file. Check out, branch, tag, cherry-pick, revert, merge, reset and compare from there |
 | GitHub | Pull requests and issues: read, comment, review, merge and create them, with checks and changed files |
+| Plugins | Small JavaScript programs of your own or from others, which add commands, panels, completions or formatters. They run apart from Dewim and can only do what you allow |
 
 ## Install on CachyOS / Arch
 
@@ -196,6 +197,10 @@ Select some code and choose **Ask an agent…** from the right-click menu (Ctrl+
 
 The GitHub panel (Ctrl+Alt+H) uses GitHub's own command line, `gh`, and the account you signed in to there, on github.com and on GitHub Enterprise servers. Dewim never sees your token. Comments, reviews, merges and everything else that others can see are only sent when you press their button. Pictures in comments are shown as links, as Dewim loads nothing from the web, and comments on single lines can be read but not written.
 
+### Plugins
+
+"Plugins" in the command palette, or Settings > Plugins, installs them from a folder or a public Git address, after showing what they want to do. A plugin whose files change is off until you allow it again. "Create a plugin…" makes a working example that starts again when you save it. [docs/plugins.md](docs/plugins.md) has the whole API, and `examples/plugins` has a word count, a TODO list and one that sorts lines.
+
 **Blank window on Wayland?** Dewim works around the usual NVIDIA problem by itself. If the window still stays blank, start it like this:
 
 ```bash
@@ -280,6 +285,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 - In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers). The same goes for the Git that `gh` starts.
 - Tests, and commands that come with a folder, run only after you trust it. Your own commands for all projects always run.
 - In a folder you haven't trusted, exporting reads no images or references outside it, and never runs LaTeX. Scripts in the document don't reach the exported file.
+- Plugins run in workers without access to the network, your files or Dewim's backend. What you allow them goes through Dewim, which checks each request; [docs/plugins.md](docs/plugins.md) says how, and what it doesn't stop.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License

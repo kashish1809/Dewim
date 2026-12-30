@@ -20,6 +20,9 @@ const IMAGE_TYPES: Record<string, string> = {
 
 // ---------- Safe HTML ----------
 
+/** Where relative images and links start. With false, the text may not lead to any file. */
+type BaseDir = string | null | false;
+
 const TEXT_STYLES = ["color", "background-color", "font-family", "font-size", "font-style", "font-weight", "text-align", "text-decoration", "white-space"];
 
 /**
@@ -27,7 +30,7 @@ const TEXT_STYLES = ["color", "background-color", "font-family", "font-size", "f
  * images don't load and scripts don't run, and cleaned before it gets here.
  * `colours` keeps the styles that only change how text looks.
  */
-export function safeHtml(html: string, baseDir: string | null, colours = false): DocumentFragment {
+export function safeHtml(html: string, baseDir: BaseDir, colours = false): DocumentFragment {
   const clean = DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ["style", "form", "button", "textarea", "select", "option", "video", "audio", "source", "track", "picture", "map", "area", "dialog", "template"],
@@ -60,7 +63,8 @@ const images = new Map<string, Promise<string>>();
 /** Read images again, as they may have changed. */
 export const clearImages = () => images.clear();
 
-function resolve(ref: string, baseDir: string | null): string | null {
+function resolve(ref: string, baseDir: BaseDir): string | null {
+  if (baseDir === false) return null;
   let path = ref.replace(/[?#].*$/, "");
   try {
     path = decodeURIComponent(path);
@@ -71,7 +75,7 @@ function resolve(ref: string, baseDir: string | null): string | null {
   return path.startsWith("/") ? path : baseDir && `${baseDir}/${path}`;
 }
 
-function image(el: HTMLImageElement, baseDir: string | null): Node {
+function image(el: HTMLImageElement, baseDir: BaseDir): Node {
   const src = el.getAttribute("src") ?? "";
   const alt = el.alt;
   if (/^data:image\/(png|jpeg|gif|webp);base64,[\w+/=\s]*$/i.test(src)) return h("img", { src, alt });
@@ -100,7 +104,7 @@ function image(el: HTMLImageElement, baseDir: string | null): Node {
 const slug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
 
 /** Links have no href, so no click, middle click or drag can move the window. */
-function link(a: HTMLAnchorElement, baseDir: string | null) {
+function link(a: HTMLAnchorElement, baseDir: BaseDir) {
   const href = a.getAttribute("href") ?? "";
   for (const { name } of [...a.attributes]) a.removeAttribute(name);
   if (!href) return;
@@ -226,7 +230,7 @@ function showResult(span: HTMLElement, entries: Entries) {
 }
 
 /** Render Markdown to a safe element. Relative images and links start at baseDir. */
-export function renderMarkdown(text: string, baseDir: string | null, entries: Entries | null = null): HTMLElement {
+export function renderMarkdown(text: string, baseDir: BaseDir, entries: Entries | null = null): HTMLElement {
   formulas = [];
   results = entries;
   const el = h("div", { class: "markdown" });

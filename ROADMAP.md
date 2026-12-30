@@ -27,6 +27,7 @@
 - Export of Markdown and notebooks to PDF, Word and HTML
 - Paper search at Crossref and arXiv, with clean BibTeX entries
 - Reports in LaTeX and Markdown that update when the code behind them runs
+- Plugins in plain JavaScript, kept apart from Dewim, with permissions
 
 ## To check on a real desktop
 
@@ -43,6 +44,7 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Conditions on breakpoints with GDB versions other than 15
 - Formulas in PDFs that LibreOffice makes from an export
 - Exporting with Arch's own Pandoc and LaTeX packages
+- The clipboard, programs and the network for plugins in the desktop window, and installing a plugin from a real Git server
 
 ## Next
 
