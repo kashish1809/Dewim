@@ -47,6 +47,9 @@ interface Notebook {
   [key: string]: unknown;
 }
 
+/** Cells are no files, but features such as the spell checker need to know whose they are: the path is the notebook's. */
+export const CELL = "notebook-cell";
+
 const join = (t: Text | undefined) => (Array.isArray(t) ? t.join("") : t ?? "");
 /** Text as Jupyter saves it: a list of lines that keep their line breaks. */
 const lines = (t: string) => t.match(/[^\n]*\n|[^\n]+/g) ?? [];
@@ -109,7 +112,7 @@ class Cell {
   private outEl = h("div", { class: "notebook-outputs" });
   private editor: monaco.editor.IStandaloneCodeEditor | null = null;
 
-  constructor(readonly data: CellData, private dir: string, private changed: () => void, tools: HTMLElement) {
+  constructor(readonly data: CellData, private path: string, private dir: string, private changed: () => void, tools: HTMLElement) {
     this.el.append(this.count, h("div", { class: "notebook-main" }, tools, this.body, this.outEl));
     this.render();
   }
@@ -152,8 +155,8 @@ class Cell {
       const box = h("div", { class: "notebook-editor" });
       this.body.replaceChildren(box);
       const ed = M.editor.create(box, {
-        value: this.source,
-        language: this.isCode ? "python" : this.data.cell_type === "markdown" ? "markdown" : "plaintext",
+        model: M.editor.createModel(this.source, this.isCode ? "python" : this.data.cell_type === "markdown" ? "markdown" : "plaintext",
+          M.Uri.from({ scheme: CELL, path: this.path, fragment: String(this.uid) })),
         automaticLayout: true,
         minimap: { enabled: false },
         lineNumbers: "off",
@@ -298,7 +301,7 @@ class NotebookView implements View {
       act("down", "Move down", () => this.move(cell, 1)),
       act("swap", "Switch between code and Markdown", () => this.toggleType(cell)),
       act("trash", "Delete cell", () => this.remove(cell)));
-    const cell: Cell = new Cell(data, this.dir, () => this.changed(), tools);
+    const cell: Cell = new Cell(data, this.path, this.dir, () => this.changed(), tools);
     cell.el.addEventListener("focusin", () => this.select(cell));
     cell.el.addEventListener("mousedown", () => this.select(cell));
     // Capture phase, so these win over the code editor's own keys.

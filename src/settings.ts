@@ -51,9 +51,20 @@ function reportLoadError() {
   loadError = "";
 }
 
+/** How to get a dictionary: the one for American English, or another language's at the end. */
+export const INSTALL_DICTIONARY = "sudo pacman -S --needed hunspell-en_us";
+
+/** "en_US" as "English (United States)". */
+function languageName(id: string): string {
+  const [, code, rest] = /^([a-z]{2,3}(?:_[A-Z]{2})?)(.*)$/.exec(id) ?? [];
+  if (!code) return id;
+  const name = new Intl.DisplayNames(["en"], { type: "language", languageDisplay: "standard" }).of(code.replace("_", "-")) ?? id;
+  return rest ? `${name}, ${rest.replace(/^[-_]/, "")}` : name;
+}
+
 function form(): HTMLElement {
   // A label, with an optional line under it, and its control on the right.
-  const row = (label: string, input: HTMLElement, hint = "") =>
+  const row = (label: string, input: HTMLElement, hint = ""): HTMLElement =>
     // Only a field goes in a label: a label would also press the first of a row of buttons.
     h(input instanceof HTMLInputElement ? "label" : "div", { class: "settings-row" },
       h("span", { class: "settings-label" }, label, hint ? h("small", {}, hint) : null),
@@ -101,6 +112,17 @@ function form(): HTMLElement {
     return el;
   };
 
+  // Which languages there are depends on the dictionaries that are installed.
+  const spelling = h("div", { class: "settings-card" }, row("Check spelling", check("spellCheck", true), "In LaTeX, Markdown and text"));
+  call<{ installed: string[]; preferred: string | null }>("spell.languages").then(({ installed, preferred }) => {
+    if (!preferred) return spelling.append(h("p", { class: "settings-row settings-note" }, "No dictionary is installed. Install the one for your language, for example: ", h("code", {}, INSTALL_DICTIONARY)));
+    const chosen = getSetting("spellLanguage", "");
+    const el = h("select", { "aria-label": "Spelling language" }, ...installed.map((id) => h("option", { value: id }, languageName(id))));
+    el.value = installed.includes(chosen) ? chosen : preferred;
+    el.onchange = () => setSetting("spellLanguage", el.value);
+    spelling.append(row("Language", el), row("Check comments in code", check("spellComments", false)));
+  }, (err) => spelling.append(h("p", { class: "settings-row settings-note" }, (err as Error).message)));
+
   // Options and shortcuts an import from VS Code added, which have no fields of their own.
   const imported = () => {
     const n = (key: string) => {
@@ -123,7 +145,7 @@ function form(): HTMLElement {
       } }, "Remove") : null,
       h("button", { type: "button", onclick: () => app?.runCommand("settings.import_vscode") }, "Import…"),
     ].filter((b) => b !== null));
-    vscodeHint.textContent = hint || "Settings, theme and shortcuts";
+    vscodeHint.textContent = hint || "Settings, theme, shortcuts and snippets";
   };
   const vscodeHint = h("small", {});
   const file = h("p", { class: "settings-file" });
@@ -144,6 +166,7 @@ function form(): HTMLElement {
       row("Auto save", choice("autoSave", "off", [["off", "Off"], ["pause", "After a pause"], ["leave", "On leaving"]]), "Leaving means going to another file or window"),
       row("Start in Neovim", check("neovim", false), "Open files in Neovim instead of the built-in editor"),
     ),
+    h("section", { class: "settings-group" }, h("h3", {}, "Spelling"), spelling),
     group("VS Code",
       h("div", { class: "settings-row" }, h("span", { class: "settings-label" }, "Import from VS Code", vscodeHint), vscode),
     ),
@@ -167,7 +190,7 @@ export function init(a: App): void {
   });
   a.addCommand({
     id: "settings.import_vscode",
-    title: "Import settings and shortcuts from VS Code",
+    title: "Import settings, shortcuts and snippets from VS Code",
     run: async () => (await import("./vscode")).show(a),
   });
 }

@@ -16,6 +16,8 @@
 - A debugger for Python, C, C++ and Rust
 - Auto save, and unsaved text that comes back after a crash
 - Replace in files, with a preview and undo
+- Spell check with the hunspell dictionaries, for LaTeX, Markdown, BibTeX, text and notebooks
+- Snippets of your own and of a project, in VS Code's format
 
 ## To check on a real desktop
 
@@ -25,6 +27,7 @@ These parts are written and tested with stand-ins, but have not run against the 
 - Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
 - Pull and push over SSH and HTTPS
 - Terminal copy and paste
+- Spell check with dictionaries other than en_US; their rules are tested with small examples
 
 ## Next
 

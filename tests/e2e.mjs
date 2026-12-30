@@ -1,7 +1,7 @@
 // Drives the built app in Chrome with the real backend, Monaco and Neovim.
 //   npm run build && node tests/e2e.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { chromium } from "playwright-core";
@@ -34,6 +34,20 @@ writeFileSync(join(vscode, "keybindings.json"), `[
 ]`);
 
 const env = { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_STATE_HOME: join(dir, ".state") };
+mkdirSync(join(vscode, "snippets"));
+writeFileSync(join(vscode, "snippets", "python.json"), `{
+  "Main": { "prefix": "main", "body": ["if __name__ == '__main__':", "\\t$0"], },
+  "Guard": { "prefix": "other", "body": "not this one" }
+}`);
+// The user's own snippets.
+const own = join(dir, ".config", "dewim");
+mkdirSync(join(own, "snippets"), { recursive: true });
+writeFileSync(join(own, "snippets", "python.json"), `{
+  // mine
+  "Guard": { "prefix": "pyguard", "body": ["assert \${1:value} == 'guarded'", "$0"] }
+}`);
+writeFileSync(join(own, "snippets", "all.code-snippets"), '{ "Everywhere": { "prefix": "allguard", "body": "everywhere_$TM_FILENAME_BASE" } }');
+
 const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml", "--example", "devserver", "--", "dist", "1421"], {
   stdio: ["ignore", "pipe", "inherit"],
   env,
@@ -114,6 +128,55 @@ await check("Notebook runs Python", async () => {
   await until("the result", async () => /\b42\b/.test(await page.locator("#content").innerText()));
   await page.locator(".notebook-count small").first().waitFor(); // how long it took
 });
+
+await check("Snippets are offered beside other completions", async () => {
+  const text = async () => (await page.locator("#editor .view-lines").innerText()).replace(/\u00a0/g, " ");
+  const pick = async (name, prefix, expected) => {
+    writeFileSync(file(name), "\n");
+    await node(name).click();
+    await page.locator(".tab.active", { hasText: name }).waitFor();
+    await page.locator("#editor .view-line").first().click();
+    await page.keyboard.type(prefix.slice(0, -1), { delay: 40 });
+    await page.locator(".suggest-widget.visible .monaco-list-row", { hasText: prefix }).first().waitFor();
+    await page.keyboard.press("Tab");
+    await until(`${prefix} in ${name}`, async () => (await text()).includes(expected));
+    await page.keyboard.press("Control+s");
+    await page.locator(".tab.dirty").waitFor({ state: "detached" });
+    await page.locator(".tab.active .close").click();
+  };
+  await pick("snip.py", "pyguard", "assert value == 'guarded'");
+  await pick("snip.ts", "allguard", "everywhere_snip"); // Monaco has completions of its own for TypeScript
+  await pick("snip.md", "allguard", "everywhere_snip");
+});
+
+if (existsSync("/usr/share/hunspell/en_US.dic")) {
+  await check("Spell check underlines a mistake and fixes it", async () => {
+    writeFileSync(file("spell.md"), "We recieve `letrs` often.\n");
+    await node("spell.md").click();
+    await page.locator(".tab.active", { hasText: "spell.md" }).waitFor();
+    const marks = page.locator("#editor .squiggly-info");
+    await until("the underline", async () => (await marks.count()) === 1);
+    const fix = async (title) => {
+      await page.keyboard.press("Control+.");
+      await page.locator(".action-widget").getByText(title, { exact: true }).click();
+    };
+    await page.locator("#editor .view-line").first().click();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Control+ArrowRight");
+    await page.keyboard.press("Control+ArrowRight"); // behind "recieve"
+    await fix("receive");
+    await until("no underline", async () => (await marks.count()) === 0);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Dewimish");
+    await until("the new underline", async () => (await marks.count()) === 1);
+    await fix('Add "Dewimish" to your dictionary');
+    await until("no underline again", async () => (await marks.count()) === 0);
+    await page.keyboard.press("Control+s");
+    await until("the save", () => onDisk("spell.md") === "We receive `letrs` often. Dewimish\n");
+    if (readFileSync(join(own, "dictionary.txt"), "utf8") !== "Dewimish\n") throw new Error("the word isn't in the dictionary file");
+    await page.locator(".tab.active .close").click();
+  });
+} else console.log("skip  Spell check (hunspell-en-us isn't installed)");
 
 await check("Split editor shows one file on both sides", async () => {
   await node("b.txt").click();
@@ -400,7 +463,7 @@ await check("Unsaved text comes back after kill -9", async () => {
   }
 });
 
-await check("Imports VS Code settings and shortcuts", async () => {
+await check("Imports VS Code settings, shortcuts and snippets", async () => {
   await page.keyboard.press("Control+Shift+p");
   await page.keyboard.type("import settings");
   await page.keyboard.press("Enter");
@@ -414,6 +477,8 @@ await check("Imports VS Code settings and shortcuts", async () => {
   if (saved.fontSize !== 15) throw new Error(`font size is ${saved.fontSize}`);
   if (saved.editorOptions?.renderWhitespace !== "all" || saved.editorOptions?.minimap?.side !== "left") throw new Error(JSON.stringify(saved.editorOptions));
   if (saved.keys?.["palette.files"] !== "Ctrl+Alt+P") throw new Error(JSON.stringify(saved.keys));
+  const snippets = readFileSync(join(own, "snippets", "python.json"), "utf8");
+  if (!snippets.includes('"Main"') || !snippets.includes("// mine") || snippets.includes("not this one")) throw new Error(snippets);
   if (saved.editorKeys?.[0]?.command !== "editor.action.deleteLines") throw new Error(JSON.stringify(saved.editorKeys));
   await page.locator("#preview-close").click();
   await page.keyboard.press("Control+Alt+p");

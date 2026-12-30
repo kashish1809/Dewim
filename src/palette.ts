@@ -5,7 +5,7 @@ import { call } from "./api";
 import { icon } from "./icons";
 import { h, type App } from "./types";
 
-interface Item {
+export interface Item {
   label: string;
   /** Shown on the right, e.g. a shortcut. */
   hint?: string;
@@ -54,7 +54,8 @@ function highlighted(text: string, at: number[]): HTMLElement {
   return el;
 }
 
-function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
+/** A box to filter a list and choose from it. */
+export function show(label: string, empty: string, items: Item[] | Promise<Item[]>) {
   close?.();
   const before = document.activeElement as HTMLElement | null;
   const input = h("input", { type: "text", spellcheck: false, placeholder: label });

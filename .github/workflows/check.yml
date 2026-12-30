@@ -2,7 +2,7 @@ name: Check
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
 
 permissions:
@@ -26,7 +26,7 @@ jobs:
       - run: npm run build
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends neovim ripgrep
+          sudo apt-get install -y --no-install-recommends neovim ripgrep hunspell-en-us
       - run: npm install -g t3 || echo "::warning::t3 could not be installed"
       - run: npm test
 

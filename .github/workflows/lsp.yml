@@ -2,7 +2,7 @@ name: Language servers
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     paths:
       - core/src/lsp.rs
       - src/lsp.ts

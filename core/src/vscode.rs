@@ -1,4 +1,4 @@
-//! Finds the settings of VS Code and editors built from it (VSCodium, Code - OSS),
+//! Finds the settings and snippets of VS Code and editors built from it (VSCodium, Code - OSS),
 //! so Dewim can offer to import them. Only reads; the frontend decides what to keep.
 
 use crate::Json;
@@ -22,7 +22,7 @@ const FLATPAKS: [(&str, &str, &str, &str); 2] = [
 /// Settings files are small; anything bigger is not one.
 const MAX: u64 = 4 * 1024 * 1024;
 
-/// One editor whose user folder holds settings or keybindings.
+/// One editor whose user folder holds settings, keybindings or snippets.
 struct Found {
     name: String,
     user: PathBuf,
@@ -72,7 +72,8 @@ fn read(f: Found) -> Option<Json> {
     };
     let settings = text("settings.json");
     let keybindings = text("keybindings.json");
-    if settings.is_none() && keybindings.is_none() {
+    let snippets = crate::snippets::list(&f.user.join("snippets"), &["json", "code-snippets"], false);
+    if settings.is_none() && keybindings.is_none() && snippets.is_empty() {
         return None;
     }
     Some(obj! {
@@ -80,6 +81,7 @@ fn read(f: Found) -> Option<Json> {
         "folder" => f.user.to_string_lossy().into_owned(),
         "settings" => settings,
         "keybindings" => keybindings,
+        "snippets" => snippets,
         "neovim" => has_extension(&f.extensions, "asvetliukov.vscode-neovim-"),
     })
 }
@@ -109,20 +111,24 @@ mod tests {
         fs::create_dir_all(user("VSCodium")).unwrap();
         fs::write(user("VSCodium").join("keybindings.json"), "[]").unwrap();
         fs::create_dir_all(user("Code - OSS")).unwrap(); // a folder with neither file is left out
+        fs::create_dir_all(user("Code - Insiders").join("snippets")).unwrap();
+        fs::write(user("Code - Insiders").join("snippets/python.json"), "{}").unwrap();
         let ext = home.join(".vscode/extensions");
         fs::create_dir_all(ext.join("asvetliukov.vscode-neovim-1.18.0")).unwrap();
         fs::create_dir_all(home.join(".vscode-oss/extensions/asvetliukov.vscode-neovim-1.0.0")).unwrap();
         fs::write(home.join(".vscode-oss/extensions/.obsolete"), "{\"asvetliukov.vscode-neovim-1.0.0\":true}").unwrap();
 
         let found: Vec<Json> = candidates(Some(&config), Some(&home)).into_iter().filter_map(read).collect();
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
         assert_eq!(found[0].get("name").as_str(), Some("VS Code"));
         assert!(found[0].get("settings").as_str().unwrap().contains("fontSize"));
         assert!(found[0].get("keybindings").is_null());
         assert_eq!(found[0].get("neovim").as_bool(), Some(true));
-        assert_eq!(found[1].get("name").as_str(), Some("VSCodium"));
-        assert_eq!(found[1].get("keybindings").as_str(), Some("[]"));
-        assert_eq!(found[1].get("neovim").as_bool(), Some(false), "uninstalled extensions don't count");
+        assert_eq!(found[1].get("name").as_str(), Some("VS Code Insiders"));
+        assert_eq!(found[1].get("snippets").as_arr().unwrap()[0].get("name").as_str(), Some("python.json"));
+        assert_eq!(found[2].get("name").as_str(), Some("VSCodium"));
+        assert_eq!(found[2].get("keybindings").as_str(), Some("[]"));
+        assert_eq!(found[2].get("neovim").as_bool(), Some(false), "uninstalled extensions don't count");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,11 +1,13 @@
-// Import settings and shortcuts from VS Code, or an editor built from it (VSCodium,
+// Import settings, shortcuts and snippets from VS Code, or an editor built from it (VSCodium,
 // Code - OSS). Loaded only when the user asks, so it costs nothing at start.
 // It shows what it would change and what it can't bring over, then changes it.
 
 import "./vscode.css";
 import { call } from "./api";
+import { addToJsonc, parseJsonc } from "./jsonc";
 import { loadMonaco } from "./monaco";
 import { getSetting, setSetting } from "./settings";
+import { readFile, type SnippetFile } from "./snippets";
 import { dewimCombo, monacoKey, parseKey, type EditorKey } from "./vscode-keys";
 import { h, type App } from "./types";
 
@@ -14,6 +16,7 @@ interface Source {
   folder: string;
   settings: string | null;
   keybindings: string | null;
+  snippets: SnippetFile[];
   /** Whether the vscode-neovim extension is installed. */
   neovim: boolean;
 }
@@ -26,30 +29,11 @@ export interface Plan {
   /** Command id to shortcut, "" for none. */
   keys: Record<string, string>;
   editorKeys: EditorKey[];
+  /** Files with snippets: the text they will have, and how many snippets are new. */
+  snippets: { name: string; text: string; added: string[] }[];
   /** What couldn't be brought over, grouped by why. */
   skipped: Map<string, string[]>;
   errors: string[];
-}
-
-/** JSON with comments and trailing commas, as VS Code writes it. */
-export function parseJsonc(text: string): unknown {
-  let out = "";
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      const start = i;
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
-      out += text.slice(start, i + 1);
-    } else if (c === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
-    } else if (c === "/" && text[i + 1] === "*") {
-      const end = text.indexOf("*/", i + 2);
-      i = end < 0 ? text.length : end + 1;
-      out += " ";
-    } else out += c;
-  }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1").replace(/^\uFEFF/, "") || "null");
 }
 
 // ---------- Settings ----------
@@ -97,6 +81,7 @@ const SKIP = {
   files: "File settings, like the auto save delay or hidden files: Dewim has none of these yet",
   window: "Window and layout settings",
   extension: "Settings of extensions",
+  snippet: "Snippets whose name is already in Dewim's file: Dewim keeps its own",
   key: "Shortcuts for commands that Dewim doesn't have",
   keyForm: "Shortcuts that Dewim can't use for its own commands: two keys in a row, or a key without Ctrl or Alt",
 };
@@ -257,14 +242,41 @@ function planKeys(plan: Plan, list: unknown[], app: App, M: Parameters<typeof mo
   }
 }
 
-export function makePlan(source: Source, app: App, M: Parameters<typeof monacoKey>[0]): Plan {
-  const plan: Plan = { settings: [], editorOptions: {}, keys: {}, editorKeys: [], skipped: new Map(), errors: [] };
+// ---------- Snippets ----------
+
+/** `own`: the files Dewim has. Files it doesn't have are copied as they are, and the others get what is new. */
+function planSnippets(plan: Plan, files: SnippetFile[], own: SnippetFile[]) {
+  for (const file of files) {
+    try {
+      const all = readFile(file);
+      const mine = own.find((f) => f.name === file.name);
+      let there: ReturnType<typeof readFile> = new Map();
+      try {
+        if (mine) there = readFile(mine);
+      } catch (err) {
+        plan.errors.push(`Dewim's own ${file.name} has a mistake, ${(err as Error).message}. Fix it to import more snippets for it.`);
+        continue;
+      }
+      const added = [...all.keys()].filter((name) => !there.has(name));
+      const kept = [...all.keys()].filter((name) => there.has(name) && !same(all.get(name), there.get(name)));
+      if (kept.length) plan.skipped.set(SKIP.snippet, [...(plan.skipped.get(SKIP.snippet) ?? []), ...kept.map((name) => `${file.name}: ${name}`)]);
+      if (!added.length) continue;
+      const text = mine ? addToJsonc(mine.text!, added.map((name) => `${JSON.stringify(name)}: ${JSON.stringify(all.get(name), null, "\t")}`)) : file.text!;
+      plan.snippets.push({ name: file.name, text, added });
+    } catch (err) {
+      plan.errors.push(`The snippets in ${file.name} could not be read, ${(err as Error).message}.`);
+    }
+  }
+}
+
+export function makePlan(source: Source, app: App, M: Parameters<typeof monacoKey>[0], own: SnippetFile[]): Plan {
+  const plan: Plan = { settings: [], editorOptions: {}, keys: {}, editorKeys: [], snippets: [], skipped: new Map(), errors: [] };
   const read = (name: string, text: string | null) => {
     if (!text?.trim()) return null;
     try {
       return parseJsonc(text);
     } catch (err) {
-      plan.errors.push(`${name} could not be read: ${(err as Error).message}`);
+      plan.errors.push(`${name} could not be read, ${(err as Error).message}.`);
       return null;
     }
   };
@@ -272,13 +284,14 @@ export function makePlan(source: Source, app: App, M: Parameters<typeof monacoKe
   planSettings(plan, isObject(settings) ? settings : {}, source.neovim);
   const keys = read("keybindings.json", source.keybindings);
   if (Array.isArray(keys)) planKeys(plan, keys, app, M);
+  planSnippets(plan, source.snippets, own);
   return plan;
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Change the settings. A new import replaces the options and shortcuts of an earlier one. */
-async function apply(plan: Plan) {
+async function apply(plan: Plan, source: Source) {
   for (const s of plan.settings) await setSetting(s.key, s.value);
   const extra: [string, unknown, unknown][] = [
     ["editorOptions", plan.editorOptions, {}],
@@ -288,13 +301,23 @@ async function apply(plan: Plan) {
   for (const [key, value, empty] of extra) {
     if (!same(getSetting<unknown>(key, empty), value)) await setSetting(key, value);
   }
+  // Dewim's files may have changed since the plan was made.
+  const now: Plan = { ...plan, snippets: [], skipped: new Map(), errors: [] };
+  if (plan.snippets.length) planSnippets(now, source.snippets, await ownSnippets());
+  for (const { name, text } of now.snippets) {
+    const path = await call<string>("snippets.create", { name, text });
+    await call("files.write", { path, text });
+  }
+  if (now.snippets.length) window.dispatchEvent(new Event("files-changed"));
 }
+
+const ownSnippets = () => call<SnippetFile[]>("snippets.list");
 
 // ---------- The page ----------
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0]): HTMLElement {
+function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0], own: SnippetFile[]): HTMLElement {
   const el = h("div", { class: "settings vscode-import", tabIndex: -1 });
   let chosen = 0;
   const row = (label: string, value: Node | string, hint = "") =>
@@ -305,12 +328,13 @@ function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0]): 
 
   const render = () => {
     const source = sources[chosen];
-    const plan = makePlan(source, app, M);
+    const plan = makePlan(source, app, M, own);
     const titles = new Map(app.commands().map((c) => [c.id, c.title]));
     const options = Object.entries(plan.editorOptions).flatMap(([k, v]) => (isObject(v) ? Object.keys(v).map((s) => `${k}.${s}`) : [k]));
     const keyRows = Object.entries(plan.keys).map(([id, key]) => row(titles.get(id) ?? id, key ? h("kbd", {}, key.replaceAll("+", " ")) : "No shortcut"));
     const editorKeyCount = plan.editorKeys.filter((k) => !k.command.startsWith("-")).length;
-    const nothing = !plan.settings.length && !options.length && !keyRows.length && !plan.editorKeys.length;
+    const nothing = !plan.settings.length && !options.length && !keyRows.length && !plan.editorKeys.length && !plan.snippets.length;
+    const snippetCount = plan.snippets.reduce((n, f) => n + f.added.length, 0);
 
     const intro = h("p", { class: "vscode-intro" }, nothing
       ? `Dewim already has everything it can take from ${source.name}.`
@@ -319,12 +343,19 @@ function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0]): 
     const button = h("button", { type: "button", class: "primary", disabled: nothing }, "Import");
     button.onclick = async () => {
       button.disabled = true;
-      await apply(plan);
+      try {
+        await apply(plan, source);
+        own = await ownSnippets();
+      } catch (err) {
+        button.disabled = false;
+        return app.toast(`The import stopped: ${(err as Error).message}`, "error");
+      }
       const parts = [
         plan.settings.length || options.length ? count(plan.settings.length + options.length, "setting") : "",
         keyRows.length || editorKeyCount ? count(keyRows.length + editorKeyCount, "shortcut") : "",
+        snippetCount ? count(snippetCount, "snippet") : "",
       ].filter(Boolean);
-      done.textContent = `Imported ${parts.join(" and ")} from ${source.name}.`;
+      done.textContent = `Imported ${parts.join(", ").replace(/, ([^,]*)$/, " and $1")} from ${source.name}.`;
       app.toast(done.textContent);
       intro.textContent = `Dewim now uses these settings from ${source.name}.`;
     };
@@ -344,6 +375,8 @@ function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0]): 
         ...keyRows,
         plan.editorKeys.length ? row(count(editorKeyCount, "shortcut") + " in the code editor", "", "Like commenting lines or moving the cursor; they work while the editor has the keyboard") : null,
       ) : null,
+      snippetCount ? group("Snippets",
+        ...plan.snippets.map((f) => row(f.name, count(f.added.length, "snippet"), f.added.join(", ")))) : null,
       plan.skipped.size ? group("Not imported", ...[...plan.skipped].map(([why, what]) =>
         h("details", { class: "settings-row vscode-skipped" }, h("summary", {}, why, h("small", {}, count(what.length, "item"))), h("p", {}, what.join(", "))))) : null,
       h("footer", { class: "vscode-footer" }, button, done),
@@ -352,14 +385,14 @@ function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0]): 
   };
   if (sources.length) render();
   else el.append(h("p", { class: "vscode-intro" },
-    "Dewim found no VS Code settings. It looks where VS Code, VS Code Insiders, Code - OSS and VSCodium keep them, including their Flatpak builds."));
+    "Dewim found no VS Code settings or snippets. It looks where VS Code, VS Code Insiders, Code - OSS and VSCodium keep them, including their Flatpak builds."));
   return el;
 }
 
 /** Find VS Code's settings and show what importing them would change. */
 export async function show(app: App): Promise<void> {
-  const [sources, M] = await Promise.all([call<Source[]>("settings.vscode"), loadMonaco()]);
-  const el = page(app, sources, M);
+  const [sources, M, own] = await Promise.all([call<Source[]>("settings.vscode"), loadMonaco(), ownSnippets()]);
+  const el = page(app, sources, M, own);
   app.setPreview("Import from VS Code", el);
   el.focus();
 }

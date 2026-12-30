@@ -20,3 +20,6 @@
 .settings-row input[type="checkbox"]:checked::after { background: var(--ok); transform: translateX(14px); }
 .settings-file { margin: -8px 2px 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; user-select: text; }
 .settings-buttons { display: flex; flex: none; gap: 6px; }
+.settings-row select { flex: none; max-width: 60%; }
+p.settings-note { display: block; margin: 0; padding: 10px 12px; color: var(--soft); user-select: text; }
+.settings-note code { display: block; margin-top: 4px; font: 12px var(--mono); }

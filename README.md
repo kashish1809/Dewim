@@ -14,6 +14,8 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Markdown | Live preview with tables, highlighted code and maths |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
+| Spelling | Checks LaTeX, Markdown, BibTeX titles, text files and notebooks with the hunspell dictionaries you have installed, and suggests fixes with Ctrl+. |
+| Snippets | Your own and the project's, in VS Code's format |
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
 | Debugging | Breakpoints, stepping, the call stack, variables, values on hover and a debug console, for Python (no extra packages needed), C, C++ and Rust (with GDB) |
 | Safety | Unsaved text comes back after a crash or a power cut. Auto save, if you want it: after a pause, or when you leave a file or the window |
@@ -55,7 +57,26 @@ paru -S onlyoffice-bin                                       # edit them in ONLY
 sudo pacman -S --needed ripgrep                              # faster search, and regular expressions in it
 sudo pacman -S --needed rust-analyzer texlab clang gopls     # language servers
 sudo pacman -S --needed gdb                                  # debug C, C++ and Rust
+sudo pacman -S --needed hunspell-en_us                       # spell check (or hunspell-en_gb, hunspell-de, hunspell-fr…)
 ```
+
+### Spelling
+
+Dewim underlines words that aren't in the dictionary and leaves out commands, maths, code, links, citations, acronyms, and words with digits or capitals inside. With the cursor on the word, Ctrl+. offers what could be meant, adds the word to your dictionary or ignores it in this file.
+
+- Settings has a switch, the language, and a switch for comments in code, which is off at first.
+- Your own words are in `~/.config/dewim/dictionary.txt`, one on each line. "Edit your spelling dictionary" in the command palette opens it.
+- In Neovim, use Neovim's own spell check.
+
+### Snippets
+
+Dewim reads snippets in [VS Code's format](https://code.visualstudio.com/docs/editing/userdefinedsnippets), comments and trailing commas included. They are offered while you type, in notebook cells too. The command palette has:
+
+- **Edit snippets for this language**: yours, in `~/.config/dewim/snippets/`
+- **Edit snippets for this project**: in the folder's `.vscode/`, where VS Code finds them too
+- **Save selection as snippet…** and **Insert snippet…**
+
+Changes count as soon as you save. If a file has a mistake, Dewim says in which line.
 
 ### Office documents
 
@@ -116,6 +137,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | Ctrl+Alt+A | Open the folder in T3 Code |
 | Ctrl+T | Find a function or type in the whole project |
 | Ctrl+Shift+M | Problems |
+| Ctrl+. | Fix the problem or the misspelled word at the cursor |
 | Ctrl+F, Alt+Left | In a PDF: find, go back after a link |
 | F2, Delete | In the file list: rename, move to trash |
 | Shift+Enter | Run notebook cell |
@@ -125,14 +147,15 @@ In Neovim and the terminal, plain Ctrl keys go to them, so Ctrl+W and Ctrl+P wor
 
 ### Coming from VS Code
 
-Settings > Import… (or "Import settings and shortcuts from VS Code" in the command palette) reads your settings and keybindings from VS Code, VS Code Insiders, Code - OSS or VSCodium, Flatpak builds included. It shows what it would change before it changes anything:
+Settings > Import… (or "Import settings, shortcuts and snippets from VS Code" in the command palette) reads them from VS Code, VS Code Insiders, Code - OSS or VSCodium, Flatpak builds included. It shows what it would change before it changes anything:
 
 - Font, font size, tab size, word wrap, minimap, auto save, and the theme as Dark or Light
 - Code editor options that Monaco shares with VS Code, such as rulers, relative line numbers or how whitespace shows
 - Your shortcuts, for Dewim's own commands and for the code editor; a shortcut that VS Code gives to the editor wins while the editor has the keyboard
+- Your snippets. A snippet whose name Dewim's file already has stays as it is in Dewim
 - Start in Neovim, if you use the Neovim extension
 
-It lists what it leaves out and why: settings for one language, colour changes, terminal and file settings, extension settings, and shortcuts that are two keys in a row for Dewim's own commands. Remove, next to Import…, takes the imported editor options and shortcuts off again.
+It lists what it leaves out and why: settings for one language, colour changes, terminal and file settings, extension settings, and shortcuts that are two keys in a row for Dewim's own commands. Remove, next to Import…, takes the imported editor options and shortcuts off again, but not the snippets.
 
 ## How it's built
 
