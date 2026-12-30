@@ -89,6 +89,8 @@ class Session {
   exitCode: number | null = null;
   /** Files whose breakpoints wait until GDB has paused the program for a moment. */
   readonly changed = new Set<string>();
+  /** That pause was asked for. */
+  asked = false;
   readonly pending = new Map<number, { resolve: (body: any) => void; reject: (err: Error) => void }>();
   readonly waiting = new Map<string, (() => void)[]>();
 
@@ -215,10 +217,12 @@ export function init(app: App) {
       if (!s || s.state === "ended" || s.state === "starting") return;
       if (s.adapter !== "gdb" || s.state === "paused") return void send(s, path);
       // GDB takes breakpoints only while the program is paused: stopped() sends them and goes on.
-      const asked = s.changed.size > 0;
       s.changed.add(path);
-      if (!asked) s.request("pause", { threadId: s.threadId }).catch((err) => {
+      if (s.asked) return;
+      s.asked = true;
+      s.request("pause", { threadId: s.threadId }).catch((err) => {
         s.changed.clear();
+        s.asked = false;
         print(`Couldn't set the breakpoints: ${message(err)}\n`, "error");
       });
     }, 150));
@@ -639,11 +643,14 @@ export function init(app: App) {
   async function stopped(s: Session, body: any) {
     const reason: string = body.reason ?? "";
     s.threadId = body.threadId ?? s.threadId;
-    if (s.changed.size) {
+    if (s.asked) {
       // GDB was paused only to take new breakpoints, unless it stopped for a reason of its own.
-      const paths = [...s.changed];
-      await Promise.all(paths.map((path) => send(s, path)));
-      s.changed.clear();
+      while (s.changed.size) {
+        const paths = [...s.changed];
+        s.changed.clear(); // one that changes while these are sent goes next
+        await Promise.all(paths.map((path) => send(s, path)));
+      }
+      s.asked = false;
       if (reason === "pause" && s.state === "running") {
         return void s.request("continue", { threadId: s.threadId }).catch((err) => print(`${message(err)}\n`, "error"));
       }
