@@ -14,6 +14,7 @@
 - T3 Code for coding agents
 - Running a file with its time and memory, and CPU and memory use in the status bar
 - A debugger for Python, C, C++ and Rust
+- Interactive widgets (`ipywidgets`) in notebooks, and a table of the notebook's variables
 
 ## To check on a real desktop
 
@@ -26,5 +27,5 @@ These parts are written and tested with stand-ins, but have not run against the 
 
 ## Next
 
-- `ipywidgets` and other interactive notebook output
+- Notebook output that brings its own JavaScript, such as Plotly charts
 - Windows and macOS (the terminal is Linux only for now)

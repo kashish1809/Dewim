@@ -40,7 +40,8 @@ def _show_traceback():
 class Widget:
     traits = {"_model_module": "@jupyter-widgets/controls", "_model_name": "", "_view_name": None, "_model_module_version": "2.0.0"}
 
-    def __init__(self, **values):
+    def __init__(self, *args, **values):
+        values.update(zip(("value", "min", "max"), args))
         self.comm, self._locked, self._observers, self._clicks, self._holding = None, {}, [], [], None
         self._trait_values = {}
         for cls in reversed(type(self).__mro__):

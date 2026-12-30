@@ -30,6 +30,22 @@ jobs:
       - run: npm install -g t3 || echo "::warning::t3 could not be installed"
       - run: npm test
 
+  widgets:
+    name: Notebook widgets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: node tests/widgets.mjs # installs ipywidgets, tqdm, pandas and so on with pip
+
   core:
     name: Core tests
     runs-on: ubuntu-24.04

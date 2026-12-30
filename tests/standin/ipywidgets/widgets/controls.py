@@ -13,11 +13,11 @@ __all__ = ["Output"]
 class DOMWidget(Widget):
     traits = {"layout": Layout, "style": Style, "tooltip": None, "description": "", "disabled": False}
 
-    def __init__(self, **values):
+    def __init__(self, *args, **values):
         for name, kind in (("layout", Layout), ("style", Style)):
             if isinstance(values.get(name), dict):
                 values[name] = kind(**values[name])
-        super().__init__(**values)
+        super().__init__(*args, **values)
 
 
 def control(name, view=True, model=None, **traits):
@@ -58,6 +58,8 @@ for name in ("Box", "HBox", "VBox", "GridBox"):
 for name in ("Accordion", "Tab", "Stack"):
     control(name, children=(), titles=(), selected_index=None if name == "Accordion" else 0)
 Button.on_click = lambda self, f: self._clicks.append(f)
+for name in ("Datetime", "NaiveDatetime"):
+    control(name + "Picker", model=name, value=None, min=None, max=None)
 control("AnyWidget", _model_module="anywidget", model="Any")
 
 
@@ -108,7 +110,7 @@ class _Selection(DOMWidget):
         pairs = [o if isinstance(o, tuple) else (str(o), o) for o in options]
         self.__dict__["_options"] = [v for _, v in pairs]
         many = self._many
-        index = tuple(self._options.index(v) for v in value or ()) if many else self._options.index(value) if value is not None else values.pop("index", 0 if self._first else None)
+        index = values.pop("index", None) or tuple(self._options.index(v) for v in value or ()) if many else self._options.index(value) if value is not None else values.pop("index", 0 if self._first else None)
         super().__init__(_options_labels=tuple(k for k, _ in pairs), index=index, **values)
 
     _many, _first = False, True

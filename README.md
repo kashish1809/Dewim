@@ -10,7 +10,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Neovim | Real Neovim in a tab, with your own `~/.config/nvim` and plugins |
 | LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source, templates, word count |
 | Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim, and edit them in ONLYOFFICE with its button |
-| Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed |
+| Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed. Interactive widgets (`ipywidgets`, `interact`, `tqdm.notebook`), and a table of your variables that opens lists, arrays and DataFrames |
 | Markdown | Live preview with tables, highlighted code and maths |
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
@@ -59,6 +59,21 @@ sudo pacman -S --needed gdb                                  # debug C, C++ and 
 ### Office documents
 
 Dewim shows office documents read-only, as LibreOffice renders them. To edit one, press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
+
+### Notebooks
+
+Cells run in the `.venv` or `venv` next to the notebook or in a folder above it, otherwise in the system's Python.
+
+**Variables** in the notebook's bar shows what your cells have set. Click a name to open it: lists, dicts and objects as a tree, numpy arrays and pandas or polars DataFrames as a grid with 100 rows at a time, which you can sort and filter (`> 5`, `= Oslo`, or part of a text). Looking never changes your data, and never runs a class's own `__repr__` or properties. Sorting and filtering stop at 5 million rows or 5 seconds.
+
+**Widgets** need the `ipywidgets` package, version 8, in the same Python:
+
+```bash
+sudo pacman -S --needed python-ipywidgets    # the system's Python
+%pip install ipywidgets                      # in a cell, for a virtual environment
+```
+
+Dewim draws the standard controls itself, so widgets that bring their own JavaScript (anywidget, Plotly's FigureWidget, ipympl) show a note instead, and so do the audio, video, tags and game controller widgets. A saved notebook keeps a line of text for each widget; run the cell to use it again. Callbacks run between cells: while a cell runs, what you do with a widget waits.
 
 ### T3 Code
 
@@ -133,6 +148,7 @@ Every feature is a module in `core/src` (`handle("command", args)`) and a file i
 ```bash
 cd core && cargo test                                       # backend tests
 npm run build && npm test                                   # the app in Chrome, with the real backend
+node tests/widgets.mjs                                      # the same for widgets, with ipywidgets from pip
 cargo run --example devserver -- ../dist 1421               # after `npm run build`: Dewim in a browser
 ```
 
