@@ -1045,6 +1045,8 @@ async function start() {
   if (cli) await openFromCli(cli);
   starting = false;
   void recovery.recover();
+  // A Dewim that crashed just now keeps hold of its backups while the system writes its core dump.
+  setTimeout(recovery.recover, 10_000);
   ready();
   showRecent();
   renderTabs();
