@@ -183,14 +183,13 @@ export function init(app: App) {
   async function edit(path: string, line: number) {
     const old = pointAt(path, line);
     const input = (value: string | number | undefined, more = {}) => h("input", { value: String(value ?? ""), spellcheck: false, ...more });
-    const condition = input(old?.condition);
+    const condition = input(old?.condition, { class: "mono" });
     const hits = input(old?.hits, { type: "number", min: "1", step: "1", placeholder: "1" });
-    const log = input(old?.log);
-    const text = (e: HTMLInputElement) => (e.classList.add("mono"), e);
+    const log = input(old?.log, { class: "mono" });
     const answer = await askForm(`${old ? "Breakpoint" : "New breakpoint"} on line ${line} of ${name(path)}`, h("div", {},
-      field("Condition", text(condition), "Stops only when this is true, for example: count > 10"),
+      field("Condition", condition, "Stops only when this is true, for example: count > 10"),
       field("Hit count", hits, "Stops from this hit on. Hits where the condition is false don't count."),
-      field("Message", text(log), "Writes this to the debug console instead of stopping. {count} shows a value.")),
+      field("Message", log, "Writes this to the debug console instead of stopping. {count} shows a value.")),
     old ? "Save" : "Add", () => options({ condition: condition.value, hits: Number(hits.value), log: log.value }));
     if (!answer) return;
     // It may have moved or gone while the question was open.

@@ -4,6 +4,7 @@
 #[macro_use]
 pub mod json;
 pub mod cli;
+pub mod commands;
 pub mod debug;
 pub mod desktop_app;
 pub mod files;
@@ -49,6 +50,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
     let (module, name) = cmd.split_once('.').ok_or("bad command name")?;
     match module {
         "cli" => cli::handle(name, args),
+        "commands" => commands::handle(name, args),
         "debug" => debug::handle(name, args),
         "files" => files::handle(name, args),
         "git" => git::handle(name, args),
