@@ -305,7 +305,7 @@ class Debugger(bdb.Bdb):
 
     def user_line(self, frame):
         filename = frame.f_code.co_filename
-        if filename.startswith("<dewim"):
+        if filename.startswith("<dewim") and not (self.waiting and filename == self.main):
             return
         reason = "step"
         if self.waiting:
@@ -497,11 +497,14 @@ def main():
     threading.Thread(target=reader, daemon=True).start()
     threading.Thread(target=pump, daemon=True).start()
     launch = handshake()
-    path = os.path.abspath(launch["program"])
     if launch.get("cwd"):
         os.chdir(launch["cwd"])
-    with tokenize.open(path) as f:
-        source = f.read()
+    if launch.get("code"):  # Dewim's own code, which runs a test
+        path, source = "<dewim-test>", launch["code"]
+    else:
+        path = os.path.abspath(launch["program"])
+        with tokenize.open(path) as f:
+            source = f.read()
 
     # As if run with "python path": the program owns __main__.
     import __main__

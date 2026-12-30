@@ -21,6 +21,7 @@ pub mod search;
 pub mod settings;
 pub mod system;
 pub mod t3code;
+pub mod testing;
 pub mod trust;
 pub mod vscode;
 pub mod watch;
@@ -71,6 +72,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
         "settings" => settings::handle(name, args),
         "system" => system::handle(name, args),
         "t3code" => t3code::handle(name, args),
+        "testing" => testing::handle(name, args),
         "trust" => trust::handle(name, args),
         "watch" => watch::handle(name, args),
         _ => Err(format!("unknown command {cmd}")),
@@ -88,6 +90,7 @@ pub fn shutdown() {
     pty::shutdown();
     run::shutdown();
     t3code::shutdown();
+    testing::shutdown();
     watch::shutdown();
 }
 

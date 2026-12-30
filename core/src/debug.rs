@@ -3,7 +3,7 @@
 //! debug_adapter.py, which needs only python3. C, C++ and Rust files are built
 //! with debug information and run under GDB's own adapter (GDB 14 or newer).
 
-use crate::{files, jupyter, lsp, run, Json, Res};
+use crate::{files, jupyter, lsp, run, testing, Json, Res};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -41,7 +41,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
-        "start" => start(&fs::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?),
+        "start" => start(&fs::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?, a.get("test")),
         "send" => {
             let msg = a.get("message");
             if !matches!(msg, Json::Obj(_)) {
@@ -74,8 +74,8 @@ fn find(id: i64) -> Option<Arc<Session>> {
 
 /// {id, adapter, launch, compiled_ms, log}. The frontend sends `launch` as the
 /// arguments of the launch request. `id` is null when the program doesn't
-/// compile; `log` says why.
-fn start(path: &Path) -> Res {
+/// compile; `log` says why. `test` picks tests of a Python file to debug instead.
+fn start(path: &Path, test: &Json) -> Res {
     let file = path.to_string_lossy().into_owned();
     let dir = path.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
@@ -83,7 +83,8 @@ fn start(path: &Path) -> Res {
     let (mut cmd, adapter, launch, compiled_ms, log) = if ext == "py" {
         let mut cmd = Command::new(jupyter::find_python(path));
         cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8");
-        (cmd, "python", obj! { "program" => file, "cwd" => dir.clone() }, Json::Null, String::new())
+        let launch = if test.is_null() { obj! { "program" => file, "cwd" => dir.clone() } } else { testing::python_launch(test)? };
+        (cmd, "python", launch, Json::Null, String::new())
     } else {
         let plan = run::prepare_debug(path)?;
         let log = plan.get("log").as_str().unwrap_or("").to_owned();
@@ -253,6 +254,12 @@ mod tests {
     fn stop_with(path: &Path, points: Vec<Json>, line: i64) -> (Client, Vec<(String, String)>, Json) {
         let rx = crate::test_events();
         let started = handle("start", &obj! { "path" => path.to_string_lossy().into_owned() }).unwrap();
+        let launch = started.get("launch").clone();
+        drive(rx, started, launch, path, points, line)
+    }
+
+    /// Launches a session, sets breakpoints and waits for the stop at `line`.
+    fn drive(rx: Receiver<(String, Json)>, started: Json, launch_with: Json, path: &Path, points: Vec<Json>, line: i64) -> (Client, Vec<(String, String)>, Json) {
         let id = started.get("id").as_i64().unwrap_or_else(|| panic!("didn't build: {started:?}"));
         let mut c = Client { id, seq: 0, events: rx };
         c.request("initialize", obj! { "adapterID" => "dewim", "linesStartAt1" => true, "columnsStartAt1" => true, "pathFormat" => "path" });
@@ -266,7 +273,7 @@ mod tests {
         }
         // Adapters answer the launch request before or after configurationDone,
         // and before or after the first stop: note it whenever it comes.
-        let launch = c.send("launch", started.get("launch").clone());
+        let launch = c.send("launch", launch_with);
         let mut launched = false;
         let is_launch = |m: &Json| m.get("type").as_str() == Some("response") && m.get("request_seq").as_i64() == Some(launch);
         let is_event = |m: &Json, name: &str| m.get("type").as_str() == Some("event") && m.get("event").as_str() == Some(name);
@@ -380,6 +387,27 @@ mod tests {
         let log = vec![obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" }];
         c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
         assert_eq!(finish(c), "é 18 <NameError: name 'd2' is not defined>\né 19 <NameError: name 'd2' is not defined>\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn python_debugs_a_test() {
+        let dir = folder("py-test");
+        let path = dir.join("test_a.py");
+        fs::write(&path, "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        n = 1\n        print('a')\n\n    def test_b(self):\n        n = 2\n        print('b')\n").unwrap();
+        let file = path.to_string_lossy().into_owned();
+        let names = vec!["T", "test_b"].into_iter().map(Json::from).collect::<Vec<_>>();
+        let test = obj! { "dir" => dir.to_string_lossy().into_owned(), "file" => file.clone(), "names" => names };
+        assert!(handle("start", &obj! { "path" => file.clone(), "test" => test.clone() }).unwrap_err().contains("trusted"));
+        // What trust allows, with the launch it leads to.
+        let ask = obj! { "do" => "run", "items" => vec![Json::Arr(vec![file.into(), test.get("names").clone()])] };
+        let rx = crate::test_events();
+        let started = start(&path, &Json::Null).unwrap();
+        let launch = obj! { "code" => include_str!("testing/python.py"), "args" => vec![ask.to_string()], "cwd" => dir.to_string_lossy().into_owned() };
+        let (c, vars, _) = drive(rx, started, launch, &path, vec![obj! { "line" => 5 }, obj! { "line" => 10 }], 10);
+        assert!(has(&vars, "n", "2"), "{vars:?}");
+        let output = finish(c);
+        assert!(output.contains("b\n") && !output.contains("a\n"), "{output}");
         fs::remove_dir_all(dir).unwrap();
     }
 
