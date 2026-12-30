@@ -57,7 +57,7 @@ impl Gh {
         match cmd {
             "repo" => self.json(&[
                 "repo", "view", repo, "--json",
-                "nameWithOwner,isFork,parent,defaultBranchRef,mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed,viewerDefaultMergeMethod,viewerPermission,hasIssuesEnabled",
+                "nameWithOwner,isFork,parent,defaultBranchRef,mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed,viewerDefaultMergeMethod,viewerPermission",
             ]),
             "list" => self.list(kind()?, repo, a),
             "issue" => self.json(&["issue", "view", &number()?, "--repo", repo, "--json", SHOWN]),

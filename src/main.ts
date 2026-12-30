@@ -19,6 +19,7 @@ import * as trust from "./trust";
 import * as search from "./search";
 import * as git from "./git";
 import * as graph from "./graph";
+import * as github from "./github";
 import * as terminal from "./terminal";
 import * as debug from "./debug";
 import * as pdf from "./pdf";
@@ -558,7 +559,7 @@ const app: App = {
   },
 };
 
-const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", debug: "bug", outline: "outline" };
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", github: "pr", debug: "bug", outline: "outline" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
@@ -906,7 +907,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, graph, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
+  for (const feature of [files, search, git, graph, github, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
