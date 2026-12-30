@@ -17,7 +17,10 @@ function show<T>(message: string, body: HTMLElement | null, okLabel: string, res
           h("button", { class: "primary", value: "ok" }, okLabel))),
     );
     // Keep shortcuts and editor keys out of the dialog.
-    dialog.addEventListener("keydown", (e) => e.stopPropagation());
+    dialog.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && e.ctrlKey) dialog.querySelector<HTMLElement>("button[value=ok]")!.click();
+    });
     dialog.onclose = () => {
       dialog.remove();
       before?.focus();
@@ -25,12 +28,15 @@ function show<T>(message: string, body: HTMLElement | null, okLabel: string, res
     };
     document.body.append(dialog);
     dialog.showModal();
-    (body ?? dialog.querySelector<HTMLElement>("button[value=ok]")!).focus();
+    dialog.querySelector<HTMLElement>("input:not([type=radio]), input:checked, textarea, select, button[value=ok]")!.focus();
   });
 }
 
 /** Ask a yes/no question. */
 export const ask = (message: string, okLabel = "OK") => show(message, null, okLabel, () => true, false);
+
+/** Ask with fields of your own; null when cancelled. Ctrl+Enter answers too, for fields with several lines. */
+export const askForm = <T>(message: string, fields: HTMLElement, okLabel: string, result: () => T) => show<T | null>(message, fields, okLabel, result, null);
 
 /** Ask for a line of text; null when cancelled. */
 export function askText(message: string, initial = "", okLabel = "OK"): Promise<string | null> {

@@ -222,9 +222,15 @@ body.resizing iframe { pointer-events: none; }
 /* Questions */
 dialog.ask { width: min(420px, 90vw); padding: 20px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); font-size: 14px; }
 dialog.ask::backdrop { background: #0009; }
-dialog.ask p { margin-bottom: 14px; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+dialog.ask p { max-height: 50vh; margin-bottom: 14px; overflow: auto; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; text-wrap: pretty; }
 dialog.ask input { width: 100%; }
 dialog.ask footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+/* Right-click menus (src/menu.ts) */
+.menu { position: fixed; z-index: 50; min-width: 210px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+.menu button { display: flex; justify-content: space-between; gap: 24px; width: 100%; min-height: 30px; padding: 4px 10px; background: none; border: 0; border-radius: 6px; font-weight: 400; }
+.menu button:hover, .menu button:focus { background: var(--selected); outline: none; }
+.menu .keys { color: var(--muted); font-size: 12px; }
 
 /* Whether to trust a folder (src/trust.ts) */
 dialog.trust {
