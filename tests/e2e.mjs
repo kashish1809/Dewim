@@ -721,6 +721,15 @@ await check("Asks an agent about selected code from Monaco's menu", async () => 
   if (!asked.startsWith("What is this?\n\nFile: b.txt, line") || !asked.includes("second")) throw new Error(asked);
 });
 
+await check("An SSH address can't be an option for ssh", async () => {
+  await page.keyboard.press("Control+Shift+p");
+  await page.keyboard.type("folder over ssh");
+  await page.keyboard.press("Enter");
+  await page.locator("dialog.ask input").fill("-oProxyCommand=id");
+  await page.keyboard.press("Enter");
+  await page.locator(".toast", { hasText: "isn't an address" }).waitFor();
+});
+
 await check("No script errors", async () => {
   if (problems.length) throw new Error([...new Set(problems)].join(" | "));
 });

@@ -1,0 +1,51 @@
+name: Folders over SSH
+
+on:
+  push:
+    branches: [main, next]
+    paths:
+      - core/src/ssh.rs
+      - core/src/ssh/**
+      - src/remote.ts
+      - src/remote.css
+      - tests/ssh.mjs
+      - .github/workflows/ssh.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssh-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ssh:
+    name: Folders over SSH
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server sshfs ripgrep
+      # Another user on this computer stands for the other computer.
+      - run: |
+          sudo useradd --create-home --shell /bin/bash far
+          mkdir -p -m 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          sudo install -d -m 700 -o far -g far /home/far/.ssh
+          sudo install -m 600 -o far -g far ~/.ssh/id_ed25519.pub /home/far/.ssh/authorized_keys
+          sudo systemctl start ssh
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - run: node tests/ssh.mjs far@localhost
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ssh-*.png
+          if-no-files-found: ignore
