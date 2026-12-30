@@ -9,6 +9,9 @@ import type * as Render from "./markdown-render";
 import { loadRenderer } from "./markdown";
 import { h, type App, type EditableFile, type View } from "./types";
 import { saveFile } from "./save";
+import { join, OutputArea, receive, useRenderer, type Output, type Shown, type Text } from "./notebook-outputs";
+import { Variables } from "./notebook-vars";
+import type { CommEvent, Widgets } from "./notebook-widgets";
 import { ask } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
 import { duration } from "./run";
@@ -18,18 +21,6 @@ import { whenChanged } from "./watch";
 /** Set before the first notebook opens. */
 let render: typeof Render;
 
-type Text = string | string[];
-interface Output {
-  output_type: string;
-  name?: string;
-  text?: Text;
-  data?: Record<string, any>;
-  metadata?: Record<string, unknown>;
-  execution_count?: number | null;
-  ename?: string;
-  evalue?: string;
-  traceback?: string[];
-}
 interface CellData {
   cell_type: string;
   source: Text;
@@ -50,14 +41,9 @@ interface Notebook {
 /** Cells are no files, but features such as the spell checker need to know whose they are: the path is the notebook's. */
 export const CELL = "notebook-cell";
 
-const join = (t: Text | undefined) => (Array.isArray(t) ? t.join("") : t ?? "");
 /** Text as Jupyter saves it: a list of lines that keep their line breaks. */
 const lines = (t: string) => t.match(/[^\n]*\n|[^\n]+/g) ?? [];
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
-
-/** Plain text of terminal output: no colour codes, and "\r" overwrites the line. */
-const plain = (t: string) =>
-  t.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r+\n/g, "\n").replace(/[^\n]*\r(?=[^\n])/g, "");
 
 function parse(text: string): Notebook {
   if (!text.trim()) {
@@ -70,36 +56,6 @@ function parse(text: string): Notebook {
   return nb;
 }
 
-// ---------- Outputs ----------
-
-function renderOutput(out: Output, dir: string): HTMLElement {
-  const pre = (text: string, cls = "") => h("pre", { class: `notebook-text ${cls}` }, plain(text));
-  if (out.output_type === "stream") return pre(join(out.text), out.name === "stderr" ? "notebook-stderr" : "");
-  if (out.output_type === "error") {
-    return pre((out.traceback ?? []).join("\n") || `${out.ename}: ${out.evalue}`, "notebook-error");
-  }
-  const data = out.data ?? {};
-  const get = (mime: string) => (typeof data[mime] === "string" || Array.isArray(data[mime]) ? join(data[mime]) : "");
-  const alt = get("text/plain") || "Output image";
-  if (get("text/html")) {
-    const el = h("div", { class: "notebook-html" });
-    el.append(render.safeHtml(get("text/html"), dir));
-    // Script-only output (interactive charts) has nothing left to show, so use its text.
-    if (el.textContent?.trim() || el.querySelector("img")) return el;
-  }
-  if (get("text/markdown")) return render.renderMarkdown(get("text/markdown"), dir);
-  for (const mime of ["image/png", "image/jpeg"]) {
-    const b64 = get(mime).replace(/\s/g, "");
-    if (b64 && /^[\w+/]+=*$/.test(b64)) return h("img", { src: `data:${mime};base64,${b64}`, alt });
-  }
-  if (get("image/svg+xml")) {
-    // Inside <img>, SVG can't run scripts or load anything.
-    return h("img", { src: "data:image/svg+xml," + encodeURIComponent(get("image/svg+xml")), alt });
-  }
-  if (get("text/latex")) return render.renderMarkdown(get("text/latex"), dir);
-  return pre(get("text/plain") || `[${Object.keys(data).join(", ") || "Empty output"}]`);
-}
-
 // ---------- Cells ----------
 
 let nextUid = 1;
@@ -108,12 +64,16 @@ class Cell {
   readonly uid = nextUid++;
   readonly el = h("div", { class: "notebook-cell", tabIndex: -1 });
   readonly count = h("span", { class: "notebook-count" });
+  /** Names the last run, for the output that belongs to it. */
+  token = "";
   private body = h("div", { class: "notebook-body" });
-  private outEl = h("div", { class: "notebook-outputs" });
+  private area: OutputArea;
   private editor: monaco.editor.IStandaloneCodeEditor | null = null;
 
-  constructor(readonly data: CellData, private path: string, private dir: string, private changed: () => void, tools: HTMLElement) {
-    this.el.append(this.count, h("div", { class: "notebook-main" }, tools, this.body, this.outEl));
+  constructor(readonly data: CellData, private path: string, private dir: string, private changed: () => void, tools: HTMLElement,
+    widget: (id: string, fallback: HTMLElement, cell: () => string) => Shown) {
+    this.area = new OutputArea(dir, (id, fallback) => widget(id, fallback, () => this.token));
+    this.el.append(this.count, h("div", { class: "notebook-main" }, tools, this.body, this.area.el));
     this.render();
   }
 
@@ -193,7 +153,7 @@ class Cell {
   }
 
   renderOutputs() {
-    this.outEl.replaceChildren(...(this.data.outputs ?? []).map((o) => renderOutput(o, this.dir)));
+    this.area.draw(this.data.outputs ?? []);
   }
 
   clearOutputs() {
@@ -202,18 +162,18 @@ class Cell {
   }
 
   addOutput(out: Output) {
-    const list = (this.data.outputs ??= []);
-    const last = list[list.length - 1];
-    if (out.output_type === "stream" && last?.output_type === "stream" && last.name === out.name) {
-      const text = join(out.text);
-      last.text = join(last.text) + text;
-      if (/[\r\x1b]/.test(last.text)) this.outEl.lastElementChild?.replaceWith(renderOutput(last, this.dir));
-      else this.outEl.lastElementChild?.append(text);
-    } else {
-      list.push(out);
-      this.outEl.append(renderOutput(out, this.dir));
-    }
+    this.area.add((this.data.outputs ??= []), out);
     this.changed();
+  }
+
+  updateDisplay(displayId: string, out: Output) {
+    if (this.area.update(this.data.outputs ?? [], displayId, out)) this.changed();
+  }
+
+  /** The cell is gone from the screen. */
+  close() {
+    this.closeEditor();
+    this.area.dispose();
   }
 
   closeEditor() {
@@ -245,11 +205,24 @@ class NotebookView implements View {
   private runs = 0;
   private closed = false;
   private unlisten: (() => void)[];
+  /** The last message on its way to Python. They go one by one, so that they stay in order. */
+  private sending: Promise<unknown> = Promise.resolve();
+  /** Loaded with the first widget. */
+  private widgets: Promise<Widgets> | null = null;
+  /** Whether Python is working on something a widget sent. */
+  private callback = false;
+  private vars: Variables;
+  private varsButton: HTMLButtonElement;
+  private asks = new Map<number, { resolve(result: any): void; reject(err: Error): void }>();
+  private asked = 0;
 
   /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
   constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
     this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
     const button = (name: IconName, text: string, title: string, onclick: () => void, kind = "flat") => h("button", { class: kind, title, onclick }, icon(name, 15), h("span", {}, text));
+    this.vars = new Variables(app, (question) => this.ask(question), () => this.toggleVars());
+    this.varsButton = button("table", "Variables", "Show the variables under the cells", () => this.toggleVars());
+    this.el.addEventListener("focusin", () => (current = this));
     this.el.append(
       h("div", { class: "bar notebook-bar" },
         button("play", "Run", "Run this cell (Shift+Enter)", () => this.active && this.run(this.active), ""),
@@ -258,6 +231,7 @@ class NotebookView implements View {
         button("restart", "Restart", "Restart Python and forget all variables", () => this.restart()),
         button("code", "Code", "Add a code cell below", () => this.add("code")),
         button("text", "Text", "Add a Markdown cell below", () => this.add("markdown")),
+        this.varsButton,
         this.state),
       this.list,
     );
@@ -266,8 +240,37 @@ class NotebookView implements View {
     if (this.cells[0]) this.select(this.cells[0]);
 
     this.unlisten = [
-      on("jupyter-output", (e: { id: number; cell: string; output: Output }) => {
-        if (e.id === this.kernel && e.cell === this.running?.token) this.running.cell.addOutput(e.output);
+      on("jupyter-output", (e: { id: number; cell: string; output: Output; clear?: boolean; to?: string }) => {
+        if (e.id !== this.kernel) return;
+        const { out, displayId } = receive(e.output);
+        if (out.output_type === "update_display_data") {
+          this.cells.forEach((c) => c.updateDisplay(displayId!, out));
+          this.widgets?.then((w) => w.updateDisplay(displayId!, out));
+          return;
+        }
+        if (e.to) return void this.widgets?.then((w) => w.output(e.to!, out, !!e.clear));
+        // Also after the run: threads go on, and widgets call back.
+        const cell = this.cells.find((c) => c.token === e.cell);
+        if (e.clear) cell?.clearOutputs();
+        cell?.addOutput(out);
+      }),
+      on("jupyter-clear", (e: { id: number; cell: string; to?: string }) => {
+        if (e.id !== this.kernel) return;
+        if (e.to) this.widgets?.then((w) => w.clear(e.to!));
+        else this.cells.find((c) => c.token === e.cell)?.clearOutputs();
+      }),
+      on("jupyter-comm", (e: CommEvent & { id: number }) => {
+        if (e.id !== this.kernel) return;
+        this.widgets ??= this.loadWidgets();
+        this.widgets.then((w) => w.handle(e));
+        if (e.kind === "done") this.vars.refresh();
+      }),
+      on("jupyter-reply", (e: { id: number; req: number; result?: unknown; error?: string }) => {
+        if (e.id !== this.kernel) return;
+        const ask = this.asks.get(e.req);
+        this.asks.delete(e.req);
+        if (e.error) ask?.reject(new Error(e.error));
+        else ask?.resolve(e.result);
       }),
       on("jupyter-done", (e: { id: number; cell: string; count: number; ok: boolean; ms: number | null }) => {
         if (e.id !== this.kernel || e.cell !== this.running?.token) return;
@@ -283,6 +286,7 @@ class NotebookView implements View {
         if (e.id !== this.kernel) return;
         this.kernel = null;
         this.halt();
+        this.gone();
         this.state.textContent = "Python stopped";
         app.toast("Python stopped. Run a cell to start it again.", "error");
       }),
@@ -301,7 +305,7 @@ class NotebookView implements View {
       act("down", "Move down", () => this.move(cell, 1)),
       act("swap", "Switch between code and Markdown", () => this.toggleType(cell)),
       act("trash", "Delete cell", () => this.remove(cell)));
-    const cell: Cell = new Cell(data, this.path, this.dir, () => this.changed(), tools);
+    const cell: Cell = new Cell(data, this.path, this.dir, () => this.changed(), tools, (...widget) => this.widget(...widget));
     cell.el.addEventListener("focusin", () => this.select(cell));
     cell.el.addEventListener("mousedown", () => this.select(cell));
     // Capture phase, so these win over the code editor's own keys.
@@ -309,7 +313,13 @@ class NotebookView implements View {
     return cell;
   }
 
+  private drop(cell: Cell) {
+    cell.close();
+    if (cell.token && this.kernel !== null) this.send({ forget: cell.token }).catch(() => {}); // so Python lets go of its widgets
+  }
+
   private key(e: KeyboardEvent, cell: Cell) {
+    if ((e.target as HTMLElement).closest(".widget")) return;
     const inside = e.target !== cell.el;
     if (e.key === "Enter" && (e.shiftKey || e.ctrlKey) && !e.altKey) {
       this.run(cell);
@@ -368,6 +378,7 @@ class NotebookView implements View {
     this.queue = this.queue.filter((c) => c !== cell);
     const d = cell.data;
     if (cell.isCode) {
+      if (cell.token && this.kernel !== null) this.send({ forget: cell.token }).catch(() => {});
       d.cell_type = "markdown";
       delete d.outputs;
       delete d.execution_count;
@@ -387,7 +398,7 @@ class NotebookView implements View {
     const at = this.cells.indexOf(cell);
     this.queue = this.queue.filter((c) => c !== cell);
     this.cells.splice(at, 1);
-    cell.closeEditor();
+    this.drop(cell);
     cell.el.remove();
     this.active = null;
     const next = this.cells[at] ?? this.cells[at - 1];
@@ -417,6 +428,7 @@ class NotebookView implements View {
     if (this.running || this.starting || this.closed) return;
     if (!this.queue.length) {
       if (this.kernel !== null) this.state.textContent = "Python ready";
+      this.vars.setBusy(false);
       return;
     }
     try {
@@ -426,12 +438,14 @@ class NotebookView implements View {
       }
       const cell = this.queue.shift();
       if (!cell || this.closed) return;
-      this.running = { cell, token: `${cell.uid}:${++this.runs}` };
+      cell.token = `${cell.uid}:${++this.runs}`;
+      this.running = { cell, token: cell.token };
       this.state.textContent = "Running…";
+      this.vars.setBusy(true);
       cell.clearOutputs();
       cell.setCount("*");
       this.changed();
-      await call("jupyter.run", { id: this.kernel, cell: this.running.token, code: cell.source });
+      await this.send({ cell: cell.token, code: cell.source });
     } catch (err) {
       this.starting = null;
       this.halt();
@@ -445,7 +459,69 @@ class NotebookView implements View {
     const k = await call<{ id: number; python: string; version: string }>("jupyter.start", { path: this.path });
     if (this.closed) return void call("jupyter.stop", { id: k.id }).catch(() => {});
     this.kernel = k.id;
+    this.vars.refresh();
     this.state.title = `Python ${k.version} (${k.python})`;
+  }
+
+  private send(message: Record<string, unknown>): Promise<unknown> {
+    const id = this.kernel;
+    const sent = this.sending.then(() => call("jupyter.send", { id, message }));
+    this.sending = sent.catch(() => {});
+    return sent;
+  }
+
+  /** Ask Python about the variables. It answers between cells. */
+  private ask<T>(vars: Record<string, unknown>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      if (this.kernel === null) return reject(new Error("Python isn't running. Run a cell to see its variables."));
+      const req = ++this.asked;
+      this.asks.set(req, { resolve, reject });
+      this.send({ vars, req }).catch((err) => {
+        this.asks.delete(req);
+        reject(err);
+      });
+    });
+  }
+
+  /** Python and all it knew are gone. */
+  private gone() {
+    this.widgets?.then((w) => w.reset());
+    this.asks.forEach((a) => a.reject(new Error("Python stopped.")));
+    this.asks.clear();
+    this.vars.clear();
+  }
+
+  toggleVars() {
+    const show = !this.vars.el.isConnected;
+    if (show) this.el.append(this.vars.el);
+    else this.vars.el.remove();
+    this.varsButton.classList.toggle("on", show);
+    this.varsButton.setAttribute("aria-pressed", String(show));
+    if (show && this.kernel === null) this.vars.clear();
+    else if (show) this.vars.setBusy(!!this.running);
+    else if (this.el.isConnected) this.varsButton.focus();
+  }
+
+  private async loadWidgets(): Promise<Widgets> {
+    const { Widgets } = await import("./notebook-widgets");
+    return new Widgets({
+      dir: this.dir,
+      send: (message) => this.send(message),
+      area: (cell) => new OutputArea(this.dir, (id, fallback) => this.widget(id, fallback, cell)),
+      busy: (on) => {
+        this.callback = on;
+        if (this.kernel !== null && !this.running && !this.starting) this.state.textContent = on ? "Running…" : "Python ready";
+      },
+    });
+  }
+
+  /** Where a cell shows a widget: the live one, or `fallback` when Python doesn't have it. */
+  private widget(id: string, fallback: HTMLElement, cell: () => string): Shown {
+    const el = h("div", { class: "notebook-widget" }, fallback);
+    let closed = false;
+    let unmount: (() => void) | null = null;
+    this.widgets?.then((w) => { if (!closed) unmount = w.mount(el, id, cell); });
+    return { el, dispose: () => { closed = true; unmount?.(); } };
   }
 
   private clearQueue() {
@@ -460,13 +536,14 @@ class NotebookView implements View {
 
   private interrupt() {
     this.clearQueue();
-    if (this.kernel === null || !this.running) return;
+    if (this.kernel === null || (!this.running && !this.callback)) return;
     call("jupyter.interrupt", { id: this.kernel }).catch((err) => this.app.toast(message(err), "error"));
   }
 
   private async restart() {
     if (this.kernel === null || this.starting) return;
     this.halt();
+    this.gone();
     this.state.textContent = "Restarting Python…";
     try {
       await (this.starting = call("jupyter.restart", { id: this.kernel }));
@@ -477,6 +554,7 @@ class NotebookView implements View {
       this.app.toast(message(err), "error");
     }
     this.starting = null;
+    if (this.kernel !== null) this.vars.refresh();
     this.next();
   }
 
@@ -545,7 +623,7 @@ class NotebookView implements View {
     }
     this.cells = nb.cells.map((c) => same.get(JSON.stringify(c))?.shift() ?? this.makeCell(c));
     arrange(this.list, this.cells.map((c) => c.el));
-    for (const c of old) if (!this.cells.includes(c)) c.closeEditor();
+    for (const c of old) if (!this.cells.includes(c)) this.drop(c);
     this.list.scrollTop = scroll;
     const active = this.active && this.cells.includes(this.active) ? this.active : this.cells[Math.min(at, this.cells.length - 1)];
     if (active) this.select(active);
@@ -557,13 +635,22 @@ class NotebookView implements View {
 
   dispose() {
     this.closed = true;
+    if (current === this) current = null;
     this.unlisten.forEach((f) => f());
-    this.cells.forEach((c) => c.closeEditor());
+    this.cells.forEach((c) => c.close());
+    this.asks.clear();
     if (this.kernel !== null) call("jupyter.stop", { id: this.kernel }).catch(() => {});
   }
 }
 
+/** The notebook that was used last. */
+let current: NotebookView | null = null;
+
 export function init(app: App): void {
+  app.addCommand({ id: "notebook.variables", title: "Notebook: show or hide the variables", run: () => {
+    if (current?.el.isConnected) current.toggleVars();
+    else app.toast("Open a notebook first.");
+  } });
   app.addViewer(
     (path) => /\.ipynb$/i.test(path),
     async (path) => {
@@ -571,6 +658,7 @@ export function init(app: App): void {
       const text = await call<string>("files.read", { path });
       // Code cells are Monaco editors, and text cells are Markdown.
       [, render] = await Promise.all([loadMonaco(), loadRenderer()]);
+      useRenderer(render);
       return new NotebookView(app, path, parse(text), mtime);
     },
   );

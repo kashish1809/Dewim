@@ -18,6 +18,7 @@
 - Replace in files, with a preview and undo
 - Spell check with the hunspell dictionaries, for LaTeX, Markdown, BibTeX, text and notebooks
 - Snippets of your own and of a project, in VS Code's format
+- Interactive widgets (`ipywidgets`) in notebooks, and a table of the notebook's variables
 
 ## To check on a real desktop
 
@@ -31,5 +32,5 @@ These parts are written and tested with stand-ins, but have not run against the 
 
 ## Next
 
-- `ipywidgets` and other interactive notebook output
+- Notebook output that brings its own JavaScript, such as Plotly charts
 - Windows and macOS (the terminal is Linux only for now)

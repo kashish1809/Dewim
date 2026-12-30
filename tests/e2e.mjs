@@ -3,7 +3,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 
 const dir = mkdtempSync(join(tmpdir(), "dewim-e2e-"));
@@ -181,6 +181,38 @@ if (existsSync("/usr/share/hunspell/en_US.dic")) {
     await page.locator(".tab.active .close").click();
   });
 } else console.log("skip  Spell check (hunspell-en-us isn't installed)");
+
+await check("Notebook widgets and the variable table", async () => {
+  // tests/widgets.mjs has the real ipywidgets; this one needs no packages.
+  writeFileSync(file("widgets.ipynb"), JSON.stringify({
+    cells: [`import sys; sys.path.insert(0, ${JSON.stringify(resolve("tests/standin"))})
+import ipywidgets as w
+data = {"list": [1, 2, 3]}
+@w.interact(n=5)
+def show(n): global last; last = n * 111; print("n is", n)`].map((source) => ({ cell_type: "code", execution_count: null, metadata: {}, outputs: [], source })),
+    metadata: {}, nbformat: 4, nbformat_minor: 4,
+  }));
+  await node("widgets.ipynb").click();
+  await page.locator(".tab.active", { hasText: "widgets.ipynb" }).waitFor();
+  const book = page.locator(".notebook:visible");
+  await book.locator(".view-line").first().click();
+  await page.keyboard.press("Control+Enter");
+  const shown = book.locator(".widget-output");
+  await until("the first output", async () => (await shown.count()) === 1 && (await shown.innerText()).includes("n is 5"));
+  await book.getByRole("button", { name: "Variables" }).click();
+  const value = (name) => book.locator(".notebook-vars tbody tr", { has: page.locator(`[data-key="${name}"]`) }).locator(".value");
+  await until("the variables", async () => (await value("data").count()) === 1 && (await value("last").innerText()) === "555");
+  await book.locator(".widget-track input").focus();
+  await page.keyboard.press("ArrowRight");
+  await until("the new output", async () => (await shown.innerText()).trim() === "n is 6");
+  await until("the new value", async () => (await value("last").innerText()) === "666");
+  await book.locator('.notebook-vars [data-key="data"]').click();
+  await book.locator(".notebook-vars-parts .row", { hasText: "'list'" }).click();
+  await until("the parts of the list", async () => (await book.locator(".notebook-vars-parts .row").count()) === 4);
+  await page.keyboard.press("Control+s");
+  await until("the save", () => onDisk("widgets.ipynb").includes("widget-view+json"));
+  await page.locator(".tab.active .close").click();
+});
 
 await check("Split editor shows one file on both sides", async () => {
   await node("b.txt").click();

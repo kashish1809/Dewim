@@ -1,0 +1,52 @@
+.notebook-vars { flex: none; position: relative; display: flex; flex-direction: column; height: 260px; outline: none; border-top: 1px solid var(--border); }
+.notebook-vars > .grip { position: absolute; z-index: 6; inset: -5px 0 auto; }
+.notebook-vars h3 { min-width: 0; overflow: hidden; padding: 0 4px; font-size: 13px; font-weight: 600; text-overflow: ellipsis; color: var(--text); }
+.notebook-vars-about { font-size: 12px; }
+.notebook-vars-state { margin-left: auto; padding: 0 8px; font-size: 12px; }
+.notebook-vars > .bar input { width: 180px; min-width: 60px; min-height: 28px; }
+.notebook-vars-back .icon { transform: rotate(180deg); }
+.notebook-vars-body { flex: 1; min-height: 0; overflow: auto; }
+.notebook-vars-body.busy { opacity: 0.6; }
+.notebook-vars-body > .notebook-text, .notebook-vars-body > img { margin: 12px; padding: 0; }
+.notebook-vars-body > img { max-width: calc(100% - 24px); background: #fff; border-radius: var(--round-s); }
+
+.notebook-vars-table { width: 100%; table-layout: fixed; border-collapse: collapse; font: 12.5px var(--mono); }
+.notebook-vars-table th { position: sticky; top: 0; z-index: 1; padding: 4px; background: var(--panel); text-align: left; }
+.notebook-vars-table th:nth-child(1) { width: 20%; }
+.notebook-vars-table th:nth-child(2) { width: 20%; }
+.notebook-vars-table th:nth-child(3) { width: 16%; }
+.notebook-vars-table th:last-child { width: 70px; }
+.notebook-vars-table th button { min-height: 24px; padding: 0 8px; color: var(--muted); font: 500 12px "Inter Variable", "Inter", sans-serif; }
+.notebook-vars-table td { overflow: hidden; padding: 0 12px; color: var(--soft); text-overflow: ellipsis; white-space: nowrap; }
+.notebook-vars-table td:first-child, .notebook-vars-table td:last-child { padding: 0 4px; }
+.notebook-vars-table td button.flat { max-width: 100%; min-height: 26px; justify-content: flex-start; padding: 0 8px; background: none; color: var(--text); font: inherit; }
+.notebook-vars-table .value { cursor: pointer; }
+.notebook-vars-table tbody tr:hover { background: var(--hover); }
+.notebook-vars-table td:last-child span { display: flex; opacity: 0; }
+.notebook-vars-table tr:is(:hover, :focus-within) td:last-child span { opacity: 1; }
+
+.notebook-vars-parts > button { margin: 2px 0 2px 24px; }
+.notebook-vars-parts .row { min-height: 25px; padding-top: 1px; padding-bottom: 1px; border-radius: 0; font: 12.5px var(--mono); }
+.notebook-vars-parts .icon-chevron { transition: transform 0.12s; }
+.notebook-vars-parts [aria-expanded="true"] > .icon-chevron { transform: rotate(90deg); }
+.notebook-vars-leaf { flex: none; width: 12px; }
+.notebook-vars-parts .name { flex: none; max-width: 40%; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.notebook-vars-parts .value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notebook-vars-parts small { flex: none; margin-left: auto; padding-left: 12px; color: var(--muted); }
+
+.notebook-vars-body:has(> .notebook-grid) { display: flex; flex-direction: column; overflow: hidden; }
+.notebook-grid { flex: 1; min-height: 0; overflow: auto; outline: none; }
+.notebook-grid table { border-collapse: separate; border-spacing: 0; font: 12.5px var(--mono); }
+.notebook-grid :is(th, td) { max-width: 320px; overflow: hidden; padding: 3px 10px; border: solid var(--border); border-width: 0 1px 1px 0; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.notebook-grid .number { text-align: right; }
+.notebook-grid .missing { color: var(--muted); font-style: italic; }
+.notebook-grid thead th { position: sticky; top: 0; z-index: 2; padding: 4px; background: var(--raise); }
+.notebook-grid tr > th:first-child { position: sticky; left: 0; z-index: 1; background: var(--raise); color: var(--muted); font-weight: 400; }
+.notebook-grid thead tr > th:first-child { z-index: 3; }
+.notebook-grid thead button { max-width: 100%; min-height: 22px; padding: 0 6px; color: var(--text); font: inherit; font-weight: 600; }
+.notebook-grid thead button span { overflow: hidden; text-overflow: ellipsis; }
+.notebook-grid thead small { padding: 0 6px; color: var(--muted); font-weight: 400; }
+.notebook-grid thead input { display: block; width: 100%; min-width: 90px; min-height: 24px; margin-top: 3px; padding: 2px 6px; font: inherit; }
+.notebook-vars-body footer { border-top: 1px solid var(--border); border-bottom: 0; font-size: 12px; }
+.notebook-vars-body footer label { display: flex; align-items: center; gap: 6px; margin-left: 12px; }
+.notebook-vars-body footer input { width: 72px; min-height: 26px; }

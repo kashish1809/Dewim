@@ -1,5 +1,5 @@
 //! Runs notebook cells in Python. Needs only python3, not Jupyter: the kernel
-//! is jupyter_kernel.py, which speaks JSON lines on its stdin and stdout.
+//! is jupyter_*.py, which speaks JSON lines on its stdin and stdout.
 
 use crate::{Json, Res};
 use std::{
@@ -15,9 +15,10 @@ use std::{
     time::Duration,
 };
 
-const KERNEL: &str = include_str!("jupyter_kernel.py");
+const KERNEL: [&str; 4] =
+    [include_str!("jupyter_kernel.py"), include_str!("jupyter_widgets.py"), include_str!("jupyter_vars.py"), "serve()"];
 /// Gives the kernel's code a name, so its frames can be left out of tracebacks.
-const BOOT: &str = "import sys; exec(compile(sys.argv[1], '<dewim>', 'exec'))";
+const BOOT: &str = "import sys\nfor part in sys.argv[1:]: exec(compile(part, '<dewim>', 'exec'))";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Kernel {
@@ -55,12 +56,9 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             };
             start(NEXT_ID.fetch_add(1, Ordering::Relaxed), path, python)
         }
-        "run" => {
-            let k = kernel(a)?;
-            let line = format!("{}\n", obj! { "cell" => a.str_arg("cell")?, "code" => a.str_arg("code")? });
-            let res = lock(&k.stdin).write_all(line.as_bytes());
-            res.map(|_| Json::Null).map_err(|_| "Python has stopped. Restart it to run cells.".into())
-        }
+        "run" => write(a, &obj! { "cell" => a.str_arg("cell")?, "code" => a.str_arg("code")? }),
+        // Something for the variable table or a widget; the answer comes as an event.
+        "send" => write(a, a.get("message")),
         "interrupt" => {
             let k = kernel(a)?;
             signal(&k, SIGINT);
@@ -107,6 +105,11 @@ fn kernel(a: &Json) -> Result<Arc<Kernel>, String> {
     lock(&KERNELS).get(&id).cloned().ok_or_else(|| "Python isn't running for this notebook.".into())
 }
 
+fn write(a: &Json, message: &Json) -> Res {
+    let res = lock(&kernel(a)?.stdin).write_all(format!("{message}\n").as_bytes());
+    res.map(|_| Json::Null).map_err(|_| "Python has stopped. Restart it to run cells.".into())
+}
+
 /// Signal the kernel and every program it started.
 fn signal(k: &Kernel, sig: i32) {
     let mut child = lock(&k.child);
@@ -137,7 +140,8 @@ pub(crate) fn find_python(notebook: &Path) -> PathBuf {
 fn start(id: i64, path: &str, python: PathBuf) -> Res {
     let dir = Path::new(path).parent().filter(|d| d.is_dir()).ok_or("The notebook's folder doesn't exist.")?;
     let mut child = Command::new(&python)
-        .args(["-c", BOOT, KERNEL])
+        .args(["-c", BOOT])
+        .args(KERNEL)
         .current_dir(dir)
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
@@ -168,17 +172,18 @@ fn start(id: i64, path: &str, python: PathBuf) -> Res {
         let mut started = false;
         for line in BufReader::new(stdout).lines() {
             let Ok(msg) = line.map_err(|e| e.to_string()).and_then(|l| Json::parse(&l)) else { continue };
-            let cell = msg.get("cell").clone();
-            match msg.get("event").as_str() {
-                Some("ready") => {
+            let event = msg.get("event").as_str().unwrap_or("").to_owned();
+            match event.as_str() {
+                "ready" => {
                     started = true;
                     let _ = tx.send(msg.get("version").clone());
                 }
-                Some("output") => crate::emit("jupyter-output", &obj! { "id" => id, "cell" => cell, "output" => msg.get("output").clone() }),
-                Some("done") => crate::emit(
-                    "jupyter-done",
-                    &obj! { "id" => id, "cell" => cell, "count" => msg.get("count").clone(), "ok" => msg.get("ok").clone(), "ms" => msg.get("ms").clone() },
-                ),
+                "output" | "done" | "clear" | "comm" | "reply" => {
+                    if let Json::Obj(mut msg) = msg {
+                        msg.insert("id".into(), id.into());
+                        crate::emit(&format!("jupyter-{event}"), &Json::Obj(msg));
+                    }
+                }
                 _ => {}
             }
         }
@@ -226,16 +231,19 @@ mod tests {
             .clone()
     }
 
-    fn wait(event: &str, id: i64, cell: &str) -> Json {
+    fn find(event: &str, id: i64, test: impl Fn(&Json) -> bool) -> Json {
         let ev = events();
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(30) {
-            let hit = lock(&ev).iter().find(|(n, p)| n == event && p.get("id").as_i64() == Some(id)
-                && (cell.is_empty() || p.get("cell").as_str() == Some(cell))).map(|(_, p)| p.clone());
+            let hit = lock(&ev).iter().find(|(n, p)| n == event && p.get("id").as_i64() == Some(id) && test(p)).map(|(_, p)| p.clone());
             if let Some(p) = hit { return p; }
             thread::sleep(Duration::from_millis(10));
         }
-        panic!("no {event} for {cell}");
+        panic!("no such {event}");
+    }
+
+    fn wait(event: &str, id: i64, cell: &str) -> Json {
+        find(event, id, |p| cell.is_empty() || p.get("cell").as_str() == Some(cell))
     }
 
     fn outputs(id: i64, cell: &str) -> Vec<Json> {
@@ -281,6 +289,136 @@ mod tests {
         assert!(run(id, "k", "print('x' * 5_000_000)").1.len() < 2_100_000);
         handle("stop", &obj! { "id" => id }).unwrap();
         wait("jupyter-exit", id, "");
+    }
+
+    /// Ask for the variable table or a value.
+    fn vars(id: i64, req: i64, ask: Json) -> Json {
+        handle("send", &obj! { "id" => id, "message" => obj! { "req" => req, "vars" => ask } }).unwrap();
+        find("jupyter-reply", id, |p| p.get("req").as_i64() == Some(req))
+    }
+
+    fn open(id: i64, req: i64, path: Vec<Json>) -> Json {
+        vars(id, req, obj! { "do" => "open", "path" => path })
+    }
+
+    #[test]
+    fn lists_variables_without_running_their_code() {
+        let id = begin();
+        let code = r#"
+import math, datetime
+class Bad:
+    x = 1
+    def __repr__(self): raise SystemExit
+    __len__ = __iter__ = __str__ = __hash__ = __repr__
+    slow = property(lambda self: 1 / 0)
+class Slow(datetime.tzinfo):
+    def utcoffset(self, d):
+        while True: pass
+def f(): pass
+_private, count, text = 1, 41, 'é\n' * 100000
+bad, big, nan = Bad(), 10 ** 30000, float('nan')
+bad.mine = 'yes'
+loop = [1, {'a': (2,)}]
+loop.append(loop)
+"#;
+        assert!(run(id, "a", code).0);
+        let list = vars(id, 1, obj! { "do" => "list" });
+        let rows = list.get("result").get("rows").as_arr().unwrap();
+        let row = |name: &str| rows.iter().find(|r| r.get("name").as_str() == Some(name)).unwrap();
+        let names: Vec<_> = rows.iter().map(|r| r.get("name").as_str().unwrap()).collect();
+        assert_eq!(names, ["count", "text", "bad", "big", "nan", "loop"]);
+        assert_eq!(row("count").get("value").as_str(), Some("41"));
+        assert_eq!(row("bad").get("value").as_str(), Some("Bad(mine='yes')"));
+        assert_eq!(row("loop").get("value").as_str(), Some("[1, {'a': (2,)}, […]]"));
+        assert!(row("big").get("value").as_str().unwrap().contains("99,658 bits"), "{}", row("big"));
+        assert!(row("text").to_string().len() < 1000);
+        // One more step into the loop each time, and never the whole text at once.
+        let inner = open(id, 2, vec!["loop".into(), 2.into(), 1.into(), 0.into()]);
+        assert_eq!(inner.get("result").get("value").as_str(), Some("(2,)"));
+        assert_eq!(open(id, 3, vec!["text".into()]).get("result").get("text").as_str().unwrap().chars().count(), 100_000);
+        assert!(open(id, 4, vec!["loop".into(), 9.into()]).get("error").as_str().unwrap().contains("no longer"));
+        assert_eq!(vars(id, 5, obj! { "do" => "copy", "path" => vec!["loop"] }).get("result").get("text").as_str(), Some("[1, {'a': (2,)}, […]]"));
+        assert!(vars(id, 6, obj! { "do" => "delete", "name" => "count" }).get("error").is_null());
+        assert!(run(id, "b", "count").1.contains("NameError"));
+        // Something that never ends is given up, and the notebook goes on.
+        assert!(run(id, "c", "when = datetime.datetime(2024, 1, 1, tzinfo=Slow())").0);
+        assert_eq!(vars(id, 7, obj! { "do" => "list" }).get("result").get("cut").as_bool(), Some(true));
+        assert!(run(id, "d", "loop[0]").1.contains("\"1\""));
+        // Half a character, which JSON has no way to write.
+        run(id, "e", "del when; half = 'a\\ud800b'");
+        let list = vars(id, 8, obj! { "do" => "list" });
+        assert!(list.to_string().contains("half"), "{list}");
+        assert!(open(id, 9, vec!["half".into()]).get("result").get("text").as_str().is_some());
+        handle("stop", &obj! { "id" => id }).unwrap();
+    }
+
+    #[test]
+    fn pages_sorts_and_filters_grids() {
+        let id = begin();
+        if !run(id, "a", "import numpy as np, pandas as pd").0 {
+            return println!("skipped: numpy or pandas isn't installed");
+        }
+        run(id, "b", "df = pd.DataFrame({'n': range(1000), 's': [f'row {i}' for i in range(1000)]}); before = df.copy(); a = np.zeros((2, 3, 4)); a[1, 2, 3] = 7");
+        let ask = |req, sort: Vec<Json>, filters: Json, offset: i64| {
+            let r = vars(id, req, obj! { "do" => "open", "path" => vec!["df"], "sort" => sort, "filters" => filters, "offset" => offset });
+            r.get("result").get("grid").clone()
+        };
+        let g = ask(1, vec![], obj! {}, 999);
+        assert_eq!((g.get("offset").as_i64(), g.get("rows").as_i64()), (Some(900), Some(1000)));
+        assert_eq!(g.get("cells").as_arr().unwrap().len(), 100);
+        let g = ask(2, vec![0.into(), true.into()], obj! { "0" => "< 100", "1" => "ROW 9" }, 0);
+        assert_eq!(g.get("index").to_string(), r#"["99","98","97","96","95","94","93","92","91","90","9"]"#);
+        assert!(run(id, "c", "df.equals(before)").1.contains("True"));
+        let r = vars(id, 3, obj! { "do" => "open", "path" => vec!["a"], "at" => vec![1] });
+        assert_eq!(r.get("result").get("grid").get("cells").as_arr().unwrap()[2].to_string(), r#"["0.0","0.0","0.0","7.0"]"#);
+        handle("stop", &obj! { "id" => id }).unwrap();
+    }
+
+    /// Uses the small copies of ipywidgets and IPython in tests/standin.
+    #[test]
+    fn widgets_talk_to_python() {
+        let id = begin();
+        assert!(run(id, "a", &format!("import sys; sys.path.insert(0, {:?})", concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/standin"))).0);
+        let widgets = |name: &str| -> Vec<String> {
+            lock(&events()).iter().filter(|(n, p)| n == "jupyter-comm" && p.get("id").as_i64() == Some(id)
+                && p.get("data").get("state").get("_model_name").as_str() == Some(name)).map(|(_, p)| p.get("comm").as_str().unwrap().to_owned()).collect()
+        };
+        let set = |comm: &str, cell: &str, value: i64| {
+            let data = obj! { "method" => "update", "state" => obj! { "value" => value } };
+            handle("send", &obj! { "id" => id, "message" => obj! { "comm" => comm, "cell" => cell, "data" => data } }).unwrap();
+        };
+        let (ok, out) = run(id, "1:1", "from ipywidgets import *\n@interact(x=5)\ndef f(x):\n    print('x is', x)\n    return 10 // (x - 7)");
+        assert!(ok && out.contains("widget-view+json") && out.contains("x is 5"), "{out}");
+        let slider = widgets("IntSliderModel").pop().unwrap();
+        let output = widgets("OutputModel").pop().unwrap();
+        set(&slider, "1:1", 6);
+        set(&slider, "1:1", 7);
+        let shown = |text: &str| find("jupyter-output", id, |p| p.get("to").as_str() == Some(&output) && p.get("output").to_string().contains(text));
+        assert_eq!(shown("x is 6").get("clear").as_bool(), Some(true));
+        assert!(shown("ZeroDivisionError").to_string().contains("return 10 //"));
+        assert!(run(id, "2:1", "len(f.widget.out.outputs), f.widget.children[0].value").1.contains("(2, 7)"));
+        // A cell that runs again lets go of the widgets it showed before.
+        run(id, "3:1", "Text()");
+        let text = widgets("TextModel").pop().unwrap();
+        run(id, "3:2", "None");
+        find("jupyter-comm", id, |p| p.get("kind").as_str() == Some("close") && p.get("comm").as_str() == Some(&text));
+        // Fast updates are joined.
+        run(id, "4:1", "p = IntProgress(max=5000)\nfor i in range(5001): p.value = i");
+        let bar = widgets("IntProgressModel").pop().unwrap();
+        let updates: Vec<i64> = lock(&events()).iter().filter(|(n, p)| n == "jupyter-comm" && p.get("comm").as_str() == Some(&bar)
+            && p.get("kind").as_str() == Some("msg")).map(|(_, p)| p.get("data").get("state").get("value").as_i64().unwrap()).collect();
+        assert!(updates.last() == Some(&5000) && updates.len() < 200, "{updates:?}");
+        handle("stop", &obj! { "id" => id }).unwrap();
+    }
+
+    #[test]
+    fn says_how_to_get_ipywidgets() {
+        let id = begin();
+        run(id, "a", "import sys; sys.path[:] = [p for p in sys.path if 'packages' not in p]");
+        let (ok, t) = run(id, "b", "import ipywidgets");
+        assert!(!ok && t.contains("Widgets need the ipywidgets package"), "{t}");
+        assert!(!run(id, "c", "import nothing_like_that").1.contains("ipywidgets"));
+        handle("stop", &obj! { "id" => id }).unwrap();
     }
 
     #[test]
