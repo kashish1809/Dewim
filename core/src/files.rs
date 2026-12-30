@@ -292,11 +292,13 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
 #[cfg(unix)]
 fn write_with(path: &Path, data: &[u8], new_mode: u32) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let name = target.file_name().ok_or("bad file name")?.to_string_lossy().into_owned();
+    let mut name = target.file_name().ok_or("bad file name")?.to_string_lossy().into_owned();
+    name.truncate(name.floor_char_boundary(200)); // a name has room for 255 bytes, with what is added here
     // The file's own permissions from the start, so a private file is never readable by others.
-    let mode = fs::metadata(&target).ok().map(|m| m.permissions().mode() & 0o7777);
+    let old = fs::metadata(&target).ok();
+    let mode = old.as_ref().map(|m| m.permissions().mode() & 0o7777);
     for n in 0..1000 {
         let tmp = target.with_file_name(format!(".{name}.dewim-{}-{n}", std::process::id()));
         // A new file only: never a file or a link that is already there under this name.
@@ -304,6 +306,10 @@ fn write_with(path: &Path, data: &[u8], new_mode: u32) -> Result<(), String> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             r => r.map_err(err)?,
         };
+        // Its owner and group too, as far as the system lets us.
+        if let Some(m) = &old {
+            let _ = fchown(&f, Some(m.uid()), Some(m.gid())).or_else(|_| fchown(&f, None, Some(m.gid())));
+        }
         let res = f
             .write_all(data)
             .and_then(|_| mode.map_or(Ok(()), |m| f.set_permissions(fs::Permissions::from_mode(m))))
@@ -385,6 +391,33 @@ mod tests {
         fs::remove_file(&file).unwrap();
         assert!(write(now, true).is_err() && !file.exists());
         assert!(write(None, false).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_keeps_the_owner_and_the_group() {
+        use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+        let file = std::env::temp_dir().join(format!("dewim-files-owner-{}", std::process::id()));
+        fs::write(&file, "old").unwrap();
+        // Only root can give a file away; others see that a save works as before.
+        let _ = chown(&file, Some(1234), Some(4321));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o664)).unwrap();
+        let of = |m: fs::Metadata| (m.uid(), m.gid(), m.mode());
+        let before = of(fs::metadata(&file).unwrap());
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!((of(fs::metadata(&file).unwrap()), fs::read_to_string(&file).unwrap().as_str()), (before, "new"));
+        fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_long_name_can_be_saved() {
+        let dir = std::env::temp_dir().join(format!("dewim-files-long-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("é".repeat(127));
+        for text in ["new", "again"] {
+            write_atomic(&file, text.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 
