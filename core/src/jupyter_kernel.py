@@ -1,9 +1,11 @@
-# Dewim's notebook kernel: runs cells with only the standard library.
+# Dewim's notebook kernel: runs cells with only the standard library. The
+# variable table is in jupyter_vars.py and widgets are in jupyter_widgets.py;
+# jupyter.rs runs all three as one program.
 # Requests and replies are JSON lines on private copies of fds 0 and 1; the
 # public fds are replaced, so nothing a cell prints can corrupt the protocol.
 import sys
 sys.path[:] = [p for p in sys.path if p]  # don't import our own modules from the notebook's folder
-import ast, asyncio, base64, builtins, inspect, io, json, linecache, os, queue
+import ast, asyncio, base64, builtins, gc, inspect, io, json, linecache, math, numbers, os, queue
 import shlex, signal, subprocess, threading, time, traceback, types, warnings
 
 TEXT_CAP = 2_000_000    # characters of text output per cell
@@ -16,14 +18,57 @@ os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 os.setsid()  # own process group, so an interrupt also reaches child programs
 
 
+def plain(obj):
+    """What JSON doesn't know, as something it does."""
+    if isinstance(obj, numbers.Integral):
+        return int(obj)
+    if isinstance(obj, numbers.Real):
+        return float(obj)
+    if isinstance(obj, (bytes, bytearray, memoryview)):
+        return base64.b64encode(obj).decode()
+    if hasattr(obj, "isoformat"):
+        return obj.isoformat()
+    if hasattr(obj, "tolist"):
+        return obj.tolist()
+    if hasattr(obj, "__iter__"):
+        return list(obj)
+    raise TypeError(f"{type(obj).__name__} can't be sent to the notebook")
+
+
+def finite(obj):
+    """JSON has no NaN or infinity."""
+    if isinstance(obj, dict):
+        return {k: finite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [finite(v) for v in obj]
+    return None if isinstance(obj, numbers.Real) and not math.isfinite(obj) else obj
+
+
+def dumps(obj):
+    try:
+        return json.dumps(obj, default=plain, allow_nan=False)
+    except ValueError:
+        return json.dumps(finite(obj), default=plain, allow_nan=False)
+
+
 class Sender:
-    """Sends events, joining small prints into one message."""
+    """Sends events, joining small prints and quick widget updates into one message."""
 
     def __init__(self):
         self.lock = threading.RLock()
-        self.cell, self.name, self.parts = None, None, []
+        self.cell, self.name, self.parts = "", None, []
         self.size = self.used = 0
+        self.into = []     # the Output widgets that take the output now, the innermost last
+        self.states = {}   # changed widgets that weren't sent yet: comm id -> name -> JSON
+        self.waiting, self.writing = [], False
         self.busy = self.pending = False  # Ctrl+C must not cut a message in half
+
+    def start(self, cell):
+        self.cell, self.used, self.into = cell, 0, []
+
+    @property
+    def place(self):
+        return self.into[-1] if self.into else places.setdefault(self.cell.split(":")[0], Place())
 
     def send(self, msg):
         main = threading.current_thread() is threading.main_thread()
@@ -31,10 +76,20 @@ class Sender:
         if outer:
             self.busy = True
         try:
-            data = (json.dumps(msg) + "\n").encode()
+            line = msg if isinstance(msg, str) else dumps(msg)
             with self.lock:
-                while data:
-                    data = data[os.write(reply_fd, data):]
+                self.waiting.append((line + "\n").encode())
+                # Python may throw away a widget while a line is being written, and the
+                # widget says so from right here: its line waits for the end of this one.
+                if not self.writing:
+                    self.writing = True
+                    try:
+                        while self.waiting:
+                            data = self.waiting.pop(0)
+                            while data:
+                                data = data[os.write(reply_fd, data):]
+                    finally:
+                        self.writing = False
         finally:
             if outer:
                 self.busy = False
@@ -44,7 +99,33 @@ class Sender:
 
     def output(self, out):
         self.flush()
-        self.send({"event": "output", "cell": self.cell, "output": out})
+        self.show(out)
+
+    def show(self, out):
+        place = self.place
+        old, clear, msg = place.old, place.wait, {"event": "output", "cell": self.cell, "output": out}
+        if clear:
+            msg["clear"] = True
+            place.cleared()
+        if place.comm:
+            msg["to"] = place.comm.comm_id
+            if out["output_type"] != "update_display_data":
+                place.add(out)
+        self.send(msg)  # before `old` is let go of, so nothing disappears too early
+
+    def clear(self, wait):
+        self.flush()
+        place = self.place
+        place.clear(wait)
+        self.used = 0
+        if not wait:
+            self.send({"event": "clear", "cell": self.cell, "to": place.comm and place.comm.comm_id})
+
+    def update(self, comm_id, state):
+        """Changes of a widget, sent with the next flush."""
+        state = {k: dumps(v) for k, v in state.items()}
+        with self.lock:
+            self.states.setdefault(comm_id, {}).update(state)
 
     def stream(self, name, text):
         if not text:
@@ -67,8 +148,11 @@ class Sender:
         with self.lock:
             if self.parts:
                 text, self.parts, self.size = "".join(self.parts), [], 0
-                self.send({"event": "output", "cell": self.cell,
-                           "output": {"output_type": "stream", "name": self.name, "text": text}})
+                self.show({"output_type": "stream", "name": self.name, "text": text})
+            states, self.states = self.states, {}
+            for comm_id, state in states.items():
+                body = ",".join(f"{json.dumps(name)}:{value}" for name, value in state.items())
+                self.send(f'{{"event":"comm","kind":"msg","comm":{json.dumps(comm_id)},"data":{{"method":"update","state":{{{body}}}}}}}')
 
 
 S = Sender()
@@ -155,20 +239,39 @@ REPRS = {"_repr_html_": "text/html", "_repr_markdown_": "text/markdown", "_repr_
 
 
 def bundle(obj):
+    """What to show for an object, by mime type. Empty when it has shown itself."""
     data = {}
     if not isinstance(obj, type):
-        for method, mime in REPRS.items():
+        # An object that has any method you ask for isn't really made to be shown.
+        special = not hasattr(obj, "_ipython_canary_method_should_not_exist_")
+        if special and callable(show := getattr(obj, "_ipython_display_", None)):
+            show()
+            return {}
+        if special and callable(getattr(obj, "_repr_mimebundle_", None)):
             try:
-                value = getattr(obj, method)()
+                data = obj._repr_mimebundle_(include=None, exclude=None) or {}
+                data = dict(data[0] if isinstance(data, tuple) else data)
             except Exception:
-                continue
+                data = {}
+            if comm := comms.get(data.get(VIEW, {}).get("model_id")):
+                S.place.hold(comm)
+        for method, mime in REPRS.items():
+            if mime not in data:
+                try:
+                    data[mime] = getattr(obj, method)()
+                except Exception:
+                    pass
+        for mime, value in list(data.items()):
             if isinstance(value, tuple):
                 value = value[0]
             if isinstance(value, bytes):
                 value = base64.b64encode(value).decode()
-            if isinstance(value, str):
-                if len(value) > DATA_CAP:
-                    value, mime = f"[{mime} output is too large to show]", "text/plain"
+            if value is None or mime in REPRS.values() and not isinstance(value, str):
+                del data[mime]
+            elif isinstance(value, str) and len(value) > DATA_CAP:
+                del data[mime]
+                data["text/plain"] = f"[{mime} output is too large to show]"
+            else:
                 data[mime] = value
     if "text/plain" not in data:
         text = repr(obj)
@@ -178,7 +281,8 @@ def bundle(obj):
 
 def display(*objs, **_):
     for obj in objs:
-        S.output({"output_type": "display_data", "data": bundle(obj), "metadata": {}})
+        if data := bundle(obj):
+            S.output({"output_type": "display_data", "data": data, "metadata": {}})
 
 
 def show_figures(*_, **__):
@@ -191,7 +295,6 @@ def show_figures(*_, **__):
         S.output({"output_type": "display_data", "metadata": {},
                   "data": {"image/png": base64.b64encode(buf.getvalue()).decode(), "text/plain": repr(fig)}})
     plt.close("all")
-    plt.show = show_figures
 
 
 def shell(cmd):
@@ -206,6 +309,7 @@ def magic(line):
     rest = rest.strip()
     if name == "pip":
         shell([sys.executable, "-m", "pip", *shlex.split(rest)])
+        importlib.invalidate_caches()
     elif name == "cd":
         os.chdir(os.path.expanduser(rest or "~"))
         print(os.getcwd())
@@ -260,8 +364,8 @@ def run(code, count):
         value = evaluate(compile(ast.Expression(last.value), name, "eval", FLAGS))
         if value is not None and not code.rstrip().endswith(";"):
             ns["_"] = value
-            S.output({"output_type": "execute_result", "execution_count": count,
-                      "data": bundle(value), "metadata": {}})
+            if data := bundle(value):
+                S.output({"output_type": "execute_result", "execution_count": count, "data": data, "metadata": {}})
 
 
 def report(e):
@@ -272,7 +376,7 @@ def report(e):
     err.stack = traceback.StackSummary.from_list([f for f in err.stack if f.filename != "<dewim>"])
     lines = "".join(err.format()).rstrip("\n").split("\n")
     S.output({"output_type": "error", "ename": type(e).__name__, "evalue": str(e)[:10000],
-              "traceback": [line[:2000] for line in lines[-500:]]})
+              "traceback": [line[:2000] for line in lines[-500:]] + hint(e)})
 
 
 running = False
@@ -313,16 +417,22 @@ signal.signal(signal.SIGINT, on_interrupt)
 sys.path.insert(0, os.getcwd())
 sys.argv = [""]
 todo = queue.Queue()
-for target in (flusher, read_requests):
-    threading.Thread(target=target, daemon=True).start()
-S.send({"event": "ready", "version": sys.version.split()[0]})
-
+start_ns = dict(ns)  # names that aren't the user's
 count = 0
-while True:
-    req = todo.get()
+
+
+def finish():
+    for c in captures:
+        c.drain()
+    S.flush()
+
+
+def run_cell(req):
+    global count, running
     count += 1
-    S.cell, S.used, ok = req["cell"], 0, True
-    start = time.perf_counter()
+    shown = forget(req["cell"])
+    S.start(req["cell"])
+    ok, start = True, time.perf_counter()
     try:
         running = True
         run(req["code"], count)
@@ -332,7 +442,26 @@ while True:
         running, ok = False, False
         report(e)
     ms = (time.perf_counter() - start) * 1000
-    for c in captures:
-        c.drain()
-    S.flush()
+    finish()
     S.send({"event": "done", "cell": req["cell"], "count": count, "ok": ok, "ms": round(ms, 3)})
+    if shown:
+        gc.collect()  # the widgets from the cell's last run
+
+
+def serve():
+    global order_cache
+    for target in (flusher, read_requests):
+        threading.Thread(target=target, daemon=True).start()
+    S.send({"event": "ready", "version": sys.version.split()[0]})
+    while True:
+        req = todo.get()
+        if "vars" in req:
+            on_vars(req)
+            continue
+        order_cache = (None, None)  # the data may change now
+        if "code" in req:
+            run_cell(req)
+        elif "comm" in req:
+            on_comm(req)
+        elif forget(req["forget"]):
+            gc.collect()
