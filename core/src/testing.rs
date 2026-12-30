@@ -103,7 +103,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let root = root(a)?;
             let file = match a.get("file").as_str() {
                 // One that was deleted has no tests, but isn't an error. It can be a folder too.
-                Some(f) => Some(PathBuf::from(f)).filter(|f| f.starts_with(&root)).ok_or("That file isn't in the open folder.")?.into(),
+                Some(f) => Some(tidy(Path::new(f))).filter(|f| f.starts_with(&root)).ok_or("That file isn't in the open folder.")?.into(),
                 None => None,
             };
             Ok(find(&root, file.as_deref()).iter().map(suite_json).collect::<Vec<_>>().into())
@@ -113,13 +113,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             let id = a.int_arg("run")?;
             let mut jobs = Vec::new();
             for s in a.get("suites").as_arr().unwrap_or(&[]) {
-                let dir = PathBuf::from(s.str_arg("dir")?);
+                let dir = tidy(Path::new(s.str_arg("dir")?));
                 if !dir.starts_with(&root) || !dir.is_dir() {
                     return Err("That project isn't in the open folder.".into());
                 }
                 let items = s.get("items").as_arr().map(|list| {
                     let names = |i: &Json| i.get("names").as_arr().unwrap_or(&[]).iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
-                    list.iter().filter_map(|i| Some((PathBuf::from(i.get("file").as_str()?), names(i)))).filter(|(f, _)| f.starts_with(&root)).collect()
+                    list.iter().filter_map(|i| Some((tidy(Path::new(i.get("file").as_str()?)), names(i)))).filter(|(f, _)| f.starts_with(&root)).collect()
                 });
                 jobs.push((s.str_arg("runner")?.to_owned(), dir, items));
             }

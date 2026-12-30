@@ -92,7 +92,8 @@ export function init(app: App): void {
   /** All tests were looked for, not only those of files that were open. */
   let complete = false;
   let finding = 0;
-  let run: { id: number; started: number; stopping: boolean } | null = null;
+  /** `failed` holds the keys of what has failed in this run. */
+  let run: { id: number; started: number; stopping: boolean; failed: Set<string> } | null = null;
   let lastRun = "";
   const closed = new Set<string>();
   const opened = new Set<string>();
@@ -415,7 +416,7 @@ export function init(app: App): void {
     const entries = (chosen ?? [...files.values()]).map((e) => { const f = files.get(e.file); return (f && lookup(f, e.names)) ?? e; });
     if (!entries.length) return app.toast("There are no tests to run.");
     const id = Math.floor(Math.random() * 2 ** 40);
-    run = { id, started: performance.now(), stopping: false };
+    run = { id, started: performance.now(), stopping: false, failed: new Set() };
     lastRun = "";
     problems.delete("run");
     output.textContent = "";
@@ -465,6 +466,9 @@ export function init(app: App): void {
     }
     const e = below(f, r.names, true);
     if (e.line === null && r.line) e.line = r.line;
+    // A Rust file can be part of two programs, so its tests run twice: one failure is enough.
+    if (r.state === "failed") run.failed.add(keyOf(e));
+    else if (run.failed.has(keyOf(e))) return;
     // The reason comes after the result, and the state "running" again before some.
     if (r.state === "running" && !busy(e.state) && e.state !== "none") return;
     Object.assign(e, { state: r.state, ms: r.ms ?? e.ms, message: r.message, at: r.at });

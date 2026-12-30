@@ -255,6 +255,73 @@ await check("Debugger stops at a breakpoint, shows variables and steps", async (
   await page.locator("#rail button[data-panel='files']").click();
 });
 
+await check("A breakpoint with a condition stops only when it is true", async () => {
+  writeFileSync(file("cond.py"), "for i in range(20):\n    x = i * 2\n    y = x\n");
+  await node("cond.py").click();
+  await page.locator(".tab.active", { hasText: "cond.py" }).waitFor();
+  await page.locator("#editor .view-line").nth(1).click();
+  await page.keyboard.press("F9");
+  await page.locator("#editor .debug-breakpoint").click({ button: "right" });
+  const dialog = page.locator("dialog.ask");
+  await dialog.locator("input").first().fill("i == 7");
+  await dialog.locator("button[value=ok]").click();
+  await page.locator("#editor .debug-breakpoint.conditional").waitFor();
+  await page.keyboard.press("F6");
+  const status = page.locator(".debug-status");
+  await until("the stop", async () => /cond\.py line 2/.test(await status.innerText()));
+  await until("i = 7", () => page.evaluate(() => [...document.querySelectorAll(".debug-var")].some((r) =>
+    r.querySelector(".debug-var-name")?.textContent === "i" && r.querySelector(".debug-var-value")?.textContent === "7")));
+  await page.keyboard.press("F5");
+  await until("the end", async () => /ended with exit code 0/.test(await status.innerText()));
+  await page.locator("#editor .debug-breakpoint").click(); // takes it away again
+  await page.locator("#editor .debug-breakpoint").waitFor({ state: "detached" });
+  await page.locator("#bottom-close").click();
+  await page.locator("#rail button[data-panel='files']").click();
+});
+
+await check("Tests are found, run and marked in the editor", async () => {
+  writeFileSync(file("test_sum.py"), "import unittest\n\nclass Sums(unittest.TestCase):\n    def test_good(self):\n        self.assertEqual(1 + 1, 2)\n\n    def test_bad(self):\n        self.assertEqual(1 + 1, 3)\n");
+  await page.locator("#rail button[data-panel='tests']").click();
+  const row = (name) => page.locator(".tests-line", { has: page.locator(".tests-name", { hasText: name }) });
+  await row("test_sum.py").waitFor({ timeout: 60000 });
+  await row("test_sum.py").hover();
+  await row("test_sum.py").locator("button[title^='Run']").click();
+  await row("test_good").locator(".tests-sign.passed").waitFor({ timeout: 30000 });
+  await row("test_bad").locator(".tests-sign.failed").waitFor();
+  await page.locator(".tests-message", { hasText: "2 != 3" }).click();
+  await page.locator(".tab.active", { hasText: "test_sum.py" }).waitFor();
+  await page.locator("#editor .test-failure-text").first().waitFor();
+  if (await page.locator("#editor .test-glyph").count() !== 3) throw new Error("not every test has its mark");
+  // A breakpoint on the same line stands beside the mark.
+  await page.locator("#editor .view-line").nth(3).click();
+  await page.keyboard.press("F9");
+  await page.locator("#editor .debug-breakpoint").waitFor();
+  if (await page.locator("#editor .test-glyph").count() !== 3) throw new Error("the breakpoint hides the test's mark");
+  await page.keyboard.press("F9");
+  await page.locator("#editor .debug-breakpoint").waitFor({ state: "detached" });
+  await page.locator("#editor .test-glyph.passed").click();
+  await until("the second run", async () => !/to go/.test(await page.locator(".tests-summary").innerText()));
+  await page.locator("#rail button[data-panel='files']").click();
+});
+
+await check("Commands are found and saved ones run", async () => {
+  writeFileSync(file("Makefile"), "hello:\n\techo hi\n");
+  await page.locator("#rail button[data-panel='commands']").click();
+  await page.locator(".commands-name", { hasText: "hello" }).waitFor();
+  await page.locator("button[title='New command']").click();
+  const dialog = page.locator("dialog.ask");
+  await dialog.locator("input").nth(0).fill("say");
+  await dialog.locator("input").nth(1).fill("echo $((6*7)) && echo done");
+  await dialog.locator("button[value=ok]").click();
+  await page.locator(".commands-row .row", { hasText: "say" }).click();
+  await page.locator(".run-result", { hasText: "Finished" }).waitFor();
+  await until("its output", async () => /42\s+done/.test(await page.locator(".terminal-screen:visible .xterm-rows").innerText()));
+  if (JSON.parse(onDisk(".dewim/commands.json")).commands[0].name !== "say") throw new Error("it wasn't saved");
+  await page.locator(".terminal-tab.active .icon-button").click();
+  await page.locator("#bottom-close").click();
+  await page.locator("#rail button[data-panel='files']").click();
+});
+
 if (spawnSync("t3", ["--version"]).status === 0) {
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);

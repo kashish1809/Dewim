@@ -15,7 +15,9 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | Files | PDF viewer with search, images, CSV tables, move to trash, duplicate, rename |
 | Code colours | For most programming languages, LaTeX and markup, in the dark and the light theme. The palette button above the code turns them off and on |
 | Running | F5 runs the open file (Python, JavaScript, TypeScript, C, C++, Rust, Go, Java, shell and more) and shows its time, CPU time and peak memory. Notebook cells show their time too |
-| Debugging | Breakpoints, stepping, the call stack, variables, values on hover and a debug console, for Python (no extra packages needed), C, C++ and Rust (with GDB) |
+| Tests | A tree of the project's tests: run one, a file, all or the failed ones, see why and where they failed, and debug Python tests. For pytest, unittest, `cargo test`, Node's test runner, Vitest, Jest and `go test` |
+| Commands | Run named commands such as "build" or "start server" with one click: your own, and those in `package.json`, Makefiles, Cargo and VS Code tasks |
+| Debugging | Breakpoints (also with a condition, a hit count or a message instead of stopping), stepping, the call stack, variables, values on hover and a debug console, for Python (no extra packages needed), C, C++ and Rust (with GDB) |
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live |
 | Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search in files, quick open, command palette, settings, live CPU and memory use in the status bar |
 
@@ -60,6 +62,22 @@ sudo pacman -S --needed gdb                                  # debug C, C++ and 
 
 Dewim shows office documents read-only, as LibreOffice renders them. To edit one, press **Open in ONLYOFFICE** (Ctrl+Alt+O). It opens in the ONLYOFFICE desktop app, and Dewim's view updates when you save there.
 
+### Tests
+
+The flask button in the side rail lists the tests. The triangles left of the line numbers run a test too, and a right-click there offers more, such as debugging it. Finding and running tests needs a trusted folder.
+
+- Python uses pytest if the project's `.venv` or `venv` (or else the system's Python) has it, and unittest if not.
+- Vitest and Jest show their results when they are done; the others show each test as it ends. Stable Rust doesn't say how long a single test took.
+- Tests that only exist when they run, such as those a Rust macro or a loop makes, show up after the first run.
+
+### Commands
+
+The commands you add for a project are kept in its `.dewim/commands.json`, which you can share through Git; those for all projects are in your settings. They run in your own shell (`$SHELL`), in a terminal tab. VS Code tasks are only read, and those that need VS Code itself, such as `${input:...}`, are left out.
+
+### Breakpoints
+
+Right-click left of a line number to give a breakpoint a condition, a hit count or a message. A message can show values, as in `total is {total}`. If the debugger refuses a condition, the breakpoint turns hollow and the list says why. A condition that fails while the program runs stops there.
+
 ### T3 Code
 
 [T3 Code](https://github.com/pingdotgg/t3code) is a separate open-source program that runs coding agents such as Claude Code and Codex. Press its button in the side rail (Ctrl+Alt+A) to open the current folder in it.
@@ -91,6 +109,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 dewim
 | F5, Shift+F5 | Run the open file, stop it |
 | F6 | Debug the open file, or pause it while it runs |
 | F9 | Add or remove a breakpoint on the current line (or click left of the line number) |
+| Ctrl+Alt+R | Run the test at the cursor |
 | F5, F10, F11, Shift+F11 | While debugging: continue, step over, step into, step out |
 | Ctrl+` | Terminal |
 | Ctrl+Alt+B | Build LaTeX |
@@ -142,6 +161,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 - Some language servers (rust-analyzer, for one) run build scripts from the project. Dewim asks before it starts them in a new folder. Your answer is kept in `~/.config/dewim/trusted.json`.
 - In a folder you haven't trusted, Git runs no hooks and none of the programs that the repository's own `.git/config` names (filters, diff and merge drivers, ssh and signing programs, credential helpers).
+- Tests, and commands that come with a folder, run only after you trust it. Your own commands for all projects always run.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
 
 ## License
