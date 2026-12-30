@@ -238,27 +238,37 @@ REPRS = {"_repr_html_": "text/html", "_repr_markdown_": "text/markdown", "_repr_
          "_repr_svg_": "image/svg+xml", "_repr_png_": "image/png", "_repr_jpeg_": "image/jpeg"}
 
 
+def method(obj, name):
+    """An object's method, or None, also when asking for it fails."""
+    try:
+        found = getattr(obj, name, None)
+        return found if callable(found) else None
+    except Exception:
+        return None
+
+
 def bundle(obj):
     """What to show for an object, by mime type. Empty when it has shown itself."""
     data = {}
     if not isinstance(obj, type):
         # An object that has any method you ask for isn't really made to be shown.
-        special = not hasattr(obj, "_ipython_canary_method_should_not_exist_")
-        if special and callable(show := getattr(obj, "_ipython_display_", None)):
+        special = method(obj, "_ipython_canary_method_should_not_exist_") is None
+        if special and (show := method(obj, "_ipython_display_")):
             show()
             return {}
-        if special and callable(getattr(obj, "_repr_mimebundle_", None)):
+        if special and method(obj, "_repr_mimebundle_"):
             try:
                 data = obj._repr_mimebundle_(include=None, exclude=None) or {}
                 data = dict(data[0] if isinstance(data, tuple) else data)
             except Exception:
                 data = {}
-            if comm := comms.get(data.get(VIEW, {}).get("model_id")):
+            view = data.get(VIEW)
+            if comm := isinstance(view, dict) and comms.get(view.get("model_id")):
                 S.place.hold(comm)
-        for method, mime in REPRS.items():
+        for name, mime in REPRS.items():
             if mime not in data:
                 try:
-                    data[mime] = getattr(obj, method)()
+                    data[mime] = getattr(obj, name)()
                 except Exception:
                     pass
         for mime, value in list(data.items()):
@@ -289,12 +299,14 @@ def show_figures(*_, **__):
     plt = sys.modules.get("matplotlib.pyplot")
     if not plt or not hasattr(plt, "get_fignums"):
         return
-    for n in plt.get_fignums():
-        buf, fig = io.BytesIO(), plt.figure(n)
-        fig.savefig(buf, format="png", bbox_inches="tight")
-        S.output({"output_type": "display_data", "metadata": {},
-                  "data": {"image/png": base64.b64encode(buf.getvalue()).decode(), "text/plain": repr(fig)}})
-    plt.close("all")
+    try:
+        for n in plt.get_fignums():
+            buf, fig = io.BytesIO(), plt.figure(n)
+            fig.savefig(buf, format="png", bbox_inches="tight")
+            S.output({"output_type": "display_data", "metadata": {},
+                      "data": {"image/png": base64.b64encode(buf.getvalue()).decode(), "text/plain": repr(fig)}})
+    finally:
+        plt.close("all")  # also after a formula that can't be drawn, or every later cell would fail for it
 
 
 def shell(cmd):

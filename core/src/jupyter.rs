@@ -376,6 +376,27 @@ loop.append(loop)
         handle("stop", &obj! { "id" => id }).unwrap();
     }
 
+    #[test]
+    fn odd_objects_and_packages_break_nothing() {
+        let id = begin();
+        assert!(run(id, "a", "class E(Exception):\n  def __str__(self): raise ValueError\nraise E()").1.contains("this error can't be shown"));
+        assert!(run(id, "b", "class G:\n  def __getattr__(self, n): raise RuntimeError\n  def __repr__(self): return 'shown'\nG()").1.contains("shown"));
+        // Packages that are made otherwise than the hooks expect.
+        let dir = std::env::temp_dir().join(format!("dewim-odd-{}", std::process::id()));
+        for (file, text) in [("comm.py", "mine = 'as it was'"), ("ipywidgets.py", "__version__ = 'dev'")] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let (ok, out) = run(id, "c", &format!("import sys; sys.path.insert(0, {dir:?})\nimport comm, ipywidgets\ncomm.mine"));
+        assert!(ok && out.contains("as it was") && out.contains("doesn't know this version of comm"), "{out}");
+        if run(id, "d", "import matplotlib.pyplot as plt").0 {
+            assert!(!run(id, "e", "plt.title(r'$\\nonsense{$'); None").0);
+            assert!(run(id, "f", "1").0, "the figure of the cell before is gone");
+        }
+        handle("stop", &obj! { "id" => id }).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Uses the small copies of ipywidgets and IPython in tests/standin.
     #[test]
     fn widgets_talk_to_python() {
