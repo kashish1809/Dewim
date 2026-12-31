@@ -37,7 +37,6 @@ Editing and documents:
 
 Code:
 
-- [ ] Tests with Vitest and Jest: their reports are read as documented, but neither has been run
 - [ ] Conditions on breakpoints with GDB versions other than 15
 - [ ] Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
 

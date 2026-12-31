@@ -291,8 +291,9 @@ fn place(found: &[Found], names: &[String], line: Option<i64>, count: usize) -> 
     out
 }
 
-/// The regular expression that picks a test, or a group of them, by its full name.
-fn full_pattern(found: &[Found], names: &[String]) -> String {
+/// The regular expression that picks a test, or a group of them, by its full name. Jest, and
+/// Vitest before 4, join the names in it with a space; Vitest since 4 with " > ".
+fn full_pattern(found: &[Found], names: &[String], runner: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut source: Vec<String> = Vec::new();
     let mut group = false;
@@ -312,7 +313,8 @@ fn full_pattern(found: &[Found], names: &[String]) -> String {
             None => pattern(name, false),
         });
     }
-    format!("^{}{}", parts.join(" "), if group { "( |$)" } else { "$" })
+    let between = if runner == "vitest" { "( > | )" } else { " " };
+    format!("^{}{}", parts.join(between), if group { "( |$)" } else { "$" })
 }
 
 // ---------- Running ----------
@@ -345,7 +347,7 @@ pub fn run(run: &Run, root: &Path, runner: &str, dir: &Path, items: Items) -> Re
         if run.stopped.load(SeqCst) {
             break;
         }
-        let patterns: Vec<String> = names.iter().map(|n| full_pattern(&found[&files[0]], n)).collect();
+        let patterns: Vec<String> = names.iter().map(|n| full_pattern(&found[&files[0]], n, runner)).collect();
         let only = (!names.is_empty()).then(|| patterns.join("|"));
         match runner {
             "node" => node(run, dir, &files, only.as_deref(), &found)?,
@@ -485,7 +487,7 @@ fn other(run: &Run, root: &Path, runner: &str, dir: &Path, files: &[PathBuf], on
     let mut cmd = Command::new(program);
     cmd.current_dir(dir);
     match runner {
-        "vitest" => cmd.args(["run", "--reporter=default", "--reporter=json"]).arg(format!("--outputFile.json={}", report.display())),
+        "vitest" => cmd.args(["run", "--includeTaskLocation", "--reporter=default", "--reporter=json"]).arg(format!("--outputFile.json={}", report.display())),
         _ => cmd.args(["--json", "--testLocationInResults"]).arg(format!("--outputFile={}", report.display())).arg("--runTestsByPath"),
     };
     cmd.args(files);
@@ -589,11 +591,13 @@ xit(`plain ${"$"}`, () => {});
         assert!(fits("sum %s of $b.c!", "sum 1 of x!") && !fits("sum %s of $b!", "sum 1 or x!") && fits("${x}", "") && fits("100%% %i", "100% 5"));
         assert!(!fits("a ${x} a", "a a") && fits("a.b ${x}", "a.b 1") && !fits("a.b ${x}", "axb 1"));
         let found = tests(SOURCE);
-        let full = |names: &[&str]| full_pattern(&found, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        let full = |names: &[&str]| full_pattern(&found, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), "jest");
         assert_eq!(full(&["sum %s"]), "^sum [^]*( |$)");
         assert_eq!(full(&["sum %s", "sum a", "works"]), "^sum a works$");
         assert_eq!(full(&["sum %s", "sum a", "$a + $b", "1 + 2"]), "^sum a 1 \\+ 2$");
         assert_eq!(full(&["maybe"]), "^maybe$");
+        let names = ["sum %s", "sum a", "works"].map(String::from);
+        assert_eq!(full_pattern(&found, &names, "vitest"), "^sum a( > | )works$");
     }
 
     /// The report of Jest and of Vitest's json reporter, with the fields their documentation gives.
@@ -656,6 +660,40 @@ xit(`plain ${"$"}`, () => {});
             fs::write(dir.join("web/quiet"), "").unwrap();
             assert!(go(79).unwrap_err().contains("Cannot find config"));
             fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The real programs, in projects made beforehand: DEWIM_REAL_JS names a folder with
+    /// real-vitest and real-jest in it, each with its runner installed and the files of
+    /// this test in src/. Skipped without it.
+    #[test]
+    fn runs_the_real_jest_and_vitest() {
+        let Some(base) = std::env::var_os("DEWIM_REAL_JS") else { return eprintln!("skipped: DEWIM_REAL_JS isn't set") };
+        for (tool, ext) in [("vitest", "ts"), ("jest", "js")] {
+            let dir = fs::canonicalize(Path::new(&base).join(format!("real-{tool}"))).unwrap();
+            let suites = find(&dir, &walk(&dir), None);
+            assert_eq!((suites.len(), suites[0].runner), (1, tool));
+            let events = crate::test_events();
+            let go = |id, items| {
+                let run = Run { id, group: Mutex::new(None), stopped: AtomicBool::new(false), shown: Mutex::new(0) };
+                super::run(&run, &dir, tool, &dir, items).unwrap();
+                let mut got: Vec<String> = events.try_iter().filter(|(n, e)| n == "test-result" && e.get("run").as_i64() == Some(id))
+                    .map(|(_, e)| format!("{} {} {}", e.get("names"), e.get("state").as_str().unwrap_or(""), e.get("line").as_i64().map_or("-".into(), |l| l.to_string())))
+                    .collect();
+                got.sort();
+                got
+            };
+            let all = go(90, None);
+            eprintln!("{tool} all:\n{}", all.join("\n"));
+            let a = dir.join(format!("src/a.test.{ext}"));
+            let picked = go(91, Some(vec![(a, vec!["sum %s".into(), "sum b".into(), "works".into()])]));
+            eprintln!("{tool} picked:\n{}", picked.join("\n"));
+            assert_eq!(picked.len(), 1, "{picked:?}");
+            assert!(picked[0].contains("\"sum b\",\"works\"") && picked[0].contains("failed"), "{picked:?}");
+            assert!(all.iter().any(|l| l.contains("\"sum a\",\"works\"") && l.ends_with("passed 3")), "{all:?}");
+            assert!(all.iter().any(|l| l.contains("$a + $b") && l.contains("passed")), "{all:?}");
+            assert!(all.iter().any(|l| l.contains("later") && l.contains("skipped")), "{all:?}");
+            assert!(all.iter().any(|l| l.starts_with("[] failed") || l.starts_with("[\"\"] failed")), "the file that doesn't parse: {all:?}");
         }
     }
 }
