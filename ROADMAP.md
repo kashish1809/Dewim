@@ -30,25 +30,6 @@
 - Plugins in plain JavaScript, kept apart from Dewim, with permissions
 - Folders on another computer over SSH, with terminals, Run, commands, Git and search there
 
-## To check on a real desktop
+## Left
 
-These parts are written and tested with stand-ins, but have not run against the real thing yet:
-
-- The office view updating after a save in ONLYOFFICE
-- Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
-- Pull and push over SSH and HTTPS
-- Terminal copy and paste
-- Folders over SSH on servers other than Linux, and over slow connections
-- Spell check with dictionaries other than en_US; their rules are tested with small examples
-- GitHub pull requests and issues with the real `gh`
-- Starting a T3 Code thread, and asking Claude Code, Codex and opencode, with the real programs
-- Tests with Vitest and Jest: their reports are read as documented, but neither has been run
-- Conditions on breakpoints with GDB versions other than 15
-- Formulas in PDFs that LibreOffice makes from an export
-- Exporting with Arch's own Pandoc and LaTeX packages
-- The clipboard, programs and the network for plugins in the desktop window, and installing a plugin from a real Git server
-
-## Next
-
-- Notebook output that brings its own JavaScript, such as Plotly charts
-- Windows and macOS (the terminal is Linux only for now)
+[TODO.md](TODO.md) has what is left: fixes, what to check on a real desktop, the steps to the first release, and what comes later.
