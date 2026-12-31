@@ -179,6 +179,8 @@ jobs:
               npx --yes "@tauri-apps/cli@$cli" signer sign --app-version "${GITHUB_REF_NAME#v}" "$f" </dev/null || exit 1
             done
           node packaging/latest-json.mjs files "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" files/latest.json
+          # pacman reads a .sig beside a package as a PGP signature and refuses the package.
+          find files -type f -name '*.pkg.tar.zst.sig' -exec sh -c 'mv "$1" "${1%.sig}.minisig"' sh {} \;
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -188,6 +190,6 @@ jobs:
           printf '%s\n' "${packages[@]}"
           [ ${#packages[@]} -eq 3 ] || { echo "::error::Expected 3 packages, found ${#packages[@]}"; exit 1; }
           # With their signatures and latest.json, when the step before made them.
-          mapfile -t updates < <(find files -type f \( -name '*.sig' -o -name latest.json \) | sort)
+          mapfile -t updates < <(find files -type f \( -name '*.sig' -o -name '*.minisig' -o -name latest.json \) | sort)
           printf '%s\n' "${updates[@]}"
           gh release create "$GITHUB_REF_NAME" --title "Dewim $GITHUB_REF_NAME" --notes-file notes.md --verify-tag "${packages[@]}" "${updates[@]}"
