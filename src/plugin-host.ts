@@ -60,10 +60,10 @@ const EVENTS = ["open", "active", "change", "save", "selection", "folder", "sett
 
 let app: App;
 export const running = new Map<string, Plugin>();
-/** Told when a plugin starts, stops or fails. */
-const watchers = new Set<() => void>();
-export const onPlugins = (cb: () => void) => (watchers.add(cb), () => void watchers.delete(cb));
-const changed = () => watchers.forEach((cb) => cb());
+/** Told when a plugin starts, stops or fails, and with true when what's on disk about it changed. */
+const watchers = new Set<(saved: boolean) => void>();
+export const onPlugins = (cb: (saved: boolean) => void) => (watchers.add(cb), () => void watchers.delete(cb));
+const changed = (saved = false) => watchers.forEach((cb) => cb(saved));
 
 // ---------- Checking what comes in ----------
 
@@ -747,6 +747,7 @@ function failure(p: Plugin) {
 export async function turnOff(id: string) {
   disable(id);
   await call("plugins.set", { id, on: false }).catch((err) => app.toast((err as Error).message, "error"));
+  changed(true);
 }
 
 // ---------- Events ----------

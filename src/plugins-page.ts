@@ -197,7 +197,7 @@ function view(): View {
     box.scrollTop = top;
     if (at >= 0) box.querySelectorAll<HTMLElement>("button, input")[at]?.focus();
   };
-  const stop = host.onPlugins(() => (timer ||= window.setTimeout(draw, 100)));
+  const stop = host.onPlugins((saved) => (saved ? void refresh() : (timer ||= window.setTimeout(draw, 100))));
   page = { el, draw };
   return {
     el, kind: "Plugins", icon: "plugin",
