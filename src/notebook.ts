@@ -8,6 +8,7 @@ import { call, on } from "./api";
 import type * as Render from "./markdown-render";
 import { loadRenderer } from "./markdown";
 import { h, type App, type EditableFile, type View } from "./types";
+import { getSetting } from "./settings";
 import { saveFile } from "./save";
 import { join, OutputArea, receive, useRenderer, type Output, type Shown, type Text } from "./notebook-outputs";
 import { Variables } from "./notebook-vars";
@@ -132,6 +133,8 @@ class Cell {
         overviewRulerLanes: 0,
         renderLineHighlight: "none",
         fontSize: 13,
+        // The font of the code editor, as main.ts gives it.
+        fontFamily: [getSetting("fontFamily", ""), getComputedStyle(document.documentElement).getPropertyValue("--mono").trim()].filter(Boolean).join(", "),
         wordWrap: this.isCode ? "off" : "on",
         padding: { top: 6, bottom: 6 },
         scrollbar: { vertical: "hidden", alwaysConsumeMouseWheel: false },

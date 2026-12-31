@@ -290,8 +290,8 @@ const clients = new Map<string, Client>();
 const restarts = new Map<string, number>();
 const hinted = new Set<string>();
 
-const fileInfo = (m: Model) =>
-  m.uri.scheme === "file" ? FILES[/\.([^./]+)$/.exec(m.uri.path)?.[1].toLowerCase() ?? ""] : undefined;
+const infoOf = (path: string): [string, string] | undefined => FILES[/\.([^./]+)$/.exec(path)?.[1].toLowerCase() ?? ""];
+const fileInfo = (m: Model) => (m.uri.scheme === "file" ? infoOf(m.uri.path) : undefined);
 const inFolder = (path: string, root: string | null) =>
   root !== null && path.startsWith(root.replace(/\/*$/, "/")) && !path.includes("/../");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -326,6 +326,7 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
   const texts = new Map<string, string>(); // as the steps so far leave them
   const moved: [from: string, to: string][] = []; // planned
   const done: [from: string, to: string][] = [];
+  const written = new Map<string, string>(); // on disk, by path
   const touched = new Set<string>();
   let onDisk = false;
   const read = (path: string) => {
@@ -383,7 +384,10 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
         const path = pathOf(s.textDocument.uri);
         const text = applyTextEdits(await read(path), s.edits);
         texts.set(path, text);
-        work.push(() => call("files.write", { path, text }));
+        work.push(async () => {
+          await call("files.write", { path, text });
+          written.set(path, text);
+        });
       }
     }
   }
@@ -393,6 +397,10 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
     // So the tree and open tabs follow, also after a step that failed.
     for (const detail of done) window.dispatchEvent(new CustomEvent("file-moved", { detail }));
     if (onDisk) window.dispatchEvent(new Event("files-changed"));
+    for (const [path, text] of written) {
+      const now = done.reduce((p, [from, to]) => (under(p, from) ? to + p.slice(from.length) : p), path);
+      clients.forEach((c) => c.wroteOnDisk(now, text));
+    }
   }
   return touched.size;
 }
@@ -793,6 +801,18 @@ export class Client {
     if (!doc) return;
     doc.detach();
     this.docs.delete(uri);
+    this.notify("textDocument/didClose", { textDocument: { uri } });
+  }
+  /**
+   * We changed a file that isn't open on disk, such as in a rename. A server
+   * that doesn't watch it would keep its old copy, so it gets the new text once.
+   */
+  wroteOnDisk(path: string, text: string) {
+    const info = infoOf(path);
+    const uri = M.Uri.file(path).toString();
+    const watched = [...this.watchers.values()].flat().some((w) => w.pattern.test(path));
+    if (!this.ready || info?.[0] !== this.server || this.docs.has(uri) || watched) return;
+    this.notify("textDocument/didOpen", { textDocument: { uri, languageId: info[1], version: 1, text } });
     this.notify("textDocument/didClose", { textDocument: { uri } });
   }
   saved(path: string) {

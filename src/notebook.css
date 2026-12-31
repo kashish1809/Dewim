@@ -13,7 +13,8 @@
 .notebook-tools { position: absolute; right: 8px; top: -13px; z-index: 5; display: flex; gap: 1px; padding: 2px; border: 1px solid var(--line); border-radius: var(--round-s); background: var(--raise); opacity: 0; pointer-events: none; }
 .notebook-cell:hover .notebook-tools, .notebook-active .notebook-tools, .notebook-tools:focus-within { opacity: 1; pointer-events: auto; }
 .notebook-tools button { width: 24px; min-height: 22px; }
-.notebook-editor { padding: 6px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; min-height: 36px; }
+/* Its height is the editor's, set in notebook.ts: the editor pads itself, and the border goes outside. */
+.notebook-editor { box-sizing: content-box; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; min-height: 36px; }
 .notebook-active .notebook-editor { border-color: var(--muted); }
 .notebook-body .markdown { padding: 4px 12px; border-radius: 10px; cursor: text; }
 .notebook-active .markdown { box-shadow: inset 0 0 0 1px var(--border); }
