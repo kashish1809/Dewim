@@ -1,0 +1,81 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, windows]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      # Git's own folder of Unix programs comes with it, and some tests use its sh.
+      - run: cargo test --no-fail-fast 2>&1 | tee out.txt; code=${PIPESTATUS[0]}; grep -A8 panicked out.txt | sed 's/^/::error::/' | head -400 || true; exit $code
+        shell: bash
+        working-directory: core
+
+  window:
+    name: Window
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-bin: false
+      - run: npm install --no-audit --no-fund
+      - run: npx tauri build --debug --no-bundle
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/tauri-driver.exe
+          key: tauri-driver-windows-1
+      - run: command -v tauri-driver || cargo install tauri-driver --locked
+        shell: bash
+      # The driver has to be of the same version as the WebView2 that is installed.
+      - run: node tests/window.mjs
+        shell: bash
+
+  installer:
+    name: Installer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release
+      - run: npm install --no-audit --no-fund
+      - run: npx tauri build --bundles nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dewim-windows
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
