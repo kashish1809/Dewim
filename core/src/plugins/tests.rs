@@ -228,8 +228,12 @@ fn runs_only_the_programs_that_are_listed() {
     // Turning a plugin off ends what it started.
     thread::scope(|s| {
         let slow = s.spawn(|| run("sleep", vec!["20"], "", 60));
-        thread::sleep(std::time::Duration::from_millis(300));
-        t.place.handle("stop", &obj! { "id" => "a" }).unwrap();
+        // A stop that comes before the program has started stops nothing, so stop until it ends.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !slow.is_finished() && std::time::Instant::now() < end {
+            t.place.handle("stop", &obj! { "id" => "a" }).unwrap();
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert_eq!(slow.join().unwrap().unwrap_err(), tool::STOPPED);
     });
     // This folder isn't trusted.
