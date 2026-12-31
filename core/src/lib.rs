@@ -16,6 +16,7 @@ pub mod graph;
 pub mod jupyter;
 pub mod latex;
 pub mod lsp;
+pub mod notes;
 pub mod nvim;
 pub mod office;
 pub mod onlyoffice;
@@ -81,6 +82,7 @@ pub fn dispatch(cmd: &str, args: &Json) -> Res {
             }
             lsp::handle(name, args)
         }
+        "notes" => notes::handle(name, args),
         "nvim" => nvim::handle(name, args),
         "office" => office::handle(name, args),
         "onlyoffice" => onlyoffice::handle(name, args),
