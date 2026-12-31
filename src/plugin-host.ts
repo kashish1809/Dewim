@@ -51,6 +51,8 @@ const MAX_TEXT = 4_000_000;
 const MAX_UNDER_WAY = 40;
 /** Calls each second; more have to wait for the next. */
 const MAX_CALLS = 400;
+/** What shows a question. A plugin can ask one at a time. */
+const QUESTIONS = ["ui.ask", "ui.askText", "ui.pick"];
 /** Messages of any kind each second, before the plugin is stopped. */
 const MAX_MESSAGES = 2000;
 const MAX_LOG = 500;
@@ -247,20 +249,12 @@ method("ui.notify", (p, given, kind) => {
   app.toast(`${p.info.name}: ${label(given, "The text", 500)}`, kind === "error" ? "error" : "info");
 });
 /** Every question starts with the plugin's name, so it can't pass for one of Dewim's. */
-const question = (p: Plugin, given: unknown) => {
-  p.limit("ask", 10, 30_000);
-  if (p.asking) throw new Error("The plugin is asking something already.");
-  return `${p.info.name}: ${label(given, "The question", 1000)}`;
-};
-const asked = async <T>(p: Plugin, answer: Promise<T>) => {
-  p.asking = true;
-  return answer.finally(() => (p.asking = false));
-};
+const question = (p: Plugin, given: unknown) => `${p.info.name}: ${label(given, "The question", 1000)}`;
 const okLabel = (options: Record<string, unknown>) => (options.ok === undefined ? "OK" : label(options.ok, "ok", 40));
-method("ui.ask", (p, given, options) => asked(p, ask(question(p, given), okLabel(fields(options)))));
+method("ui.ask", (p, given, options) => ask(question(p, given), okLabel(fields(options))));
 method("ui.askText", (p, given, options) => {
   const o = fields(options);
-  return asked(p, askText(question(p, given), o.value === undefined ? "" : label(o.value, "value", 10_000), okLabel(o)));
+  return askText(question(p, given), o.value === undefined ? "" : label(o.value, "value", 10_000), okLabel(o));
 });
 method("ui.pick", (p, given, choices) => {
   const names = items(choices, "The choices", 1000).map((c) => label(c, "A choice"));
@@ -274,7 +268,7 @@ method("ui.pick", (p, given, choices) => {
     e.preventDefault();
     press(e.key === "Enter" ? ".primary" : ".flat");
   };
-  return asked(p, askForm(question(p, given), select, "Choose", () => select.selectedIndex));
+  return askForm(question(p, given), select, "Choose", () => select.selectedIndex);
 });
 
 method("panel.show", (p, given) => {
@@ -439,7 +433,6 @@ export class Plugin {
   marks = new Map<monaco.editor.ITextModel, string[]>();
   models = new Set<monaco.editor.ITextModel>();
   selected: { version: string; range: monaco.IRange } | null = null;
-  asking = false;
   programs = 0;
   /** The user didn't trust the folder when it asked. */
   refused = false;
@@ -451,6 +444,8 @@ export class Plugin {
   private waiting = new Map<number, { done(value: unknown): void; failed(err: Error): void }>();
   private next = 0;
   private underWay = 0;
+  /** One of its questions is open, or waits for its turn. */
+  private asking = false;
   private second = 0;
   private calls = 0;
   private messages = 0;
@@ -535,6 +530,11 @@ export class Plugin {
 
   private async answer(id: number, name: string, args: unknown[]) {
     let reply: object;
+    // Decided as the question comes in. While a later one waits for its turn below, the
+    // first could be answered, and then the later one would be shown as well.
+    const asks = QUESTIONS.includes(name);
+    const refused = asks && this.asking;
+    if (asks) this.asking = true;
     try {
       // Calls that come too fast wait, so that Dewim's own work gets its turn.
       this.tick();
@@ -544,10 +544,13 @@ export class Plugin {
       const [needs, run] = found;
       if (needs && !this.info.permissions.includes(needs)) throw new Error(`This needs the permission "${needs}" in plugin.json.`);
       if (!this.live) return;
+      if (asks) this.limit("ask", 10, 30_000);
+      if (refused) throw new Error("The plugin is asking something already.");
       reply = { answer: id, value: (await run(this, ...args.slice(0, 5))) ?? null };
     } catch (err) {
       reply = { answer: id, error: err instanceof Error ? err.message : String(err) };
     }
+    if (asks && !refused) this.asking = false;
     this.underWay--;
     this.send(reply);
   }
