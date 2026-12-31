@@ -22,7 +22,7 @@ These parts are written and tested with stand-ins, but have not run against the 
 
 Accounts and agents:
 
-- [ ] GitHub pull requests and issues with the real `gh`
+- [ ] Writing to GitHub with the real `gh`: comments, reviews, merging, and new pull requests and issues. Reading is checked in `core/tests/real_gh.rs`.
 - [ ] Starting a T3 Code thread. It starts at once, with full access unless T3 Code is set otherwise.
 - [ ] Asking Claude Code, Codex and opencode, with the real programs
 - [ ] Pull and push over SSH and HTTPS
@@ -37,7 +37,7 @@ Editing and documents:
 
 Code:
 
-- [ ] Conditions on breakpoints with GDB versions other than 15
+- [ ] Conditions on breakpoints with GDB 16 and 17. 15 is tested on GitHub, and 18 passed the same tests.
 - [ ] Language servers other than rust-analyzer, clangd, Pyright and TypeScript, which are tested on GitHub
 
 Plugins and SSH:
