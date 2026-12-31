@@ -5,6 +5,7 @@ mod graphics;
 mod memory;
 mod placement;
 mod t3code;
+mod updates;
 mod window;
 
 use dewim_core::Json;
@@ -33,6 +34,8 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .setup(|app| {
             let handle = app.handle().clone();
             dewim_core::set_emitter(move |name, payload| {
@@ -44,12 +47,25 @@ pub fn run() {
             window::open(app)?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![core_call, t3code::open_t3code])
+        .invoke_handler(tauri::generate_handler![
+            core_call,
+            t3code::open_t3code,
+            updates::update_support,
+            updates::update_fetch,
+            updates::update_install,
+            updates::update_restart,
+        ])
         .build(tauri::generate_context!())
         .expect("error while starting Dewim")
         .run(|app, event| match event {
             // The T3 Code window doesn't keep Dewim open on its own.
-            RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => app.exit(0),
+            RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
+                // After an update, "Restart" closes the window the way quitting does.
+                if updates::restart_asked(app) {
+                    app.restart()
+                }
+                app.exit(0)
+            }
             RunEvent::Exit => dewim_core::shutdown(),
             _ => {}
         });

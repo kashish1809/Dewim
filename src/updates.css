@@ -1,0 +1,4 @@
+/* "Update to 0.4.0" and "Restart to update", in the status bar once there is something to do. */
+#status-update { flex: none; min-height: 20px; margin-left: -4px; padding: 0 8px; background: var(--ok-bg); border: 0; border-radius: 6px; color: var(--ok); font-size: 12px; font-weight: 500; }
+#status-update:hover { background: color-mix(in srgb, var(--ok-bg) 75%, var(--ok)); }
+.settings-label small.settings-error { color: var(--error); }

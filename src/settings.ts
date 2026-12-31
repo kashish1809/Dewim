@@ -73,6 +73,8 @@ export interface Rows {
 }
 /** More groups for the form, asked for each time it opens. */
 export const settingsSections: ((rows: Rows) => HTMLElement[])[] = [];
+/** More rows at the end of the General group, such as updates (src/updates.ts). */
+export const generalRows: ((rows: Rows) => HTMLElement[])[] = [];
 
 function form(): HTMLElement {
   // A label, with an optional line under it, and its control on the right.
@@ -126,15 +128,15 @@ function form(): HTMLElement {
   };
 
   // Which languages there are depends on the dictionaries that are installed.
-  const spelling = h("div", { class: "settings-card" }, row("Check spelling", check("spellCheck", true), "In LaTeX, Markdown and text"));
+  const spelling = row("Check spelling", check("spellCheck", true));
   call<{ installed: string[]; preferred: string | null }>("spell.languages").then(({ installed, preferred }) => {
-    if (!preferred) return spelling.append(h("p", { class: "settings-row settings-note" }, "No dictionary is installed. Install the one for your language, for example: ", h("code", {}, INSTALL_DICTIONARY)));
+    if (!preferred) return spelling.after(h("p", { class: "settings-row settings-note" }, "No dictionary is installed. Install the one for your language, for example: ", h("code", {}, INSTALL_DICTIONARY)));
     const chosen = getSetting("spellLanguage", "");
     const el = h("select", { "aria-label": "Spelling language" }, ...installed.map((id) => h("option", { value: id }, languageName(id))));
     el.value = installed.includes(chosen) ? chosen : preferred;
     el.onchange = () => setSetting("spellLanguage", el.value);
-    spelling.append(row("Language", el), row("Check comments in code", check("spellComments", false)));
-  }, (err) => spelling.append(h("p", { class: "settings-row settings-note" }, (err as Error).message)));
+    spelling.after(row("Spelling language", el), row("Check comments in code", check("spellComments", false)));
+  }, (err) => spelling.after(h("p", { class: "settings-row settings-note" }, (err as Error).message)));
 
   // Options and shortcuts an import from VS Code added, which have no fields of their own.
   const imported = () => {
@@ -148,6 +150,8 @@ function form(): HTMLElement {
     return options || keys ? `${many(options, "editor option")} and ${many(keys, "shortcut")} imported` : "";
   };
   const vscode = h("div", { class: "settings-buttons" });
+  // Says what was imported, as the reason for the Remove button: nothing otherwise.
+  const vscodeHint = h("small", {});
   const showImport = () => {
     const hint = imported();
     vscode.replaceChildren(...[
@@ -158,36 +162,36 @@ function form(): HTMLElement {
       } }, "Remove") : null,
       h("button", { type: "button", onclick: () => app?.runCommand("settings.import_vscode") }, "Import…"),
     ].filter((b) => b !== null));
-    vscodeHint.textContent = hint || "Settings, theme, shortcuts and snippets";
+    vscodeHint.textContent = hint;
+    vscodeHint.hidden = !hint;
   };
-  const vscodeHint = h("small", {});
-  const file = h("p", { class: "settings-file" });
-  call<string>("settings.path").then((p) => (file.textContent = p), () => {});
   showImport();
+  const file = h("button", { type: "button", onclick: () => file.title && app?.openFile(file.title).catch((err) => app?.toast((err as Error).message, "error")) }, "Open");
+  call<string>("settings.path").then((p) => (file.title = p), () => (file.disabled = true));
+  const rows: Rows = { row, group, text, number, check, choice };
   return h("form", { class: "settings", tabIndex: -1, onsubmit: (e: Event) => e.preventDefault() },
-    group("Appearance",
+    group("General",
       row("Theme", choice("theme", "dark", [["dark", "Dark"], ["light", "Light"]])),
-      row("Code colours", check("codeColors", true)),
-      row("Status bar meters", check("meters", true), "Processor and memory use"),
-    ),
-    group("Editor",
       row("Font", text("fontFamily", "", "JetBrains Mono")),
       row("Font size", number("fontSize", 14, 6, 60)),
+      row("Auto save", choice("autoSave", "off", [["off", "Off"], ["pause", "After a pause"], ["leave", "When switching"]])),
+      row("Processor and memory meters", check("meters", true)),
+      ...generalRows.flatMap((more) => more(rows)),
+    ),
+    group("Editor",
       row("Tab size", number("tabSize", 4, 1, 16)),
       row("Word wrap", check("wordWrap", false)),
       row("Minimap", check("minimap", true)),
-      row("Auto save", choice("autoSave", "off", [["off", "Off"], ["pause", "After a pause"], ["leave", "On leaving"]]), "Leaving means going to another file or window"),
-      row("Start in Neovim", check("neovim", false), "Open files in Neovim instead of the built-in editor"),
+      row("Code colours", check("codeColors", true)),
+      spelling,
+      row("Open files in Neovim", check("neovim", false)),
     ),
-    h("section", { class: "settings-group" }, h("h3", {}, "Spelling"), spelling),
-    group("VS Code",
+    group("More",
       h("div", { class: "settings-row" }, h("span", { class: "settings-label" }, "Import from VS Code", vscodeHint), vscode),
+      row("Plugins", h("button", { type: "button", onclick: () => app?.runCommand("plugins.show") }, "Manage…")),
+      row("Settings file", file),
     ),
-    group("Plugins",
-      row("Plugins", h("button", { type: "button", onclick: () => app?.runCommand("plugins.show") }, "Manage…"), "Small programs that add to Dewim"),
-    ),
-    ...settingsSections.flatMap((section) => section({ row, group, text, number, check, choice })),
-    file,
+    ...settingsSections.flatMap((section) => section(rows)),
   );
 }
 

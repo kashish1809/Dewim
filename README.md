@@ -16,6 +16,8 @@ Get the newest version from the [releases page](https://github.com/kashish1809/D
 
 [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
 
+Dewim updates itself from the releases page. With Settings > Update automatically on, as it is at first, it looks soon after it starts and once a day, downloads a new version and offers it in the status bar. Installing the Arch or Debian package asks for your password; the AppImage replaces itself. The new version starts when you press Restart. Settings > Version has Check now.
+
 ## What it does
 
 | Area | Features |
@@ -330,6 +332,7 @@ The dev server listens only on your own computer. It can run programs, so stop i
 - Plugins run in workers without access to the network, your files or Dewim's backend. What you allow them goes through Dewim, which checks each request; [docs/plugins.md](docs/plugins.md) says how, and what it doesn't stop.
 - A folder on another computer is trusted by the computer's address and the folder's path. Its files are mounted in `$XDG_RUNTIME_DIR/dewim/ssh`, which only you can read, and unmounted when you quit.
 - Notebooks never run by themselves. Their output and Markdown files are cleaned before they are shown.
+- An update is installed only if its signature matches the key built into Dewim, and only for the version it was signed for, so an older release can't be passed off as a new one.
 
 ## License
 

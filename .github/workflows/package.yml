@@ -3,6 +3,10 @@ name: Package
 # Builds the Arch package and tests it installed, and builds the .deb and the AppImage.
 # A tag such as v0.3.0 also publishes them as a GitHub release, with the notes of that
 # version from CHANGELOG.md. Run by hand, it only builds.
+#
+# Installed copies update from the release's latest.json. It and a .sig for each package
+# are made only when the secret TAURI_SIGNING_PRIVATE_KEY holds the key whose public half
+# is in src-tauri/tauri.conf.json (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD its password).
 on:
   workflow_dispatch:
   push:
@@ -157,6 +161,20 @@ jobs:
           # Pictures in the notes come from the tag, so they stay as they were for this version.
           sed -i "s|](docs/images/|](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/images/|g; s|\.png)|.png?raw=true)|g" notes.md
           cat notes.md
+      # The signature also names the version, so an older release can't be offered as this one.
+      - name: Sign the packages for updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY isn't set, so installed copies won't update to this release."
+            exit 0
+          fi
+          cli=$(node -p "require('./package-lock.json').packages['node_modules/@tauri-apps/cli'].version")
+          find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' \) -print0 |
+            while IFS= read -r -d '' f; do npx --yes "@tauri-apps/cli@$cli" signer sign --app-version "${GITHUB_REF_NAME#v}" "$f"; done
+          node packaging/latest-json.mjs files "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" files/latest.json
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,4 +183,7 @@ jobs:
           mapfile -t packages < <(find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' \) | sort)
           printf '%s\n' "${packages[@]}"
           [ ${#packages[@]} -eq 3 ] || { echo "::error::Expected 3 packages, found ${#packages[@]}"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" --title "Dewim $GITHUB_REF_NAME" --notes-file notes.md --verify-tag "${packages[@]}"
+          # With their signatures and latest.json, when the step before made them.
+          mapfile -t updates < <(find files -type f \( -name '*.sig' -o -name latest.json \) | sort)
+          printf '%s\n' "${updates[@]}"
+          gh release create "$GITHUB_REF_NAME" --title "Dewim $GITHUB_REF_NAME" --notes-file notes.md --verify-tag "${packages[@]}" "${updates[@]}"

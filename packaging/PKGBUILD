@@ -78,4 +78,7 @@ package() {
   done
   install -Dm644 icons/dewim.svg -t "$icons/scalable/apps"
   install -Dm644 ../vendor/gitpilot/LICENSE "$pkgdir/usr/share/licenses/$pkgname/GitPilot-LICENSE"
+  # Tells Dewim that pacman owns this copy, so its updates go through pacman (src-tauri/src/updates.rs).
+  install -d "$pkgdir/usr/share/dewim"
+  echo pacman > "$pkgdir/usr/share/dewim/package-manager"
 }

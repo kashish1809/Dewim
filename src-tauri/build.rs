@@ -20,7 +20,7 @@ fn gitpilot_commands() -> &'static [&'static str] {
 fn main() {
     // Listing the commands makes Tauri check capabilities/default.json before
     // running them, so only the main window's own pages may call the backend.
-    let manifest = AppManifest::new().commands(&["core_call", "open_t3code"]);
+    let manifest = AppManifest::new().commands(&["core_call", "open_t3code", "update_support", "update_fetch", "update_install", "update_restart"]);
     let gitpilot = InlinedPlugin::new()
         .commands(gitpilot_commands())
         .default_permission(DefaultPermissionRule::AllowAllCommands);

@@ -11,6 +11,10 @@
     "core:window:allow-destroy",
     "allow-core-call",
     "allow-open-t3code",
+    "allow-update-support",
+    "allow-update-fetch",
+    "allow-update-install",
+    "allow-update-restart",
     "gitpilot:default",
     "clipboard-manager:allow-write-text",
     {
