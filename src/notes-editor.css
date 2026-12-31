@@ -1,0 +1,2 @@
+/* A link to a note that doesn't exist, as in the preview. */
+.monaco-editor .view-lines .note-missing { color: var(--muted); text-decoration: underline dashed; text-underline-offset: 3px; }

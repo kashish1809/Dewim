@@ -1,9 +1,11 @@
 // Links between notes in the Markdown editor: completion after [[, going to a
-// link with Ctrl+click or F12, a look at the linked note on hover, renaming a
-// note together with the links to it, and pasting images as attachments.
+// link with Ctrl+click or F12, a look at the linked note on hover, marking links
+// to notes that don't exist, renaming a note together with the links to it, and
+// pasting images as attachments.
 
+import "./notes-editor.css";
 import type * as monaco from "monaco-editor";
-import { call, on } from "./api";
+import { call } from "./api";
 import { ask, askText } from "./dialog";
 import { basename, dirname } from "./files";
 import { M, whenMonaco } from "./monaco";
@@ -30,11 +32,13 @@ interface Resolved {
   line: number | null;
 }
 
-/** A link under the cursor: `link` is what goes to notes.resolve, `create` where a missing note would go. */
+/** A link in the text: `link` is what goes to notes.resolve, `create` where a missing note would go. */
 interface Found {
   link: string;
   name: string;
   create: string;
+  /** Written as [text](file.md), which names that one file. */
+  markdown: boolean;
   range: monaco.IRange;
 }
 
@@ -43,6 +47,12 @@ const MISSING = "dewim-new-note";
 
 let app: App;
 let notes: Promise<NoteInfo[]> | null = null;
+/** What links may call the notes: titles and aliases, in lower case. */
+let names: Promise<Set<string>> | null = null;
+/** Whether the note of a link exists, by the folder it is linked from and its target. */
+let known = new Map<string, Promise<boolean>>();
+/** Each editor's way to mark its links again. */
+const markers = new Set<() => void>();
 
 const isNote = (path: string) => /\.md$/i.test(path);
 const withMd = (name: string) => (isNote(name) ? name : `${name}.md`);
@@ -58,7 +68,9 @@ function list(root: string): Promise<NoteInfo[]> {
 }
 
 const forget = () => {
-  notes = null;
+  notes = names = null;
+  known = new Map();
+  markers.forEach((again) => again());
 };
 
 /** The file a model is, or else the active one (a notebook cell has no file of its own). */
@@ -92,55 +104,96 @@ export function createPath(root: string, from: string, target: string): string {
   return normalize(target.includes("/") ? `${root}/${withMd(target)}` : `${dirname(from)}/${withMd(target)}`);
 }
 
-function linkAt(model: monaco.editor.ITextModel, at: monaco.Position, root: string, from: string): Found | null {
-  const line = model.getLineContent(at.lineNumber);
-  const range = (index: number, length: number): monaco.IRange => ({
-    startLineNumber: at.lineNumber,
-    startColumn: index + 1,
-    endLineNumber: at.lineNumber,
-    endColumn: index + 1 + length,
-  });
-  const hit = (index: number, length: number) => at.column >= index + 1 && at.column <= index + 1 + length;
+/** How many lines the frontmatter takes. */
+const frontmatter = (lines: string[]) =>
+  lines[0]?.trimEnd() === "---" ? lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l)) + 1 : 0;
 
-  for (const m of line.matchAll(/!?\[\[([^[\]\n]+?)\]\]/g)) {
-    if (!hit(m.index!, m[0].length)) continue;
-    const link = m[1].trim();
-    const name = link.split("|")[0].split("#")[0].trim();
-    return { link, name: name || stem(from), create: name ? createPath(root, from, name) : from, range: range(m.index!, m[0].length) };
-  }
-  for (const m of line.matchAll(/\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
-    if (!hit(m.index!, m[0].length)) continue;
-    let target = m[1].split("#")[0];
-    if (!isNote(target) || /^[a-z][a-z0-9+.-]*:/i.test(target)) return null;
-    try {
-      target = decodeURIComponent(target);
-    } catch {
-      // Keep it as it is written.
-    }
-    const path = normalize(target.startsWith("/") ? `${root}/${target}` : `${dirname(from)}/${target}`);
-    if (!inside(root, path)) return null;
-    return { link: relative(root, path), name: stem(path), create: path, range: range(m.index!, m[0].length) };
-  }
-  return null;
+/** For each line whether it is in a code fence, or starts or ends one. The core counts them the same way. */
+function fenced(lines: string[]): boolean[] {
+  const start = frontmatter(lines);
+  let fence = "";
+  return lines.map((line, i) => {
+    const m = i < start ? null : /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence) return !!(fence = m?.[1] ?? "");
+    if (m && m[1].startsWith(fence) && !m[2].trim()) fence = "";
+    return true;
+  });
 }
 
-const resolve = (root: string, from: string, link: string) =>
-  call<Resolved>("notes.resolve", { root, link, from }).catch((): Resolved => ({ path: null, line: null }));
+/** A line with spaces in place of its inline code. */
+function withoutCode(line: string): string {
+  const ticks = [...line.matchAll(/`+/g)];
+  let out = line;
+  for (let i = 0; i < ticks.length; i++) {
+    const end = ticks.findIndex((t, j) => j > i && t[0].length === ticks[i][0].length);
+    if (end < 0) continue;
+    const [from, to] = [ticks[i].index!, ticks[end].index! + ticks[end][0].length];
+    out = out.slice(0, from) + " ".repeat(to - from) + out.slice(to);
+    i = end;
+  }
+  return out;
+}
+
+/** The links in the lines that `wanted` picks, except in code. */
+function linksIn(model: monaco.editor.ITextModel, root: string, from: string, wanted: (line: number) => boolean): Found[] {
+  const lines = model.getLinesContent();
+  const code = fenced(lines);
+  const out: Found[] = [];
+  lines.forEach((text, i) => {
+    if (code[i] || !wanted(i + 1) || !text.includes("[")) return;
+    const line = withoutCode(text);
+    const range = (m: RegExpMatchArray): monaco.IRange => ({
+      startLineNumber: i + 1,
+      startColumn: m.index! + 1,
+      endLineNumber: i + 1,
+      endColumn: m.index! + 1 + m[0].length,
+    });
+    for (const m of line.matchAll(/!?\[\[([^[\]\n]+?)\]\]/g)) {
+      // In a table the bar before the alias is written as \|.
+      const link = m[1].replaceAll("\\|", "|").trim();
+      const name = link.split("|")[0].split("#")[0].trim();
+      out.push({ link, name: name || stem(from), create: name ? createPath(root, from, name) : from, markdown: false, range: range(m) });
+    }
+    for (const m of line.matchAll(/\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
+      let target = m[1].split("#")[0];
+      if (!isNote(target) || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+      try {
+        target = decodeURIComponent(target);
+      } catch {
+        // Keep it as it is written.
+      }
+      const path = normalize(target.startsWith("/") ? `${root}/${target}` : `${dirname(from)}/${target}`);
+      if (inside(root, path)) out.push({ link: relative(root, path), name: stem(path), create: path, markdown: true, range: range(m) });
+    }
+  });
+  return out;
+}
+
+const linkAt = (model: monaco.editor.ITextModel, at: monaco.Position, root: string, from: string) =>
+  linksIn(model, root, from, (line) => line === at.lineNumber)
+    .find(({ range }) => at.column >= range.startColumn && at.column <= range.endColumn);
+
+const resolve = (root: string, from: string, link: string) => call<Resolved>("notes.resolve", { root, link, from });
+
+const NOWHERE: Resolved = { path: null, line: null };
+
+/** Where a link leads. */
+async function locate(root: string, from: string, found: Found): Promise<Resolved> {
+  if (!found.markdown) return resolve(root, from, found.link);
+  // Not notes.resolve: that would take a note of the same name in another folder.
+  const mtime = await call<number | null>("files.mtime", { path: found.create });
+  return mtime === null ? NOWHERE : { path: found.create, line: null };
+}
 
 // ---------- Completion ----------
 
 /** Headings of a text, outside code fences. */
-function headingsOf(text: string): string[] {
-  const out: string[] = [];
-  let fence = false;
-  for (const line of text.split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    else if (!fence) {
-      const m = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
-      if (m && m[1]) out.push(m[1]);
-    }
-  }
-  return out;
+function headingsOf(lines: string[]): string[] {
+  const code = fenced(lines);
+  return lines.flatMap((line, i) => {
+    const m = code[i] ? null : /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+    return m?.[1] ? [m[1]] : [];
+  });
 }
 
 async function complete(model: monaco.editor.ITextModel, at: monaco.Position): Promise<monaco.languages.CompletionList> {
@@ -148,8 +201,11 @@ async function complete(model: monaco.editor.ITextModel, at: monaco.Position): P
   const where = noteModel(model);
   if (!where) return none;
   const text = model.getLineContent(at.lineNumber);
-  const m = /!?\[\[([^[\]|\n]*)$/.exec(text.slice(0, at.column - 1));
+  const before = text.slice(0, at.column - 1);
+  const m = /!?\[\[([^[\]|\n]*)$/.exec(before);
   if (!m) return none;
+  // A backtick without its other one is inline code that is still being written.
+  if (withoutCode(before).includes("`") || fenced(model.getLinesContent().slice(0, at.lineNumber)).at(-1)) return none;
   const close = text.slice(at.column - 1).startsWith("]]") ? "" : "]]";
   const inner = m[1];
   const hash = inner.indexOf("#");
@@ -166,9 +222,9 @@ async function complete(model: monaco.editor.ITextModel, at: monaco.Position): P
     const target = inner.slice(0, hash).trim();
     let headings: string[];
     let blocks: string[] = [];
-    if (!target) headings = headingsOf(model.getValue());
+    if (!target) headings = headingsOf(model.getLinesContent());
     else {
-      const found = await resolve(where.root, where.from, target);
+      const found = await resolve(where.root, where.from, target).catch(() => NOWHERE);
       if (!found.path) return none;
       const note = await call<Note>("notes.note", { root: where.root, path: found.path }).catch(() => null);
       if (!note) return none;
@@ -227,7 +283,7 @@ async function definition(model: monaco.editor.ITextModel, at: monaco.Position):
   if (!where) return null;
   const found = linkAt(model, at, where.root, where.from);
   if (!found) return null;
-  const target = await resolve(where.root, where.from, found.link);
+  const target = await locate(where.root, where.from, found).catch(() => NOWHERE);
   const line = target.line ?? 1;
   const range = { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 };
   if (target.path) {
@@ -239,7 +295,8 @@ async function definition(model: monaco.editor.ITextModel, at: monaco.Position):
 
 export async function createNote(path: string): Promise<void> {
   const root = app.root();
-  if (!root || !inside(root, path)) return;
+  if (!root) return;
+  if (!inside(root, path)) return app.toast(`${basename(path)} would be outside the folder.`, "error");
   if (!(await ask(`No note named ${stem(path)}. Create ${relative(root, path)}?`, "Create"))) return;
   try {
     await call("files.create_file", { path });
@@ -257,12 +314,7 @@ export async function createNote(path: string): Promise<void> {
 /** The text of a note from a line on, without its frontmatter, at most `count` lines. */
 function excerpt(text: string, from: number, count: number): string {
   let lines = text.split("\n");
-  let start = Math.max(0, from - 1);
-  if (start === 0 && lines[0]?.trim() === "---") {
-    const end = lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)\s*$/.test(l));
-    if (end > 0) start = end + 1;
-  }
-  lines = lines.slice(start);
+  lines = lines.slice(from > 1 ? from - 1 : frontmatter(lines));
   while (lines.length && !lines[0].trim()) lines.shift();
   const shown = lines.slice(0, count);
   return shown.join("\n") + (lines.length > count ? "\n\n…" : "");
@@ -273,7 +325,7 @@ async function hover(model: monaco.editor.ITextModel, at: monaco.Position): Prom
   if (!where) return null;
   const found = linkAt(model, at, where.root, where.from);
   if (!found) return null;
-  const target = await resolve(where.root, where.from, found.link);
+  const target = await locate(where.root, where.from, found).catch(() => NOWHERE);
   if (!target.path) return { range: found.range, contents: [{ value: `No note named ${escape(found.name)}` }] };
   const text = target.path === where.from ? model.getValue() : await call<string>("files.read", { path: target.path }).catch(() => "");
   return {
@@ -286,6 +338,74 @@ async function hover(model: monaco.editor.ITextModel, at: monaco.Position): Prom
 }
 
 const escape = (text: string) => text.replace(/[\\`*_{}[\]()#+\-.!<>|~]/g, "\\$&");
+
+// ---------- Links to missing notes ----------
+
+/** Lines above and below the view that are marked too, so scrolling a little shows nothing changing. */
+const MARGIN = 50;
+const MAX_LINKS = 500;
+
+/** Whether the note of a link exists. Each target is looked up once until the notes change. */
+function exists(root: string, from: string, found: Found): Promise<boolean> {
+  if (found.create === from) return Promise.resolve(true);
+  const { markdown, name, create } = found;
+  const key = markdown ? create : `${dirname(from)}//${name}`;
+  let answer = known.get(key);
+  if (!answer) {
+    const look = async () => {
+      if (!markdown) {
+        // Most links are plain names of notes, which takes no call for each.
+        names ??= list(root).then((all) => new Set(all.flatMap((n) => [n.title, ...n.aliases]).map((n) => n.toLowerCase())));
+        if ((await names).has(name.toLowerCase())) return true;
+      }
+      return (await locate(root, from, { ...found, link: name })).path !== null;
+    };
+    // Without an answer, a link is not called missing.
+    known.set(key, (answer = look().catch(() => true)));
+  }
+  return answer;
+}
+
+function watchLinks(editor: monaco.editor.ICodeEditor): void {
+  const marks = editor.createDecorationsCollection();
+  let timer = 0;
+  let runs = 0;
+
+  const mark = async () => {
+    const mine = runs;
+    const model = editor.getModel();
+    const where = model && noteModel(model);
+    if (!where) return marks.clear();
+    const view = editor.getVisibleRanges();
+    const near = (line: number) => view.some((r) => line >= r.startLineNumber - MARGIN && line <= r.endLineNumber + MARGIN);
+    const links = linksIn(model, where.root, where.from, near).slice(0, MAX_LINKS);
+    const there = await Promise.all(links.map((l) => exists(where.root, where.from, l)));
+    if (mine !== runs) return;
+    marks.set(links.filter((_, i) => !there[i]).map(({ range }) => ({
+      range,
+      options: { inlineClassName: "note-missing", stickiness: M.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+    })));
+  };
+  /** What a run in progress finds is out of date by then, so it changes nothing. */
+  const later = (ms: number) => {
+    runs++;
+    clearTimeout(timer);
+    timer = window.setTimeout(mark, ms);
+  };
+  const again = () => later(300);
+
+  editor.onDidChangeModel(() => later(0));
+  editor.onDidChangeModelContent(again);
+  editor.onDidLayoutChange(again);
+  editor.onDidScrollChange((e) => e.scrollTopChanged && later(100));
+  editor.onDidDispose(() => {
+    runs++;
+    clearTimeout(timer);
+    markers.delete(again);
+  });
+  markers.add(again);
+  later(0);
+}
 
 // ---------- Renaming ----------
 
@@ -348,6 +468,8 @@ function pasteName(file: File): string {
 }
 
 function watchPaste(editor: monaco.editor.ICodeEditor): void {
+  const closed = new AbortController();
+  editor.onDidDispose(() => closed.abort());
   editor.getContainerDomNode().addEventListener(
     "paste",
     (e) => {
@@ -355,7 +477,7 @@ function watchPaste(editor: monaco.editor.ICodeEditor): void {
       const where = model && noteModel(model);
       const item = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === "file" && i.type.startsWith("image/"));
       const file = item?.getAsFile();
-      if (!where || !file) return;
+      if (!where || !file || editor.getOption(M.editor.EditorOption.readOnly)) return;
       e.preventDefault();
       e.stopPropagation();
       const selection = editor.getSelection();
@@ -376,7 +498,7 @@ function watchPaste(editor: monaco.editor.ICodeEditor): void {
         }
       })();
     },
-    true,
+    { capture: true, signal: closed.signal },
   );
 }
 
@@ -398,14 +520,21 @@ export function init(a: App): void {
         return true;
       },
     });
-    M.editor.getEditors().forEach(watchPaste);
-    M.editor.onDidCreateEditor(watchPaste);
+    const watch = (editor: monaco.editor.ICodeEditor) => {
+      watchPaste(editor);
+      watchLinks(editor);
+    };
+    M.editor.getEditors().forEach(watch);
+    M.editor.onDidCreateEditor(watch);
   });
 
   app.on("folder", forget);
   app.on("save", (path) => path && isNote(path) && forget());
-  on<Changes>("files-watch", (c) => {
-    if (c.all || c.paths.some((p) => isNote(p) || !/\.[^/]*$/.test(p))) forget();
+  window.addEventListener("files-changed", (e) => {
+    const c = (e as CustomEvent<Changes | undefined>).detail;
+    // Other files matter only when a link names them, as ![[image.png]] does.
+    const linked = new Set([...known.keys()].map((key) => basename(key).toLowerCase()));
+    if (!c || c.all || c.paths.some((p) => isNote(p) || !/\.[^/]*$/.test(p) || linked.has(basename(p).toLowerCase()))) forget();
   });
 
   app.addCommand({ id: "notes.rename", title: "Rename note…", run: rename });

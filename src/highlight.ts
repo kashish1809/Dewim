@@ -46,6 +46,20 @@ function python(grammar: Grammar): Grammar {
   return { ...grammar, keywords, tokenizer: { ...grammar.tokenizer, root: [[types, "type"], ...grammar.tokenizer.root] } };
 }
 
+/** Monaco takes [[note]] for a link in single brackets, with one bracket too many after it. */
+function markdown(grammar: Grammar): Grammar {
+  const link = [/!?\[\[[^[\]]+\]\]/, "string.link"];
+  const { root, linecontent } = grammar.tokenizer;
+  return { ...grammar, tokenizer: { ...grammar.tokenizer,
+    linecontent: [link, ...linecontent],
+    // A heading is one piece otherwise, with the links in it. The first rule leaves it at the next line.
+    root: [[/^\s{0,3}#+\s(?=.*\[\[)/, "keyword", "@heading"], ...root],
+    heading: [[/^/, "@rematch", "@pop"], link, [/`[^`]*`|[^![`]+|./, "keyword"]],
+  } };
+}
+
+const FIXES: Record<string, (grammar: Grammar) => Grammar> = { python, markdown };
+
 /** Has to run before the first file opens. */
 export function sharpenHighlighters() {
   type Language = monaco.languages.ILanguageExtensionPoint & { loader?: () => Promise<{ language: Grammar }> };
@@ -54,7 +68,7 @@ export function sharpenHighlighters() {
     M.languages.registerTokensProviderFactory(id, {
       create: async () => {
         const { language } = await loader();
-        return sharpen(id === "python" ? python(language) : language) as unknown as monaco.languages.IMonarchLanguage;
+        return sharpen(FIXES[id]?.(language) ?? language) as unknown as monaco.languages.IMonarchLanguage;
       },
     });
   }
