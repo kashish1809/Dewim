@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'none'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; frame-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'",
       "dangerousDisableAssetCspModification": [
         "style-src"
       ]
@@ -52,7 +52,13 @@
         ],
         "desktopTemplate": "../packaging/dewim.desktop",
         "files": {
-          "/usr/share/metainfo/dev.kashish1809.dewim.metainfo.xml": "../packaging/dev.kashish1809.dewim.metainfo.xml"
+          "/usr/share/metainfo/dev.kashish1809.dewim.metainfo.xml": "../packaging/dev.kashish1809.dewim.metainfo.xml",
+          "/usr/share/doc/dewim/GitPilot-LICENSE": "../vendor/gitpilot/LICENSE"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/doc/dewim/GitPilot-LICENSE": "../vendor/gitpilot/LICENSE"
         }
       }
     }

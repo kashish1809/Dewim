@@ -42,13 +42,14 @@ Get the newest version from the [releases page](https://github.com/kashish1809/D
 | Tools | Terminal, Git panel (stage single lines, resolve conflicts, stash, amend, blame), problems list, outline, search and replace in files with a preview, quick open, command palette, settings, live CPU and memory use in the status bar |
 | Agents | A T3 Code button: runs Claude Code, Codex and others on your folder, and their edits show up live. Ask an agent about selected code, a problem or a program's output |
 | Commit graph | All branches as lanes in a tab, with diffs, search and the history of a file. Check out, branch, tag, cherry-pick, revert, merge, reset and compare from there |
+| GitPilot | The whole of [GitPilot](https://github.com/vinayakkam/gitpilot), a Git manager, in a tab on the open folder: changes down to single hunks, history, branches, remotes, pull requests and its assistant |
 | GitHub | Pull requests and issues: read, comment, review, merge and create them, with checks and changed files |
 | Plugins | Small JavaScript programs of your own or from others, which add commands, panels, completions or formatters. They run apart from Dewim and can only do what you allow |
 
 ## Build it yourself on CachyOS / Arch
 
 ```bash
-git clone https://github.com/kashish1809/Dewim.git && cd Dewim/packaging
+git clone --recurse-submodules https://github.com/kashish1809/Dewim.git && cd Dewim/packaging
 makepkg -si
 ```
 
@@ -64,6 +65,7 @@ To work on Dewim itself:
 ```bash
 sudo pacman -S --needed webkit2gtk-4.1 base-devel librsvg libappindicator-gtk3 rustup nodejs npm
 rustup default stable
+git submodule update --init   # GitPilot, if you cloned without --recurse-submodules
 npm install
 npm run tauri dev
 ```
@@ -221,6 +223,16 @@ Select some code and choose **Ask an agent…** from the right-click menu (Ctrl+
 - Run shows the time, but not the memory, and `import dewim` for reports isn't available there.
 - Only connect to computers you trust: links on them can point to files on yours.
 
+### GitPilot
+
+[GitPilot](https://github.com/vinayakkam/gitpilot) is a Git manager by Vinayak Kamath and Kashish R Shetty, and it runs inside Dewim. Run **GitPilot: open** from the command palette, or press **Open in GitPilot** above the commit graph, and it opens in a tab on the open folder's repository, in Dewim's theme. Shortcuts it doesn't use, such as Ctrl+P and Ctrl+W, go to Dewim.
+
+- It keeps its own repositories, settings and sign-ins, the same ones the GitPilot app uses, if you have it.
+- It runs Git without the precautions Dewim takes in folders you haven't trusted, so it opens only once you trust the folder.
+- Remote control from a phone, other computers and GitPilot's updates stay with the GitPilot app. Dewim's updates bring GitPilot's.
+
+![GitPilot's history in a Dewim tab](docs/images/gitpilot.png)
+
 ### GitHub
 
 The GitHub panel (Ctrl+Alt+H) uses GitHub's own command line, `gh`, and the account you signed in to there, on github.com and on GitHub Enterprise servers. Dewim never sees your token. Comments, reviews, merges and everything else that others can see are only sent when you press their button. Pictures in comments are shown as links, as Dewim loads nothing from the web, and comments on single lines can be read but not written.
@@ -288,9 +300,10 @@ It lists what it leaves out and why: settings for one language, colour changes, 
 ## How it's built
 
 ```
-core/         the backend: standard library only, no dependencies
-src-tauri/    the window: one command in, events out
-src/          the interface: TypeScript, one file per feature
+core/            the backend: standard library only, no dependencies
+src-tauri/       the window: one command in, events out
+src/             the interface: TypeScript, one file per feature
+vendor/gitpilot  GitPilot, as a Git submodule: its backend is a plugin of the window, its page a frame in a tab
 ```
 
 GitHub runs these tests on every push, and also starts the real desktop window.
@@ -320,4 +333,4 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 ## License
 
-AGPL-3.0-or-later, the same as ONLYOFFICE. The text is in [LICENSE](LICENSE).
+AGPL-3.0-or-later, the same as ONLYOFFICE. The text is in [LICENSE](LICENSE). GitPilot, in `vendor/gitpilot`, is under the MIT License, in [its own LICENSE](vendor/gitpilot/LICENSE).

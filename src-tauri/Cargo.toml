@@ -16,6 +16,11 @@ tauri-build = { version = "2", features = [] }
 dewim-core = { path = "../core" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+# GitPilot in a tab (src/gitpilot.ts): its backend as a plugin, and the plugins its page uses.
+gitpilot = { path = "../vendor/gitpilot/src-tauri", default-features = false }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3"

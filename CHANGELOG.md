@@ -23,6 +23,7 @@ All three are for 64-bit Intel and AMD processors. Install Git too, for the Git 
 - **LaTeX and Markdown**: build with `latexmk`, the PDF beside the source, and a live Markdown preview with maths, tables and code
 - **Documents**: view `.docx`, `.xlsx` and `.pptx`, and edit them in ONLYOFFICE
 - **Git**: a Git panel that stages single lines and resolves conflicts, and a commit graph with all branches, diffs, search and file history. GitHub pull requests and issues through `gh`
+- **GitPilot in a tab**: the whole of [GitPilot](https://github.com/vinayakkam/gitpilot), a Git manager, runs inside Dewim on the open folder. Open it from the command palette or with **Open in GitPilot** above the commit graph. It uses the GitPilot app's repositories, settings and sign-ins, and starts only in folders you trust
 - **Running and debugging**: F5 runs the open file and measures it; breakpoints and stepping for Python, C, C++ and Rust; a test tree for pytest, `cargo test`, Vitest, Jest, `go test` and more
 - **Folders over SSH**, a terminal, search and replace in files, snippets, plugins, crash recovery, and an import of your VS Code settings, shortcuts and snippets
 
@@ -31,6 +32,8 @@ All three are for 64-bit Intel and AMD processors. Install Git too, for the Git 
 ![A notebook](docs/images/notebook.png)
 
 ![The commit graph, with a commit's changes](docs/images/graph.png)
+
+![GitPilot's history, branches and a commit's changes in a Dewim tab](docs/images/gitpilot.png)
 
 ### Fixed just before the release
 

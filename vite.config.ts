@@ -1,5 +1,6 @@
-import { cpSync, createReadStream, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, cpSync, createReadStream, existsSync, statSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
 /** Serve and copy the files PDF.js loads by itself (character maps, fonts, decoders) as /pdfjs/. */
@@ -33,13 +34,66 @@ function pdfjsFiles(): Plugin {
   };
 }
 
+/**
+ * GitPilot's page for its tab (src/gitpilot.ts): built from the vendor/gitpilot submodule, served
+ * as /gitpilot/ while developing, and copied there with its licence when building.
+ */
+function gitpilotPage(): Plugin {
+  const repo = join(import.meta.dirname, "vendor/gitpilot");
+  const built = join(repo, "dist-embed");
+  const types: Record<string, string> = {
+    ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
+    ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2",
+  };
+  let out = "";
+  let building = false;
+  function build() {
+    if (!existsSync(join(repo, "package.json"))) throw new Error("vendor/gitpilot is missing: run git submodule update --init");
+    const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+    // Vite's NODE_ENV=production would make npm leave out the tools GitPilot is built with.
+    const env = { ...process.env };
+    delete env.NODE_ENV;
+    const run = (...args: string[]) => execFileSync(npm, args, { cwd: repo, stdio: "inherit", env });
+    // npm writes this last, once everything is installed.
+    if (!existsSync(join(repo, "node_modules/.package-lock.json"))) run("ci", "--include=dev", "--no-audit", "--no-fund");
+    run("run", "--silent", "build:embed");
+  }
+  return {
+    name: "gitpilot-page",
+    configResolved(config) {
+      out = resolve(config.root, config.build.outDir, "gitpilot");
+      building = config.command === "build";
+    },
+    buildStart() {
+      if (building) build();
+    },
+    configureServer(server) {
+      if (!existsSync(join(built, "index.html"))) build();
+      server.middlewares.use("/gitpilot", (req, res) => {
+        const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
+        const file = join(built, path === "/" ? "index.html" : path);
+        if (!file.startsWith(built + sep) || !existsSync(file) || !statSync(file).isFile()) {
+          res.statusCode = 404;
+          return void res.end();
+        }
+        res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
+        createReadStream(file).pipe(res);
+      });
+    },
+    writeBundle() {
+      cpSync(built, out, { recursive: true });
+      copyFileSync(join(repo, "LICENSE"), join(out, "LICENSE"));
+    },
+  };
+}
+
 // Settings recommended by Tauri: fixed port, and don't watch the Rust side.
 export default defineConfig({
-  plugins: [pdfjsFiles()],
+  plugins: [pdfjsFiles(), gitpilotPage()],
   clearScreen: false,
   server: {
     port: 1420,
     strictPort: true,
-    watch: { ignored: ["**/src-tauri/**"] },
+    watch: { ignored: ["**/src-tauri/**", "**/vendor/**"] },
   },
 });

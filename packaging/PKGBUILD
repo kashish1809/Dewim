@@ -9,7 +9,7 @@ pkgrel=1
 pkgdesc='Editor for code, LaTeX, notebooks and office documents'
 arch=(x86_64 aarch64)
 url='https://github.com/kashish1809/Dewim'
-license=(AGPL-3.0-or-later) # its text comes with Arch's licenses package
+license=(AGPL-3.0-or-later MIT) # AGPL's text comes with Arch's licenses package; MIT is GitPilot's, installed below
 depends=(cairo dbus gdk-pixbuf2 glib2 glibc gtk3 hicolor-icon-theme libgcc libsoup3 webkit2gtk-4.1)
 makedepends=(cargo git nodejs npm)
 optdepends=(
@@ -41,18 +41,23 @@ optdepends=(
 # A release build has no debug symbols to split off, and Cargo does its own link-time optimisation.
 options=(!debug !lto)
 
+# GitPilot, shown in a tab, is the vendor/gitpilot submodule; prepare() checks out the commit Dewim names.
 if [[ $DEWIM_SOURCE == tag ]]; then
-  source=("dewim::git+$url.git#tag=v$pkgver")
+  source=("dewim::git+$url.git#tag=v$pkgver" "gitpilot::git+https://github.com/vinayakkam/gitpilot.git")
 else
   # Naming the commit makes makepkg follow the checkout when you switch branches.
   _checkout=$(git -C "${startdir:-$PWD}" rev-parse --show-toplevel)
-  source=("dewim::git+file://$_checkout#commit=$(git -C "$_checkout" rev-parse HEAD)")
+  source=("dewim::git+file://$_checkout#commit=$(git -C "$_checkout" rev-parse HEAD)" "gitpilot::git+file://$_checkout/vendor/gitpilot")
 fi
-sha256sums=(SKIP)
+sha256sums=(SKIP SKIP)
 
 prepare() {
   cd dewim
+  git submodule init
+  git config submodule.vendor/gitpilot.url "$srcdir/gitpilot"
+  git -c protocol.file.allow=always submodule update
   npm install --no-audit --no-fund
+  npm ci --prefix vendor/gitpilot --include=dev --no-audit --no-fund
   cargo fetch --manifest-path src-tauri/Cargo.toml --target "$(rustc --print host-tuple)"
 }
 
@@ -72,4 +77,5 @@ package() {
     install -Dm644 "icons/$size.png" "$icons/${size}x$size/apps/dewim.png"
   done
   install -Dm644 icons/dewim.svg -t "$icons/scalable/apps"
+  install -Dm644 ../vendor/gitpilot/LICENSE "$pkgdir/usr/share/licenses/$pkgname/GitPilot-LICENSE"
 }

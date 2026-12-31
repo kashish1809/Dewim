@@ -19,6 +19,7 @@ import * as trust from "./trust";
 import * as search from "./search";
 import * as git from "./git";
 import * as graph from "./graph";
+import * as gitpilot from "./gitpilot";
 import * as github from "./github";
 import * as terminal from "./terminal";
 import * as debug from "./debug";
@@ -1008,7 +1009,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, github, askAgent, projectCommands, tests, exporting, papers, results, plugins, remote]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, gitpilot, github, askAgent, projectCommands, tests, exporting, papers, results, plugins, remote]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);

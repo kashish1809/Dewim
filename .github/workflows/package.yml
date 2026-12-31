@@ -45,6 +45,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          submodules: true  # GitPilot, in vendor/gitpilot
           fetch-depth: 0
 
       - name: Check that every package name exists
@@ -96,13 +97,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
       - name: Install the libraries
         timeout-minutes: 15
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev \
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev \
             libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev build-essential file desktop-file-utils
       - uses: actions/setup-node@v4
         with:
@@ -135,6 +138,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
       - name: Check the tag matches the version
         run: |
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")

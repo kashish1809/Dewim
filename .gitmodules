@@ -1,0 +1,3 @@
+[submodule "vendor/gitpilot"]
+	path = vendor/gitpilot
+	url = https://github.com/vinayakkam/gitpilot.git

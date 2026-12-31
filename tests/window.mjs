@@ -35,7 +35,8 @@ writeFileSync(join(plugin, "main.js"), `
 
 const driver = spawn("tauri-driver", [], {
   stdio: "inherit",
-  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config") },
+  // GitPilot keeps its repositories under XDG_DATA_HOME: the test's, not yours.
+  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_DATA_HOME: join(dir, ".local", "share") },
 });
 const base = "http://127.0.0.1:4444/session";
 async function send(method, path, body) {
@@ -168,6 +169,32 @@ if (id) {
       await send("POST", `/${id}/window`, { handle: main });
     });
   } else console.log("skip  T3 Code (t3 isn't installed)");
+  await check("GitPilot shows the folder's history in a tab, from the commit graph", async () => {
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    const git = (...args) => spawnSync("git", ["-c", "user.name=Dewim", "-c", "user.email=dewim@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    git("add", "a.txt");
+    git("commit", "-q", "-m", "The first commit");
+    writeFileSync(join(repo, "b.txt"), "b\n");
+    await js("localStorage.session = JSON.stringify({ root: arguments[0], files: [] })", repo);
+    await send("POST", `/${id}/refresh`, {});
+    await until("the trust question", "return !!document.querySelector('dialog.trust button[value=no]')");
+    await js("document.querySelector('dialog.trust button[value=no]').click()");
+    await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, altKey: true, bubbles: true }))");
+    await until("the graph's button", "return !!document.querySelector('.graph button[title=\"Open in GitPilot\"]')");
+    await js("document.querySelector('.graph button[title=\"Open in GitPilot\"]').click()");
+    // GitPilot runs Git without Dewim's precautions, so it waits until the folder is trusted.
+    await until("the trust question", "return !!document.querySelector('dialog.trust button[value=yes]')");
+    if (await js("return !!document.querySelector('.gitpilot-frame')")) throw new Error("GitPilot started in a folder that isn't trusted");
+    await js("document.querySelector('dialog.trust button[value=yes]').click()");
+    const inside = (body) => `const d = document.querySelector('.gitpilot-frame')?.contentDocument; if (!d?.body) return false; ${body}`;
+    await until("GitPilot's history", inside("return d.body.innerText.includes('The first commit')"));
+    // Its backend answers as Dewim's plugin, and sees the file that isn't committed yet.
+    await js("document.querySelector('.gitpilot-frame').contentWindow.gitpilotShow('changes')");
+    await until("GitPilot's changes", inside("return d.body.innerText.includes('b.txt')"));
+  });
   await check("No feature failed to start", async () => {
     const text = await js("return [...document.querySelectorAll('.toast.error')].map((t) => t.innerText).join(' | ')");
     if (text) throw new Error(text);

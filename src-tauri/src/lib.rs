@@ -26,6 +26,11 @@ pub fn run() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // GitPilot's tab: its backend, and what its page uses besides dialogs.
+        .plugin(gitpilot_lib::embed::plugin())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
             dewim_core::set_emitter(move |name, payload| {

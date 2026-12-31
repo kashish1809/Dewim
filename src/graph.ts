@@ -2,7 +2,7 @@
 // commit, and what can be done with one. Only the rows in sight are drawn.
 
 import "./graph.css";
-import { call } from "./api";
+import { call, inTauri } from "./api";
 import { ask, askForm, askText } from "./dialog";
 import { ago, count, fileButton, openDiff, type ChangedFile, type CommitInfo } from "./git";
 import { icon, iconButton } from "./icons";
@@ -127,7 +127,8 @@ function graphView(app: App, onClose: () => void): GraphView {
   const details = h("aside", { class: "graph-details", hidden: true });
   details.setAttribute("aria-label", "Commit");
   const el = h("div", { class: "graph" },
-    h("div", { class: "bar" }, branches, search, note, reset, iconButton("refresh", "Refresh", () => reload())),
+    h("div", { class: "bar" }, branches, search, note, reset, iconButton("refresh", "Refresh", () => reload()),
+      ...(inTauri ? [iconButton("git", "Open in GitPilot", () => app.runCommand("gitpilot.history"))] : [])),
     h("div", { class: "graph-main" }, list, details));
 
   // ---------- Loading ----------

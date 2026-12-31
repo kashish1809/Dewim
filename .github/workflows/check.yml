@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -36,6 +38,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -52,6 +56,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends neovim ripgrep gdb pandoc texlive-xetex texlive-latex-recommended texlive-fonts-recommended \
