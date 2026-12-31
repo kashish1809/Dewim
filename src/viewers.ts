@@ -22,7 +22,7 @@ export function init(app: App): void {
 }
 
 /** Run `check` whenever a file may have changed on disk. Returns a function that stops it. */
-function watchDisk(check: () => void): () => void {
+export function watchDisk(check: () => void): () => void {
   window.addEventListener("focus", check);
   window.addEventListener("files-changed", check);
   return () => {

@@ -3,9 +3,11 @@
 
 import "./canvas.css";
 import { call } from "./api";
+import { iconButton } from "./icons";
 import { loadRenderer } from "./markdown";
 import { saveFile } from "./save";
 import { h, type App, type View } from "./types";
+import { watchDisk } from "./viewers";
 
 type Side = "top" | "right" | "bottom" | "left";
 
@@ -38,13 +40,16 @@ interface CanvasEdge {
 }
 
 interface CanvasDoc {
-  nodes: CanvasNode[];
-  edges: CanvasEdge[];
+  /** All that is in the file, also entries that can't be shown. isNode and isEdge tell. */
+  nodes: unknown[];
+  edges: unknown[];
   [key: string]: unknown;
 }
 
 const SVG = "http://www.w3.org/2000/svg";
 const SIDES: Side[] = ["top", "right", "bottom", "left"];
+/** How many changes can be undone. */
+const MAX_STEPS = 100;
 // The six preset colours of the format, in its order.
 const PRESETS: Record<string, string> = { "1": "#e5484d", "2": "#f76b15", "3": "#e2b008", "4": "#30a46c", "5": "#00a2c7", "6": "#8e4ec6" };
 
@@ -52,22 +57,26 @@ const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 const basename = (path: string) => path.replace(/^.*[\\/]/, "");
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 const colour = (c: unknown) => (typeof c === "string" ? PRESETS[c] ?? (/^#[0-9a-f]{3,8}$/i.test(c) ? c : null) : null);
-const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isNode = (v: unknown): v is CanvasNode => isObject(v) && typeof v.id === "string" && [v.x, v.y, v.width, v.height].every((n) => Number.isFinite(n));
+const isEdge = (v: unknown): v is CanvasEdge => isObject(v) && typeof v.fromNode === "string" && typeof v.toNode === "string";
 
+/** Throws when the text is no canvas, so that nothing is ever saved over it. */
 function parse(text: string): CanvasDoc {
   if (!text.trim()) return { nodes: [], edges: [] };
   const doc = JSON.parse(text);
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error("This is not a canvas file.");
-  if (!Array.isArray(doc.nodes)) doc.nodes = [];
-  if (!Array.isArray(doc.edges)) doc.edges = [];
-  doc.nodes = doc.nodes.filter((n: unknown) => n && typeof n === "object" && typeof (n as CanvasNode).id === "string");
-  for (const n of doc.nodes) {
-    n.x = num(n.x, 0);
-    n.y = num(n.y, 0);
-    n.width = num(n.width, 250);
-    n.height = num(n.height, 60);
+  if (!isObject(doc)) throw new Error("This is not a canvas file.");
+  for (const key of ["nodes", "edges"]) {
+    doc[key] ??= [];
+    if (!Array.isArray(doc[key])) throw new Error(`"${key}" has to be a list.`);
   }
-  doc.edges = doc.edges.filter((e: unknown) => e && typeof e === "object" && typeof (e as CanvasEdge).fromNode === "string" && typeof (e as CanvasEdge).toNode === "string");
+  for (const n of doc.nodes as unknown[]) {
+    if (!isObject(n) || typeof n.id !== "string") continue;
+    n.x ??= 0;
+    n.y ??= 0;
+    n.width ??= 250;
+    n.height ??= 60;
+  }
   return doc as CanvasDoc;
 }
 
@@ -110,12 +119,19 @@ async function open(app: App, path: string): Promise<View> {
     return { el: h("div", { class: "canvas-note" }, `This canvas can't be read: ${(err as Error).message}`), kind: "Canvas" };
   }
   const base = () => app.root() ?? dirname(path);
-  let version = 0;
-  let saved = 0;
+  // The document as text: after the last change, before each change, and what was undone.
+  let now = write(doc);
+  const past: string[] = [];
+  const future: string[] = [];
+  let saved = now;
+  let closed = false;
   let zoom = 1;
   let pan = { x: 40, y: 40 };
   let selected = new Set<string>();
-  let editing: string | null = null;
+  /** Apart from the nodes, because an arrow may have the same id as a card. */
+  let selectedEdges = new Set<string>();
+  /** The card someone is typing in. The document gets its text at once, and a step for undo at the end. */
+  let edit: { node: CanvasNode; box: HTMLTextAreaElement; before: string } | null = null;
   let render: Awaited<ReturnType<typeof loadRenderer>> | null = null;
   const previews = new Map<string, string>();
 
@@ -125,18 +141,57 @@ async function open(app: App, path: string): Promise<View> {
   const marker = `canvas-arrow-${newId()}`;
   const stage = h("div", { class: "canvas-stage", tabIndex: 0 }, world);
   const zoomInfo = h("span", { class: "canvas-zoom" }, "100%");
+  const then = (act: () => void) => () => {
+    endEdit();
+    stage.focus({ preventScroll: true });
+    act();
+  };
   const el = h("div", { class: "canvas" },
     h("div", { class: "bar canvas-bar" },
-      h("button", { type: "button", class: "flat", title: "Add a card", onclick: () => addText(-pan.x / zoom + 80, -pan.y / zoom + 80) }, "Add card"),
-      h("button", { type: "button", class: "flat", title: "Show everything", onclick: () => fit() }, "Fit"),
+      iconButton("undo", "Undo (Ctrl+Z)", then(() => undo())), iconButton("redo", "Redo (Ctrl+Y)", then(() => redo())),
+      h("button", { type: "button", class: "flat", title: "Add a card", onclick: then(() => addText(-pan.x / zoom + 80, -pan.y / zoom + 80)) }, "Add card"),
+      h("button", { type: "button", class: "flat", title: "Show everything", onclick: then(() => fit()) }, "Fit"),
       zoomInfo),
     stage);
 
+  const nodes = () => doc.nodes.filter(isNode);
+  const edges = () => doc.edges.filter(isEdge);
+  const byId = (id: string) => nodes().find((n) => n.id === id);
+  const elOf = (n: CanvasNode) => world.querySelector<HTMLElement>(`[data-id="${CSS.escape(n.id)}"]`);
+
+  /** Make what changed since the last step one that can be undone. */
+  const keep = () => {
+    const next = write(doc);
+    if (next === now) return;
+    past.push(now);
+    if (past.length > MAX_STEPS) past.shift();
+    future.length = 0;
+    now = next;
+  };
   const changed = () => {
-    version++;
+    keep();
     view.onChange?.();
   };
-  const byId = (id: string) => doc.nodes.find((n) => n.id === id);
+  const select = (cards: string[] = [], arrows: string[] = []) => {
+    selected = new Set(cards);
+    selectedEdges = new Set(arrows);
+  };
+  /** Show another state of the document. What is still there stays selected. */
+  const show = (next: CanvasDoc) => {
+    doc = next;
+    select(nodes().map((n) => n.id).filter((id) => selected.has(id)), edges().map((e) => e.id).filter((id) => selectedEdges.has(id)));
+    draw();
+  };
+  const step = (from: string[], to: string[]) => {
+    const text = from.pop();
+    if (text === undefined) return;
+    to.push(now);
+    now = text;
+    show(parse(text));
+    view.onChange?.();
+  };
+  const undo = () => step(past, future);
+  const redo = () => step(future, past);
 
   const transform = () => {
     world.style.transform = `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`;
@@ -185,26 +240,8 @@ async function open(app: App, path: string): Promise<View> {
     if (c) e.style.setProperty("--card", c);
     if (selected.has(n.id)) e.classList.add("canvas-selected");
     if (group) e.append(h("div", { class: "canvas-group-label" }, typeof n.label === "string" ? n.label : ""));
-    else if (editing === n.id) {
-      const box = h("textarea", { class: "canvas-edit", spellcheck: true, value: typeof n.text === "string" ? n.text : "" });
-      const done = () => {
-        if (editing !== n.id) return;
-        editing = null;
-        if (box.value !== (n.text ?? "")) {
-          n.text = box.value;
-          changed();
-        }
-        draw();
-        stage.focus({ preventScroll: true });
-      };
-      box.onblur = done;
-      box.onkeydown = (ev: KeyboardEvent) => {
-        ev.stopPropagation();
-        if (ev.key === "Escape") done();
-      };
-      e.append(box);
-      requestAnimationFrame(() => box.focus());
-    } else {
+    else if (edit?.node === n) e.append(edit.box);
+    else {
       e.append(h("div", { class: "canvas-body" }, body(n)));
       if (n.type === "file" && typeof n.file === "string") loadPreview(n.file);
     }
@@ -230,16 +267,17 @@ async function open(app: App, path: string): Promise<View> {
     m.append(tip);
     defs.append(m);
     const parts: Element[] = [defs];
-    for (const edge of doc.edges) {
-      const a = byId(edge.fromNode);
-      const b = byId(edge.toNode);
+    const ends = new Map(nodes().map((n) => [n.id, n]));
+    for (const edge of edges()) {
+      const a = ends.get(edge.fromNode);
+      const b = ends.get(edge.toNode);
       if (!a || !b) continue;
       const sa = SIDES.includes(edge.fromSide as Side) ? (edge.fromSide as Side) : facing(a, b.x + b.width / 2, b.y + b.height / 2);
       const sb = SIDES.includes(edge.toSide as Side) ? (edge.toSide as Side) : facing(b, a.x + a.width / 2, a.y + a.height / 2);
       const p = document.createElementNS(SVG, "path");
       p.setAttribute("d", curve(anchor(a, sa), sa, anchor(b, sb), sb));
       p.classList.add("canvas-edge");
-      if (selected.has(edge.id)) p.classList.add("canvas-selected");
+      if (selectedEdges.has(edge.id)) p.classList.add("canvas-selected");
       p.dataset.edge = edge.id;
       const c = colour(edge.color);
       if (c) p.style.stroke = c;
@@ -274,33 +312,59 @@ async function open(app: App, path: string): Promise<View> {
 
   const draw = () => {
     // Rebuilding would take the text box away from someone typing in it.
-    if (editing && world.querySelector(".canvas-edit")) return drawEdges();
+    if (edit?.box.isConnected) return drawEdges();
     // Groups go behind everything, then the arrows, then the cards.
-    const groups = doc.nodes.filter((n) => n.type === "group");
-    const cards = doc.nodes.filter((n) => n.type !== "group");
+    const groups = nodes().filter((n) => n.type === "group");
+    const cards = nodes().filter((n) => n.type !== "group");
     world.replaceChildren(...groups.map(nodeEl), edgesSvg, ...cards.map(nodeEl));
     drawEdges();
+  };
+
+  const startEdit = (n: CanvasNode) => {
+    endEdit();
+    const box = h("textarea", { class: "canvas-edit", spellcheck: true, value: typeof n.text === "string" ? n.text : "" });
+    edit = { node: n, box, before: box.value };
+    box.oninput = () => {
+      n.text = box.value;
+      view.onChange?.();
+    };
+    box.onblur = endEdit;
+    box.onkeydown = (e) => {
+      e.stopPropagation(); // Delete and Ctrl+Z are for the text now
+      if (e.key === "Escape" && !e.isComposing) endEdit();
+    };
+    draw();
+    requestAnimationFrame(() => box.focus());
+  };
+  const endEdit = () => {
+    if (!edit) return;
+    const focused = document.activeElement === edit.box;
+    edit = null; // first: removing the box fires blur
+    changed();
+    draw();
+    // Only then: someone who clicked elsewhere types there, and Backspace must not reach the board.
+    if (focused) stage.focus({ preventScroll: true });
   };
 
   const addText = (x: number, y: number) => {
     const n: CanvasNode = { id: newId(), type: "text", text: "", x: Math.round(x), y: Math.round(y), width: 250, height: 60 };
     doc.nodes.push(n);
-    selected = new Set([n.id]);
-    editing = n.id;
+    select([n.id]);
     changed();
-    draw();
+    startEdit(n);
   };
 
   const fit = () => {
-    if (!doc.nodes.length) {
+    const all = nodes();
+    if (!all.length) {
       zoom = 1;
       pan = { x: 40, y: 40 };
       return transform();
     }
-    const x0 = Math.min(...doc.nodes.map((n) => n.x));
-    const y0 = Math.min(...doc.nodes.map((n) => n.y));
-    const x1 = Math.max(...doc.nodes.map((n) => n.x + n.width));
-    const y1 = Math.max(...doc.nodes.map((n) => n.y + n.height));
+    const x0 = Math.min(...all.map((n) => n.x));
+    const y0 = Math.min(...all.map((n) => n.y));
+    const x1 = Math.max(...all.map((n) => n.x + n.width));
+    const y1 = Math.max(...all.map((n) => n.y + n.height));
     const r = stage.getBoundingClientRect();
     zoom = Math.max(0.1, Math.min(1, (r.width - 80) / Math.max(x1 - x0, 1), (r.height - 80) / Math.max(y1 - y0, 1)));
     pan = { x: (r.width - (x1 - x0) * zoom) / 2 - x0 * zoom, y: (r.height - (y1 - y0) * zoom) / 2 - y0 * zoom };
@@ -308,10 +372,10 @@ async function open(app: App, path: string): Promise<View> {
   };
 
   const remove = () => {
-    if (!selected.size) return;
-    doc.nodes = doc.nodes.filter((n) => !selected.has(n.id));
-    doc.edges = doc.edges.filter((e) => !selected.has(e.id) && byId(e.fromNode) && byId(e.toNode));
-    selected.clear();
+    if (!selected.size && !selectedEdges.size) return;
+    doc.nodes = doc.nodes.filter((n) => !isNode(n) || !selected.has(n.id));
+    doc.edges = doc.edges.filter((e) => !isEdge(e) || !(selectedEdges.has(e.id) || selected.has(e.fromNode) || selected.has(e.toNode)));
+    select();
     changed();
     draw();
   };
@@ -323,6 +387,11 @@ async function open(app: App, path: string): Promise<View> {
     if (e.button !== 0 && e.button !== 1) return;
     const target = e.target as Element;
     if (target.closest(".canvas-edit")) return;
+    endEdit();
+    if (drag) {
+      drag = null; // its end went missing
+      changed();
+    }
     stage.focus({ preventScroll: true });
     const nodeDiv = target.closest<HTMLElement>(".canvas-node");
     const node = nodeDiv ? byId(nodeDiv.dataset.id!) : undefined;
@@ -330,8 +399,8 @@ async function open(app: App, path: string): Promise<View> {
     const start = { x: e.clientX, y: e.clientY };
 
     if (e.button === 1 || (!node && !edgeId)) {
-      if (e.button === 0 && !e.shiftKey && selected.size) {
-        selected.clear();
+      if (e.button === 0 && !e.shiftKey && (selected.size || selectedEdges.size)) {
+        select();
         draw();
       }
       const from = { ...pan };
@@ -340,7 +409,8 @@ async function open(app: App, path: string): Promise<View> {
         transform();
       };
     } else if (edgeId) {
-      selected = e.shiftKey ? new Set([...selected, edgeId]) : new Set([edgeId]);
+      if (e.shiftKey) selectedEdges.add(edgeId);
+      else select([], [edgeId]);
       draw();
       return;
     } else if (node && target.classList.contains("canvas-handle")) {
@@ -361,13 +431,15 @@ async function open(app: App, path: string): Promise<View> {
       drag = (ev, end) => {
         node.width = Math.max(60, Math.round(from.w + (ev.clientX - start.x) / zoom));
         node.height = Math.max(30, Math.round(from.h + (ev.clientY - start.y) / zoom));
-        place(nodeDiv!, node);
+        const div = elOf(node);
+        if (div) place(div, node);
         drawEdges();
         if (end && (node.width !== from.w || node.height !== from.h)) changed();
       };
     } else if (node) {
       if (!selected.has(node.id)) {
-        selected = e.shiftKey ? new Set([...selected, node.id]) : new Set([node.id]);
+        if (e.shiftKey) selected.add(node.id);
+        else select([node.id]);
         draw();
       }
       // Moving a group takes what lies inside it along.
@@ -375,7 +447,7 @@ async function open(app: App, path: string): Promise<View> {
       for (const id of selected) {
         const g = byId(id);
         if (g?.type !== "group") continue;
-        for (const n of doc.nodes) if (n.x >= g.x && n.y >= g.y && n.x + n.width <= g.x + g.width && n.y + n.height <= g.y + g.height) moving.add(n.id);
+        for (const n of nodes()) if (n.x >= g.x && n.y >= g.y && n.x + n.width <= g.x + g.width && n.y + n.height <= g.y + g.height) moving.add(n.id);
       }
       const from = new Map([...moving].map((id) => byId(id)).filter((n) => n).map((n) => [n!, { x: n!.x, y: n!.y }]));
       let moved = false;
@@ -386,7 +458,7 @@ async function open(app: App, path: string): Promise<View> {
         for (const [n, p] of from) {
           n.x = p.x + dx;
           n.y = p.y + dy;
-          const div = world.querySelector<HTMLElement>(`[data-id="${CSS.escape(n.id)}"]`);
+          const div = elOf(n);
           if (div) place(div, n);
         }
         drawEdges();
@@ -397,17 +469,25 @@ async function open(app: App, path: string): Promise<View> {
     e.preventDefault();
   });
   stage.addEventListener("pointermove", (e) => drag?.(e, false));
-  const finish = (e: PointerEvent) => {
+  stage.addEventListener("pointerup", (e) => {
     const d = drag;
     drag = null;
     d?.(e, true);
-  };
-  stage.addEventListener("pointerup", finish);
-  stage.addEventListener("pointercancel", finish);
+  });
+  stage.addEventListener("pointercancel", () => {
+    if (!drag) return;
+    // It doesn't say where the pointer was, so what was dragged goes back.
+    drag = null;
+    show(parse(now));
+  });
+  // Pulling at a link or a picture in a card moves the card.
+  stage.addEventListener("dragstart", (e) => {
+    if (e.target !== edit?.box) e.preventDefault();
+  });
 
   // The topmost card under a point, else the innermost group.
   const nodeAt = (x: number, y: number) => {
-    const under = doc.nodes.filter((n) => x >= n.x && x <= n.x + n.width && y >= n.y && y <= n.y + n.height);
+    const under = nodes().filter((n) => x >= n.x && x <= n.x + n.width && y >= n.y && y <= n.y + n.height);
     return under.filter((n) => n.type !== "group").pop() ?? under.pop();
   };
 
@@ -418,8 +498,7 @@ async function open(app: App, path: string): Promise<View> {
     const node = nodeAt(p.x, p.y);
     if (!node) return addText(p.x - 125, p.y - 30);
     if (node.type === "text") {
-      editing = node.id;
-      draw();
+      startEdit(node);
     } else if (node.type === "file" && typeof node.file === "string") {
       app.openFile(filePath(node.file)).catch((err) => app.toast((err as Error).message, "error"));
     } else if (node.type === "group") {
@@ -442,41 +521,69 @@ async function open(app: App, path: string): Promise<View> {
   }, { passive: false });
 
   stage.addEventListener("keydown", (e) => {
-    if (editing) return;
-    if (e.key === "Delete" || e.key === "Backspace") {
-      e.preventDefault();
-      remove();
-    } else if (e.key === "Escape" && selected.size) {
-      selected.clear();
+    if (edit || drag) return;
+    const key = (e.ctrlKey || e.metaKey) && !e.altKey ? e.key.toLowerCase() : "";
+    if (key === "z") e.shiftKey ? redo() : undo();
+    else if (key === "y") redo();
+    else if (e.key === "Delete" || e.key === "Backspace") remove();
+    else if (e.key === "Escape" && (selected.size || selectedEdges.size)) {
+      select();
       draw();
-    }
+    } else return;
+    e.preventDefault();
+  });
+
+  const unwatch = watchDisk(async () => {
+    const before = mtime;
+    const free = () => !closed && !edit && !drag && now === saved && mtime === before;
+    if (!free()) return;
+    try {
+      const at = await call<number | null>("files.mtime", { path });
+      if (at === null || at === before) return;
+      const next = parse(await call<string>("files.read", { path }));
+      if (!free()) return;
+      show(next);
+      keep(); // undo brings back what was here before
+      saved = now;
+      mtime = at;
+    } catch {} // unreadable just now: keep what is shown
   });
 
   const view: View = {
     el,
     kind: "Canvas",
-    isDirty: () => version !== saved,
+    isDirty: () => now !== saved || (edit !== null && edit.box.value !== edit.before),
     save: async (auto) => {
-      if (auto && editing) return false; // someone is typing in a card
-      let at = 0;
-      const now = await saveFile(path, () => ((at = version), write(doc)), mtime, auto);
-      if (now === false) return false;
-      mtime = now;
-      saved = at;
+      if (auto && edit) return false; // someone is typing in a card; its end is the next change
+      let written = now;
+      const at = await saveFile(path, () => {
+        if (edit) {
+          edit.before = edit.box.value;
+          changed(); // what was typed so far is saved too
+        }
+        return (written = now);
+      }, mtime, auto);
+      if (at === false) return false;
+      mtime = at;
+      saved = written;
       view.onChange?.();
     },
     file: {
       text: () => write(doc),
       mtime: () => mtime,
       restore(text) {
-        doc = parse(text);
-        selected.clear();
-        editing = null;
+        const next = parse(text); // first, as it may throw
+        endEdit();
+        drag = null;
+        show(next);
         changed();
-        draw();
       },
     },
     focus: () => stage.focus({ preventScroll: true }),
+    dispose: () => {
+      closed = true;
+      unwatch();
+    },
   };
 
   transform();
