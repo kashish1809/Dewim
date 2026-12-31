@@ -49,11 +49,11 @@ function gitpilotPage(): Plugin {
   let building = false;
   function build() {
     if (!existsSync(join(repo, "package.json"))) throw new Error("vendor/gitpilot is missing: run git submodule update --init");
-    const npm = process.platform === "win32" ? "npm.cmd" : "npm";
     // Vite's NODE_ENV=production would make npm leave out the tools GitPilot is built with.
     const env = { ...process.env };
     delete env.NODE_ENV;
-    const run = (...args: string[]) => execFileSync(npm, args, { cwd: repo, stdio: "inherit", env });
+    // On Windows npm is a script, which Node starts only through a shell. The arguments are all written here.
+    const run = (...args: string[]) => execFileSync("npm", args, { cwd: repo, stdio: "inherit", env, shell: process.platform === "win32" });
     // npm writes this last, once everything is installed.
     if (!existsSync(join(repo, "node_modules/.package-lock.json"))) run("ci", "--include=dev", "--no-audit", "--no-fund");
     run("run", "--silent", "build:embed");
