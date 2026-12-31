@@ -1109,7 +1109,7 @@ fn with<T>(root: &Path, f: impl FnOnce(&Vault) -> Result<T, String>) -> Result<T
     f(v)
 }
 
-fn walk(dir: &Path, out: &mut Vec<(PathBuf, i64, u64)>) {
+fn walk(dir: &Path, ending: &str, out: &mut Vec<(PathBuf, i64, u64)>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
@@ -1125,9 +1125,9 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, i64, u64)>) {
         let path = e.path();
         if ft.is_dir() {
             if !SKIP.contains(&name.as_str()) {
-                walk(&path, out);
+                walk(&path, ending, out);
             }
-        } else if name.to_ascii_lowercase().ends_with(".md") {
+        } else if name.to_ascii_lowercase().ends_with(ending) {
             let Ok(m) = fs::metadata(&path) else { continue };
             if m.is_file() && m.len() <= MAX_SIZE {
                 let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
@@ -1141,7 +1141,7 @@ impl Vault {
     fn refresh(&mut self, root: &Path) {
         self.root = root.to_path_buf();
         let mut found = vec![];
-        walk(root, &mut found);
+        walk(root, ".md", &mut found);
         let mut old: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.path.clone(), n)).collect();
         self.notes = found
             .into_iter()
@@ -1828,7 +1828,11 @@ fn move_note(root: &Path, from: &Path, to: &Path, write: Write) -> Res {
     may_move(root, from, to)?;
     // Read every note again: where files keep only whole seconds, the index can miss a change.
     INDEX.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
-    let plan = with(root, |v| v.plan(from, to))?;
+    let plan = with(root, |v| {
+        let mut plan = v.plan(from, to)?;
+        v.plan_cards(from, to, &mut plan);
+        Ok(plan)
+    })?;
     let name = |p: &Path| rel_of(root, p);
     let folder = to.parent().ok_or("bad path")?;
     let new_folders: Vec<&Path> = folder.ancestors().take_while(|d| fs::symlink_metadata(d).is_err()).collect();
@@ -1951,6 +1955,27 @@ impl Vault {
         Ok(plan)
     }
 
+    /// Adds the canvases with a card for the note, which gives its path from the vault's folder.
+    fn plan_cards(&self, from: &Path, to: &Path, plan: &mut Plan) {
+        let mut found = vec![];
+        walk(&self.root, ".canvas", &mut found);
+        for (path, ..) in found {
+            let Ok(old) = fs::read_to_string(&path) else { continue };
+            let new = with_card(&old, &rel_of(&self.root, from), &rel_of(&self.root, to));
+            if new == old || Json::parse(&old).is_err() {
+                continue;
+            }
+            let inside = fs::canonicalize(&self.root).is_ok_and(|root| fs::canonicalize(&path).is_ok_and(|p| p.starts_with(root)));
+            if !inside {
+                plan.skipped.push((path, "it is a link to a file outside the folder".into()));
+            } else if fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
+                plan.skipped.push((path, "it is read-only".into()));
+            } else {
+                plan.changes.push(Change { path, old, new });
+            }
+        }
+    }
+
     /// Whether a rename may write a note, or why not. False for a link to a file that is changed under its own name.
     fn may_write(&self, i: usize, real_root: &Path) -> Result<bool, String> {
         let n = &self.notes[i];
@@ -2025,6 +2050,34 @@ impl Vault {
         let rel = rel_of(&self.root, &goal);
         [rel.clone(), format!("/{rel}")].into_iter().find(|t| linkable(t) && leads(t)).map(|t| (l.name.clone(), t))
     }
+}
+
+/// A canvas whose cards for the file `old` show `new` instead. Everything else stays as it is written.
+fn with_card(text: &str, old: &str, new: &str) -> String {
+    const KEY: &str = "\"file\"";
+    let mut edits = vec![];
+    let mut at = 0;
+    while let Some(i) = text[at..].find(KEY) {
+        let key = at + i;
+        at = key + KEY.len();
+        // Inside a string its first quote would have a backslash.
+        let Some(value) = text[at..].trim_start().strip_prefix(':').map(str::trim_start).filter(|v| v.starts_with('"') && !text[..key].ends_with('\\')) else {
+            continue;
+        };
+        let mut escaped = false;
+        let end = value.char_indices().skip(1).find(|&(_, c)| {
+            let ends = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            ends
+        });
+        let Some((end, _)) = end else { break };
+        let start = text.len() - value.len();
+        at = start + end + 1;
+        if Json::parse(&text[start..at]).is_ok_and(|v| v.as_str() == Some(old)) {
+            edits.push((start..at, Json::from(new).to_string()));
+        }
+    }
+    edited(text, edits)
 }
 
 /// Whether a link says a note's file name, rather than one of its aliases.

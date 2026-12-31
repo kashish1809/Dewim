@@ -425,14 +425,17 @@ async function rename(): Promise<void> {
   }
   try {
     // Links in open notes change on disk, so what they have unsaved goes there first.
-    for (const f of app.openFiles()) if (f.dirty && isNote(f.path)) await f.autoSave();
-    const { changed } = await call<{ changed: string[] }>("notes.rename", { root, from, to });
+    for (const f of app.openFiles()) if (f.dirty && (isNote(f.path) || f.path.endsWith(".canvas"))) await f.autoSave();
+    const { changed, skipped } = await call<{ changed: string[]; skipped: { path: string; why: string }[] }>("notes.rename", { root, from, to });
     forget();
     window.dispatchEvent(new CustomEvent("file-moved", { detail: [from, to] }));
     const paths = [...new Set([...changed, dirname(from), dirname(to)])];
     window.dispatchEvent(new CustomEvent<Changes>("files-changed", { detail: { paths, git: false, all: false } }));
     const others = changed.filter((p) => p !== from && p !== to).length;
-    app.toast(others ? `Renamed. Links changed in ${plural(others, "note")}.` : "Renamed.");
+    const done = others ? `Renamed. Links changed in ${plural(others, "file")}.` : "Renamed.";
+    if (!skipped.length) return app.toast(done);
+    const more = skipped.length > 1 ? ` and ${plural(skipped.length - 1, "other file")}` : "";
+    app.toast(`${done} The old link stays in ${basename(skipped[0].path)}${more}: ${skipped[0].why}.`, "error");
   } catch (err) {
     app.toast(`Couldn't rename ${basename(from)}, ${message(err)}.`, "error");
   }

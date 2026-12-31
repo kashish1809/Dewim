@@ -616,3 +616,31 @@ fn the_index_goes_on_after_a_panic() {
     let _ = std::panic::catch_unwind(|| with(&root, |_| -> Result<(), String> { panic!("a panic on purpose") }));
     assert_eq!(call("backlinks", obj! { "root" => s(&root), "path" => s(&root.join("b.md")) }).as_arr().unwrap().len(), 1);
 }
+
+#[test]
+fn renaming_a_note_changes_its_cards_in_canvases_and_nothing_else() {
+    let board = "{\n\t\"nodes\":[\n\t\t{\"id\":\"1\",\"type\":\"file\",\"file\":\"a/Old one.md\",\"later\":[1.50]},\n\t\t{\"id\":\"2\",\"type\":\"file\",\"file\" : \"Old one.md\"},\n\t\t{\"id\":\"3\",\"type\":\"text\",\"text\":\"\\\"file\\\":\\\"a/Old one.md\\\"\"}\n\t],\"edges\":[]\n}\n";
+    let v = vault("cards", &[
+        ("a/Old one.md", "one"), ("Old one.md", "another"), ("Board.canvas", board),
+        ("Broken.canvas", "{\"file\":\"a/Old one.md\""), ("Other.canvas", "{\"nodes\":[]}"),
+    ]);
+    let answer = call("rename", obj! { "root" => s(&v), "from" => "a/Old one.md", "to" => "b/New \"q\" é.md" });
+    assert_eq!(answer.get("changed").as_arr().unwrap().len(), 1, "{answer}");
+    // Only the one card has another file: spaces, numbers, order and the text of the last card are as before.
+    let wanted = board.replacen("\"a/Old one.md\"", "\"b/New \\\"q\\\" é.md\"", 1);
+    assert_eq!(fs::read_to_string(v.join("Board.canvas")).unwrap(), wanted);
+    assert_eq!(fs::read_to_string(v.join("Broken.canvas")).unwrap(), "{\"file\":\"a/Old one.md\"");
+    assert!(v.join("b/New \"q\" é.md").exists());
+}
+
+#[test]
+fn a_rename_that_fails_puts_canvases_back_too() {
+    let board = "{\"nodes\":[{\"id\":\"1\",\"type\":\"file\",\"file\":\"Old.md\"}]}";
+    let v = vault("cards back", &[("Old.md", "x"), ("a.md", "[[Old]]"), ("A.canvas", board), ("B.canvas", board)]);
+    let write = |p: &Path, text: &[u8]| if p.ends_with("B.canvas") { Err("the disk is full".into()) } else { files::write_atomic(p, text) };
+    let why = move_note(&v, &v.join("Old.md"), &v.join("New.md"), &write).unwrap_err();
+    assert!(why.contains("the disk is full") && why.ends_with("Nothing was changed"), "{why}");
+    assert_eq!(fs::read_to_string(v.join("A.canvas")).unwrap(), board);
+    assert_eq!(fs::read_to_string(v.join("a.md")).unwrap(), "[[Old]]");
+    assert!(v.join("Old.md").exists() && !v.join("New.md").exists());
+}
