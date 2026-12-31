@@ -112,6 +112,8 @@ Changes count as soon as you save. If a file has a mistake, Dewim says in which 
 
 ### Notes
 
+![A note with its links, its preview with a diagram, and the Notes panel](docs/images/notes.png)
+
 Any folder of Markdown files works as notes:
 
 - **Links**: `[[Note]]`, `[[Note|shown text]]`, `[[Note#Heading]]` and `[[Note#^block]]` link notes by name. Typing `[[` offers your notes, Ctrl+click follows a link, and a link to a note that isn't there offers to make it. `![[Note]]` shows a note, a section or an image inside another. Renaming a note with **Rename note…** changes the links to it.

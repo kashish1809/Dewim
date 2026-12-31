@@ -1,6 +1,6 @@
 [package]
 name = "dewim"
-version = "0.3.1"
+version = "0.4.0"
 description = "An all-in-one open-source editor for code, LaTeX and documents"
 edition = "2021"
 license = "AGPL-3.0-or-later"

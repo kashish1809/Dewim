@@ -1,10 +1,45 @@
 # Changes
 
-## Unreleased
+## 0.4.0
 
-- **Notes**: links between Markdown notes in double brackets, with completion, Ctrl+click and previews on hover; embedded notes, callouts, highlights, footnotes, task boxes and Mermaid diagrams in the preview; a Notes panel with backlinks, unlinked mentions, properties, tags and bookmarks; search of the notes; renaming that keeps links; daily notes and templates; a graph of the notes; and `.canvas` boards
-- **Notes for coding agents**: `dewim mcp [folder]` serves a folder's notes over the Model Context Protocol. Agents can search and read them, and write Markdown notes inside the folder once it is trusted
-- A Restart for an update that was cancelled no longer restarts Dewim at the next quit
+Dewim now takes notes: Markdown files that link to each other by name, with a graph, canvases and daily notes. Coding agents can use them too.
+
+![A note with its links, its preview with a diagram, and the Notes panel](docs/images/notes.png)
+
+### Download
+
+Dewim 0.3.1 finds this version by itself and offers it in the status bar. Everyone else installs it by hand:
+
+| System | File | Install |
+|---|---|---|
+| CachyOS, Arch, Manjaro | `dewim-0.4.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U dewim-0.4.0-1-x86_64.pkg.tar.zst` |
+| Debian, Ubuntu | `Dewim_0.4.0_amd64.deb` | `sudo apt install ./Dewim_0.4.0_amd64.deb` |
+| Any Linux | `Dewim_0.4.0_amd64.AppImage` | `chmod +x Dewim_0.4.0_amd64.AppImage && ./Dewim_0.4.0_amd64.AppImage` |
+
+### What's new
+
+- **Links between notes**: type `[[` and pick a note, a heading or a block. Ctrl+click follows a link, hovering shows the note, and a link to a note that isn't there offers to make it. **Rename note…** changes every link to the note, and its cards in canvases, or nothing at all when something goes wrong
+- **Notes panel**: what links to the open note, mentions that aren't links yet, its properties, all tags as a tree, bookmarks, and a search that understands `tag:`, `path:`, `file:`, phrases and `-word`
+- **Preview**: links, embedded notes and images, callouts, highlights, footnotes, task boxes you can tick, and Mermaid diagrams
+- **Graph**: all notes and their links, or only those around the open note
+- **Canvas**: `.canvas` files as a board of cards, notes and arrows, with undo
+- **Daily notes and templates**: Ctrl+Alt+D opens today's note. Settings > Notes says where these notes, templates and pasted images go
+- **Notes for coding agents**: `dewim mcp ~/notes` lets an agent search and read your notes over the Model Context Protocol. It can write only Markdown files inside that folder, and only once you trust the folder in Dewim. Settings > Agents has the line to copy
+
+![The graph of a folder of notes](docs/images/notes-graph.png)
+
+![A canvas with cards and notes](docs/images/canvas.png)
+
+### Fixed
+
+- When you cancelled a Restart for an update, the next ordinary quit could start Dewim again
+- A plugin that asked two questions at once could have both of them shown, and one that used the clipboard could wait for ever
+
+### Known limits
+
+- Renaming a note in the Files panel or outside Dewim doesn't change the links to it. Use **Rename note…** for that
+- Notes larger than 2 MB, and those after the first 20,000 in a folder, aren't read
+- Notes in folders over SSH haven't been tried yet
 
 ## 0.3.1
 
