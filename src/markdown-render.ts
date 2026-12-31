@@ -257,10 +257,10 @@ function render(text: string, baseDir: BaseDir, entries: Entries | null, ctx: no
     if (name.toLowerCase() === "mermaid") diagram(code.parentElement!);
     else highlight(code, name);
   });
-  notes.finish(el, app, ctx, baseDir, (sub, inner) => render(sub, inner.from ? inner.from.replace(/[\\/][^\\/]*$/, "") : baseDir, null, inner), (src) => {
+  notes.finish(el, app, ctx, baseDir, (sub, inner) => render(sub, inner.from ? inner.from.replace(/[\\/][^\\/]*$/, "") : baseDir, null, inner), (src, alt) => {
     const img = new DOMParser().parseFromString("<img>", "text/html").querySelector("img")!; // inert, so it loads nothing by itself
     img.setAttribute("src", src.split("/").map(encodeURIComponent).join("/"));
-    img.alt = src;
+    img.alt = alt;
     return image(img, baseDir);
   });
   return el;

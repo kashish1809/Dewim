@@ -182,7 +182,7 @@ export function finish(
   ctx: NoteContext,
   baseDir: string | null | false,
   render: (text: string, ctx: NoteContext) => HTMLElement,
-  image: (src: string) => Node,
+  image: (src: string, alt: string) => Node,
 ) {
   const mine = items;
   const cache = new Map<string, Promise<Resolved>>();
@@ -228,7 +228,9 @@ export function finish(
       span.replaceWith(a);
     } else {
       const target = it.link.split("|")[0];
-      if (IMAGE.test(target.split("#")[0])) return span.replaceWith(image(target.split("#")[0]));
+      const file = target.split("#")[0];
+      // Pasted images are in a folder of their own, not next to the note.
+      if (IMAGE.test(file)) return void resolve(file).then((r) => r.path, () => null).then((path) => span.replaceWith(image(path ?? file, file)));
       const box = h("div", { class: "embed" }, h("div", { class: "embed-title" }, label(it.link)));
       place(box, span);
       embed(box, target, resolve, ctx, render).catch((err) => box.append(h("p", { class: "embed-missing" }, String(err?.message ?? err))));
