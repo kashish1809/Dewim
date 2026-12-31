@@ -7,12 +7,12 @@ mod msgpack;
 
 #[cfg(not(test))]
 use crate::emit;
-use crate::{Json, Res};
+use crate::{os, Json, Res};
 use msgpack::Value;
 use std::{
     collections::HashMap,
     io::{BufReader, Write},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
@@ -142,7 +142,7 @@ fn start(cols: i64, rows: i64, cwd: Option<&str>) -> Res {
         }
         // DEWIM_NVIM picks another binary, e.g. a nightly build.
         let program = std::env::var_os("DEWIM_NVIM").unwrap_or_else(|| "nvim".into());
-        let mut cmd = Command::new(program);
+        let mut cmd = os::command(program);
         cmd.arg("--embed").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         if let Some(dir) = cwd {
             if !std::path::Path::new(dir).is_dir() {

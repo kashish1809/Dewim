@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod notes;
 pub mod nvim;
 pub mod office;
+pub mod os;
 pub mod onlyoffice;
 pub mod papers;
 pub mod plugins;

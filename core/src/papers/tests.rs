@@ -138,7 +138,7 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
         fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
         fs::write(dir.join(f), body).unwrap();
     }
-    fs::canonicalize(dir).unwrap()
+    os::canonicalize(dir).unwrap()
 }
 
 fn sample(title: &str, doi: &str) -> Json {

@@ -19,7 +19,7 @@ fn folder(name: &str) -> PathBuf {
     let dir = env::temp_dir().join(format!("dewim export {name} {}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("doc")).unwrap();
-    fs::canonicalize(dir).unwrap()
+    os::canonicalize(dir).unwrap()
 }
 
 fn has(program: &str) -> bool {
@@ -39,7 +39,7 @@ fn html(file: &Path, text: &str, trusted: bool) -> (String, Vec<String>) {
 fn words(data: &[u8], format: &str, dir: &Path) -> String {
     let file = dir.join(format!("made.{format}"));
     fs::write(&file, data).unwrap();
-    let mut cmd = if format == "pdf" { Command::new("pdftotext") } else { Command::new("pandoc") };
+    let mut cmd = if format == "pdf" { os::command("pdftotext") } else { os::command("pandoc") };
     if format == "pdf" { cmd.arg(&file).arg("-") } else { cmd.args(["-s", "-t", "plain", "--wrap=none"]).arg(&file) };
     String::from_utf8_lossy(&cmd.output().unwrap().stdout).into_owned()
 }

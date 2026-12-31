@@ -163,7 +163,7 @@ fn follow(conn: &Conn, stop: &AtomicBool, root: Option<&str>, mut news: News) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, process::Command};
+    use std::fs;
 
     #[test]
     fn the_script_reports_what_is_new() {
@@ -173,7 +173,7 @@ mod tests {
         fs::write(dir.join("old"), "").unwrap();
         // The same loop without the waiting.
         let quick = script(dir.to_str()).replace("sleep 3", "sleep 1");
-        let mut child = Command::new("sh").args(["-c", &quick]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = crate::os::command("sh").args(["-c", &quick]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
         thread::sleep(Duration::from_millis(400));
         fs::write(dir.join("sub/é new"), "").unwrap();
         fs::write(dir.join("node_modules/x"), "").unwrap();
@@ -192,7 +192,7 @@ mod tests {
     fn the_script_ends_with_the_connection() {
         // As sshd leaves it: its output is closed, and nothing else tells it. A big folder made it wait for a minute.
         let slow = script(Some("/")).replace("sleep 3", "sleep 1").replace("w=3", "w=60");
-        let mut child = Command::new("sh").args(["-c", &slow]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = crate::os::command("sh").args(["-c", &slow]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         thread::sleep(Duration::from_millis(500));
         drop((child.stdout.take(), child.stderr.take()));
         let end = Instant::now() + Duration::from_secs(20);

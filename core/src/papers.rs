@@ -3,12 +3,11 @@
 //! `curl` talks to them, because the standard library has no TLS. It gets
 //! nothing but the search words, and only ever goes to HOSTS.
 
-use crate::{files, latex, tool, Json, Res};
+use crate::{files, latex, os, tool, Json, Res};
 use bibtex::{Entry, END, SUB, SUP};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::Mutex,
     thread,
 };
@@ -67,7 +66,7 @@ fn get(host: &str, path: &str, accept: &str) -> Result<(u16, String), String> {
     let (mut host, mut path) = (host.to_owned(), path.to_owned());
     for _ in 0..5 {
         let (base, protocol) = address(&host);
-        let mut curl = Command::new("curl");
+        let mut curl = os::command("curl");
         // -q: not the user's .curlrc, which could send more than the search.
         curl.args(["-q", "--silent", "--show-error", "--globoff", "--proto", protocol, "--connect-timeout", "8", "--max-time", "20"])
             .args(["--max-filesize", "10000000", "--user-agent", "Dewim", "--header", &format!("Accept: {accept}")])

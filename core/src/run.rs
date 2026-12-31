@@ -1,11 +1,10 @@
 //! Works out how to run a file, and compiles it first when it has to be.
 //! The program itself runs in a terminal (see pty.rs), which measures it.
 
-use crate::{desktop_app, jupyter, results, ssh, Json, Res};
+use crate::{desktop_app, jupyter, os::{self, Start}, results, ssh, Json, Res};
 use std::{
     collections::HashMap,
-    env, fs,
-    os::unix::process::CommandExt,
+    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
@@ -24,9 +23,9 @@ const PACKAGES: &[(&str, &str)] = &[
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
-        "prepare" => prepare(&fs::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?),
+        "prepare" => prepare(&os::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?),
         "cancel" => {
-            if let Ok(path) = fs::canonicalize(a.str_arg("path")?) {
+            if let Ok(path) = os::canonicalize(a.str_arg("path")?) {
                 stop(|p| *p == path);
             }
             Ok(Json::Null)
@@ -40,13 +39,9 @@ pub fn shutdown() {
 }
 
 fn stop(which: impl Fn(&PathBuf) -> bool) {
-    extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
     let list = COMPILING.lock().unwrap_or_else(|e| e.into_inner());
     for (_, pid) in list.iter().flatten().filter(|(p, _)| which(p)) {
-        // Safe: only signals the group made for that compiler, which is still in the list and so not yet reaped.
-        unsafe { kill(-pid, 15) };
+        os::end_tree(*pid as u32); // still in the list, and so not yet waited for
     }
 }
 
@@ -197,8 +192,7 @@ fn failed(cwd: &Path, ms: i64, log: String) -> Json {
 
 /// Where the compiled program goes: one folder for each source file.
 fn output(path: &Path) -> Result<PathBuf, String> {
-    let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let cache = absolute("XDG_CACHE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".cache"))).ok_or("HOME is not set.")?;
+    let cache = os::folder("XDG_CACHE_HOME", ".cache").ok_or("HOME is not set.")?;
     let hash = path.as_os_str().as_encoded_bytes().iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
     let dir = cache.join(format!("dewim/run/{hash:016x}"));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -214,14 +208,14 @@ fn compile_to(path: &Path, out: PathBuf, compiler: &str, args: impl Fn(&str) -> 
     // So that an old program never runs in place of one that didn't compile.
     let _ = fs::remove_file(&out);
     let out = out.to_string_lossy().into_owned();
-    let (ok, ms, _, log) = work(path, Command::new(compiler).args(args(&out)).current_dir(dir))?;
+    let (ok, ms, _, log) = work(path, os::command(compiler).args(args(&out)).current_dir(dir))?;
     Ok(if ok { ready(vec![out], dir, Some(ms), log) } else { failed(dir, ms, log) })
 }
 
 /// Build the whole project, then run the program this file belongs to. The
 /// debugger asks for the unoptimised build, which has debug information.
 fn cargo(path: &Path, project: &Path, release: bool) -> Res {
-    let mut cmd = Command::new(program(&["cargo"])?);
+    let mut cmd = os::command(program(&["cargo"])?);
     cmd.args(["build", "--message-format=json-render-diagnostics"]).env("CARGO_TERM_COLOR", "always").current_dir(project);
     if release {
         cmd.arg("--release");
@@ -242,7 +236,7 @@ fn cargo(path: &Path, project: &Path, release: bool) -> Res {
 /// Runs a compiler: (success, milliseconds, its output, its messages).
 fn work(path: &Path, cmd: &mut Command) -> Result<(bool, i64, String, String), String> {
     let start = Instant::now();
-    let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).own_group().spawn().map_err(|e| e.to_string())?;
     let list = || COMPILING.lock().unwrap_or_else(|e| e.into_inner());
     list().get_or_insert_with(HashMap::new).insert(path.to_owned(), child.id() as i32);
     let out = child.wait_with_output();
@@ -264,13 +258,13 @@ mod tests {
 
     #[test]
     fn runs_files_on_another_computer() {
-        let dir = env::temp_dir().join(format!("dewim run far {}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dewim run far {}", std::process::id()));
         fs::create_dir_all(dir.join("proj/src/bin")).unwrap();
         let go = |name: &str, text: &str| {
             let p = dir.join(name);
             fs::write(&p, text).unwrap();
             let script = far(p.extension().unwrap().to_str().unwrap(), "box").unwrap();
-            let out = Command::new("sh").args(["-c", &script, "sh"]).arg(&p).current_dir(p.parent().unwrap())
+            let out = os::command("sh").args(["-c", &script, "sh"]).arg(&p).current_dir(p.parent().unwrap())
                 .env("XDG_CACHE_HOME", dir.join("cache")).output().unwrap();
             (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.status.code())
         };
@@ -295,9 +289,9 @@ mod tests {
 
     #[test]
     fn compiles_and_finds_programs() {
-        let dir = env::temp_dir().join(format!("dewim-run-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dewim-run-{}", std::process::id()));
         fs::create_dir_all(dir.join("proj/src")).unwrap();
-        let dir = fs::canonicalize(&dir).unwrap();
+        let dir = os::canonicalize(&dir).unwrap();
         let go = |name: &str, text: &str| {
             let p = dir.join(name);
             fs::write(&p, text).unwrap();
@@ -305,7 +299,7 @@ mod tests {
         };
         let says = |plan: &Json| {
             let cmd: Vec<&str> = plan.get("cmd").as_arr().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-            let out = Command::new(cmd[0]).args(&cmd[1..]).output().unwrap();
+            let out = os::command(cmd[0]).args(&cmd[1..]).output().unwrap();
             String::from_utf8(out.stdout).unwrap()
         };
         assert_eq!(says(&go("it's me.py", "print('py')").unwrap()), "py\n");

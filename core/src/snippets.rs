@@ -88,7 +88,7 @@ mod tests {
         fs::write(dir.join("all.code-snippets"), b"\xff").unwrap();
         fs::write(dir.join("notes.txt"), "").unwrap();
         fs::create_dir(dir.join("dir.json")).unwrap();
-        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe.json")).status().unwrap().success());
+        assert!(crate::os::command("mkfifo").arg(dir.join("pipe.json")).status().unwrap().success());
         std::os::unix::fs::symlink("nowhere", dir.join("link.json")).unwrap();
 
         let found = list(&dir, &["json", "code-snippets"], true);

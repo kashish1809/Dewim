@@ -1,12 +1,12 @@
 //! Runs notebook cells in Python. Needs only python3, not Jupyter: the kernel
 //! is jupyter_*.py, which speaks JSON lines on its stdin and stdout.
 
-use crate::{Json, Res};
+use crate::{os, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc, Arc, Mutex, MutexGuard,
@@ -139,7 +139,7 @@ pub(crate) fn find_python(notebook: &Path) -> PathBuf {
 
 fn start(id: i64, path: &str, python: PathBuf) -> Res {
     let dir = Path::new(path).parent().filter(|d| d.is_dir()).ok_or("The notebook's folder doesn't exist.")?;
-    let mut child = Command::new(&python)
+    let mut child = os::command(&python)
         .args(["-c", BOOT])
         .args(KERNEL)
         .current_dir(dir)

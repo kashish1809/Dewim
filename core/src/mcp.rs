@@ -3,6 +3,7 @@
 //! Messages are JSON-RPC 2.0, one per line, on standard input and output. Standard output
 //! carries nothing else; logs go to standard error.
 
+use crate::os;
 use crate::Json;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -12,7 +13,7 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Serves requests on standard input until it closes; the exit code.
 pub fn serve(folder: &Path) -> i32 {
-    let root = match fs::canonicalize(folder) {
+    let root = match os::canonicalize(folder) {
         Ok(r) if r.is_dir() => r,
         _ => {
             eprintln!("dewim mcp: {} is not a folder.", folder.display());
@@ -236,7 +237,7 @@ impl Server {
                 if let Some(dir) = path.parent() {
                     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                     // A link put in place while the folders were made must not lead outside.
-                    if !fs::canonicalize(dir).is_ok_and(|real| real.starts_with(&self.root)) {
+                    if !os::canonicalize(dir).is_ok_and(|real| real.starts_with(&self.root)) {
                         return Err(format!("{} is outside the folder.", a.str_arg("path")?));
                     }
                 }
@@ -310,7 +311,7 @@ impl Server {
         }
         let full = if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) };
         if !new {
-            let real = fs::canonicalize(&full).map_err(|_| format!("There is no note at {path}."))?;
+            let real = os::canonicalize(&full).map_err(|_| format!("There is no note at {path}."))?;
             if !real.starts_with(&self.root) {
                 return Err(outside());
             }
@@ -329,7 +330,7 @@ impl Server {
         while dir.symlink_metadata().is_err() {
             dir = dir.parent().ok_or_else(outside)?;
         }
-        let real = fs::canonicalize(dir).map_err(|e| e.to_string())?;
+        let real = os::canonicalize(dir).map_err(|e| e.to_string())?;
         if !real.starts_with(&self.root) {
             return Err(outside());
         }
@@ -493,7 +494,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dewim-mcp-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("vault")).unwrap();
-        fs::canonicalize(&dir).unwrap()
+        os::canonicalize(&dir).unwrap()
     }
 
     fn server(dir: &Path, trusted: bool) -> Server {

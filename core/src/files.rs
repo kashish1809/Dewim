@@ -1,10 +1,9 @@
 //! Browsing, reading and changing files.
 
-use crate::{ssh, Json, Res};
+use crate::{os, ssh, Json, Res};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process::Command,
     time::UNIX_EPOCH,
 };
 
@@ -72,10 +71,10 @@ fn own_item(a: &Json) -> Result<PathBuf, String> {
     let path = Path::new(a.str_arg("path")?);
     let name = path.file_name().filter(|_| path.is_absolute()).ok_or("This item can't be changed.")?;
     let parent = path.parent().ok_or("This item can't be changed.")?;
-    let item = fs::canonicalize(parent).map_err(err)?.join(name);
+    let item = os::canonicalize(parent).map_err(err)?.join(name);
     fs::symlink_metadata(&item).map_err(err)?;
     if let Some(root) = a.get("root").as_str() {
-        if fs::canonicalize(root).map_err(err)?.starts_with(&item) {
+        if os::canonicalize(root).map_err(err)?.starts_with(&item) {
             return Err("The open folder itself can't be changed here.".into());
         }
     }
@@ -83,9 +82,7 @@ fn own_item(a: &Json) -> Result<PathBuf, String> {
 }
 
 fn data_home() -> Result<PathBuf, String> {
-    let var = |n: &str| std::env::var_os(n).map(PathBuf::from).filter(|p| p.is_absolute());
-    var("XDG_DATA_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local/share")))
+    os::folder("XDG_DATA_HOME", ".local/share")
         .ok_or_else(|| "Can't find the trash: HOME is not set.".into())
 }
 
@@ -100,7 +97,7 @@ fn trash(item: &Path, data_home: &Path) -> Result<(), String> {
     for d in [&files, &info] {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(d).map_err(err)?;
     }
-    if fs::canonicalize(&can).map_err(err)?.starts_with(item) {
+    if os::canonicalize(&can).map_err(err)?.starts_with(item) {
         return Err("This folder contains the trash, so it can't be moved there.".into());
     }
     let name = item.file_name().ok_or("bad file name")?.as_bytes();
@@ -145,7 +142,7 @@ fn trash(_: &Path, _: &Path) -> Result<(), String> {
 
 #[cfg(unix)]
 fn gio_trash(item: &Path) -> Result<(), String> {
-    match Command::new("gio").args(["trash", "--"]).arg(item).output() {
+    match os::command("gio").args(["trash", "--"]).arg(item).output() {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(format!("Can't move this to the trash: {}", String::from_utf8_lossy(&o.stderr).trim())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(
@@ -155,7 +152,6 @@ fn gio_trash(item: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn percent(path: &[u8]) -> String {
     path.iter()
         .map(|&b| match b {
@@ -292,32 +288,40 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     write_with(path, data, 0o600)
 }
 
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn write_with(path: &Path, data: &[u8], new_mode: u32) -> Result<(), String> {
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = os::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut name = target.file_name().ok_or("bad file name")?.to_string_lossy().into_owned();
     name.truncate(name.floor_char_boundary(200)); // a name has room for 255 bytes, with what is added here
     // The file's own permissions from the start, so a private file is never readable by others.
+    #[cfg(unix)]
     let old = fs::metadata(&target).ok();
+    #[cfg(unix)]
     let mode = old.as_ref().map(|m| m.permissions().mode() & 0o7777);
     for n in 0..1000 {
         let tmp = target.with_file_name(format!(".{name}.dewim-{}-{n}", std::process::id()));
         // A new file only: never a file or a link that is already there under this name.
-        let mut f = match fs::File::options().write(true).create_new(true).mode(mode.unwrap_or(new_mode)).open(&tmp) {
+        let mut new = fs::File::options();
+        #[cfg(unix)]
+        new.mode(mode.unwrap_or(new_mode));
+        let mut f = match new.write(true).create_new(true).open(&tmp) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             r => r.map_err(err)?,
         };
         // Its owner and group too, as far as the system lets us.
+        #[cfg(unix)]
         if let Some(m) = &old {
             let _ = fchown(&f, Some(m.uid()), Some(m.gid())).or_else(|_| fchown(&f, None, Some(m.gid())));
         }
-        let res = f
-            .write_all(data)
-            .and_then(|_| mode.map_or(Ok(()), |m| f.set_permissions(fs::Permissions::from_mode(m))))
-            .and_then(|_| f.sync_all())
-            .and_then(|_| fs::rename(&tmp, &target));
+        let written = f.write_all(data);
+        #[cfg(unix)]
+        let written = written.and_then(|_| mode.map_or(Ok(()), |m| f.set_permissions(fs::Permissions::from_mode(m))));
+        let written = written.and_then(|_| f.sync_all());
+        drop(f); // Windows doesn't rename a file that is open
+        let res = written.and_then(|_| fs::rename(&tmp, &target));
         if res.is_err() {
             let _ = fs::remove_file(&tmp);
         } else if let Some(dir) = target.parent() {
@@ -430,7 +434,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let pipe = dir.join("README.md");
         let _ = fs::remove_file(&pipe);
-        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        assert!(os::command("mkfifo").arg(&pipe).status().unwrap().success());
         let path = pipe.to_string_lossy().into_owned();
         assert!(handle("read", &obj! { "path" => path.clone() }).is_err());
         assert!(handle("read_base64", &obj! { "path" => path }).is_err());
@@ -466,7 +470,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dewim-trash-{}", std::process::id()));
         let (work, data) = (dir.join("my wörk"), dir.join("data"));
         fs::create_dir_all(&work).unwrap();
-        let work = fs::canonicalize(&work).unwrap();
+        let work = os::canonicalize(&work).unwrap();
         for text in ["one", "two"] {
             fs::write(work.join("a.txt"), text).unwrap();
             trash(&work.join("a.txt"), &data).unwrap();
@@ -487,7 +491,7 @@ mod tests {
         assert_eq!(fs::read_to_string(can.join("files/link")).unwrap(), "old");
         assert!(fs::symlink_metadata(can.join("files/link.2")).unwrap().is_symlink());
         assert!(!can.join("info/link.trashinfo").exists());
-        assert!(trash(&fs::canonicalize(&dir).unwrap(), &data).is_err());
+        assert!(trash(&os::canonicalize(&dir).unwrap(), &data).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -496,7 +500,7 @@ mod tests {
     fn duplicate_copies_folders_but_not_through_links() {
         let dir = std::env::temp_dir().join(format!("dewim-dup-{}", std::process::id()));
         fs::create_dir_all(dir.join("src.d/in")).unwrap();
-        let dir = fs::canonicalize(&dir).unwrap();
+        let dir = os::canonicalize(&dir).unwrap();
         fs::write(dir.join("src.d/in/a.txt"), "hi").unwrap();
         std::os::unix::fs::symlink("..", dir.join("src.d/up")).unwrap();
         let dup = |n: &str| {

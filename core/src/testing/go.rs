@@ -1,5 +1,6 @@
 //! Go: tests are read from the *_test.go files, and run with `go test -json`.
 
+use crate::os;
 use super::source::{mask, Language, Lines};
 use super::*;
 use crate::run::program as installed;
@@ -90,7 +91,7 @@ pub fn run(run: &Run, dir: &Path, items: Items) -> Result<(), String> {
         let mut any = false;
         let mut loose = String::new();
         run.show(&format!("$ go test -json {}\n", args.join(" ")));
-        let mut cmd = Command::new(&go);
+        let mut cmd = os::command(&go);
         // -count=1: run them now, instead of showing what an earlier run found.
         cmd.args(["test", "-json", "-count=1"]).args(&args).current_dir(dir);
         let code = run.program(&mut cmd, "", false, |s| {
@@ -209,7 +210,7 @@ fn place(output: &str, folders: &[&Path]) -> Option<(PathBuf, i64)> {
         let file = format!("{file}.go");
         // Links are resolved in what a panic says.
         let inside = |d: &&Path| match Path::new(&file).is_absolute() {
-            true => Path::new(&file).strip_prefix(fs::canonicalize(d).ok()?).ok().map(|rest| d.join(rest)),
+            true => Path::new(&file).strip_prefix(os::canonicalize(d).ok()?).ok().map(|rest| d.join(rest)),
             false => resolve(&file, &[d]),
         };
         Some((folders.iter().find_map(inside)?, number.parse().ok()?))

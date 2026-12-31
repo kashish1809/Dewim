@@ -11,7 +11,7 @@ fn setup() -> PathBuf {
         std::env::set_var("XDG_CONFIG_HOME", base.join("config"));
         std::env::set_var("XDG_CACHE_HOME", base.join("cache dir"));
     });
-    fs::canonicalize(base).unwrap()
+    os::canonicalize(base).unwrap()
 }
 
 #[test]

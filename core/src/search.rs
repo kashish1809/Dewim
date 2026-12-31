@@ -1,6 +1,6 @@
 //! Search in files with ripgrep, or a plain literal search without it.
 
-use crate::{files::HIDDEN, replace, ssh, Json, Res};
+use crate::{files::HIDDEN, os, replace, ssh, Json, Res};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -203,7 +203,7 @@ fn shown(line: &Line) -> Vec<Json> {
 }
 
 fn rg(root: &Path) -> Command {
-    let mut c = Command::new("rg");
+    let mut c = os::command("rg");
     c.current_dir(root).args(["--no-config", "--hidden"]);
     for name in HIDDEN {
         c.arg("-g").arg(format!("!{name}"));
@@ -328,7 +328,7 @@ fn search_open(root: &Path, q: &Query, open: &[Json], found: &mut Found) -> Resu
     for (path, text) in inside.into_iter().filter(|(p, _)| listed.contains(*p)) {
         found.remove(path);
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut c = Command::new("rg");
+        let mut c = os::command("rg");
         c.args(["--no-config", "--json", "-a"]);
         rg_query(&mut c, q);
         c.args(["--", q.text, "-"]);

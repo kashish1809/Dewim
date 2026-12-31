@@ -1,6 +1,6 @@
 //! Runs language servers and carries JSON-RPC between them and the frontend.
 
-use crate::{files, Json, Res};
+use crate::{files, os::{self, Start}, Json, Res};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use std::{env, fs, thread};
+use std::{fs, thread};
 
 /// Name, programs to try in order (with arguments), and how to install one of them.
 /// The frontend can only pick a name from this table, never a command.
@@ -110,30 +110,18 @@ fn find(id: i64) -> Option<Arc<Session>> {
 
 /// PATH, plus the usual per-user folders a desktop launcher often leaves out.
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = env::var_os("PATH").map(|p| env::split_paths(&p).collect()).unwrap_or_default();
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
-        for d in [".local/bin", ".cargo/bin", "go/bin", ".npm-global/bin", ".local/share/nvim/mason/bin"] {
-            dirs.push(home.join(d));
-        }
-    }
+    let mut dirs = os::search_path();
+    // Neovim's data folder has another name on Windows.
+    let nvim = if cfg!(windows) { "nvim-data/mason/bin" } else { "nvim/mason/bin" };
+    dirs.extend(os::folder("XDG_DATA_HOME", ".local/share").map(|d| d.join(nvim)));
     dirs
-}
-
-fn is_program(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    p.is_file()
 }
 
 fn program(tries: &[&'static [&'static str]]) -> Option<(PathBuf, &'static [&'static str])> {
     let dirs = search_dirs();
     tries.iter().find_map(|t| {
         let (name, args) = t.split_first()?;
-        let p = dirs.iter().map(|d| d.join(name)).find(|p| is_program(p) && works(p, name))?;
+        let p = dirs.iter().find_map(|d| os::find_in(name, std::slice::from_ref(d)).filter(|p| works(p, name)))?;
         Some((p, args))
     })
 }
@@ -143,7 +131,7 @@ fn works(path: &Path, name: &str) -> bool {
     if name != "rust-analyzer" {
         return true;
     }
-    let cmd = Command::new(path)
+    let cmd = os::command(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -183,7 +171,7 @@ fn start(root: &str, server: &str) -> Res {
     }
     let (path, args) =
         program(tries).ok_or_else(|| format!("{server} is not installed. Install it with: {install}"))?;
-    let mut cmd = Command::new(path);
+    let mut cmd = os::command(path);
     cmd.args(args);
     // Looking for the program can take a while, so check again under the lock.
     let mut all = lock(&SESSIONS);
@@ -203,8 +191,7 @@ fn spawn(
 ) -> Result<Arc<Session>, String> {
     cmd.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Own process group, so helpers a server starts can be stopped with it.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.own_group();
     let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {server}: {e}"))?;
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -276,13 +263,7 @@ impl Session {
         let code = wait(&mut p.child, limit);
         if !p.group_ended {
             p.group_ended = true;
-            #[cfg(unix)]
-            {
-                extern "C" {
-                    fn kill(pid: i32, sig: i32) -> i32;
-                }
-                unsafe { kill(-(p.child.id() as i32), 9) };
-            }
+            os::kill_tree(p.child.id());
         }
         if code.is_none() {
             let _ = p.child.kill();
@@ -465,7 +446,7 @@ while True:
     #[test]
     fn talks_to_a_server_and_stops_it() {
         let (tx, rx) = channel();
-        let mut cmd = Command::new("python3");
+        let mut cmd = os::command("python3");
         cmd.args(["-c", FAKE]);
         let s = spawn(cmd, "/", "fake", move |e, p| drop(tx.send((e.to_string(), p)))).unwrap();
         for i in 0..20 {
@@ -488,7 +469,7 @@ while True:
     #[test]
     fn notices_a_dead_wrapper() {
         let (tx, rx) = channel();
-        let mut cmd = Command::new("python3");
+        let mut cmd = os::command("python3");
         cmd.args(["-c", "import subprocess; subprocess.Popen(['sleep', '60']); raise SystemExit(4)"]);
         spawn(cmd, "/", "fake", move |e, p| drop(tx.send((e.to_string(), p)))).unwrap();
         let (e, p) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -498,7 +479,7 @@ while True:
     #[cfg(unix)]
     #[test]
     fn finds_changed_files() {
-        let root = env::temp_dir().join(format!("dewim-lsp-changed-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("dewim-lsp-changed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src/deep")).unwrap();
         fs::create_dir_all(root.join("target")).unwrap();

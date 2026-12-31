@@ -2,7 +2,7 @@
 //! reading one must not run programs that its config names. In a folder the
 //! user hasn't trusted, no git command runs them, nor the repository's hooks.
 
-use crate::{ssh, trust, Json, Res};
+use crate::{os::{self, Start}, ssh, trust, Json, Res};
 use std::{
     fs,
     hash::{DefaultHasher, Hasher},
@@ -290,7 +290,7 @@ fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Durat
 
 /// `locks`: git may take the index's lock to write what it found out on the way.
 fn spawn_with_locks(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Duration, locks: bool) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = os::command("git");
     cmd.args(["-c", "core.fsmonitor=false"]);
     for c in config {
         cmd.arg("-c").arg(c);
@@ -333,8 +333,7 @@ fn spawn_with_locks(dir: &str, config: &[String], args: &[&str], input: &[u8], l
 /// `started` gets its process group. Its messages are only kept when it fails.
 pub(crate) fn run_program(mut cmd: Command, input: &[u8], limit: Duration, started: impl Fn(u32)) -> std::io::Result<Option<Output>> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.own_group();
     let mut child = cmd.spawn()?;
     started(child.id());
     if let Some(mut stdin) = child.stdin.take() {
@@ -351,7 +350,7 @@ pub(crate) fn run_program(mut cmd: Command, input: &[u8], limit: Duration, start
             break s;
         }
         if start.elapsed() > limit {
-            kill_group(child.id());
+            os::kill_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();
             return Ok(None);
@@ -372,18 +371,6 @@ fn reader(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8
         buf
     })
 }
-
-/// Also stops what git started, such as ssh or a hook.
-#[cfg(unix)]
-pub(crate) fn kill_group(pid: u32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    // SAFETY: plain system call; the group is the one created for this child.
-    unsafe { kill(-(pid as i32), 9) };
-}
-#[cfg(not(unix))]
-pub(crate) fn kill_group(_pid: u32) {}
 
 /// A path that git printed, as it is here.
 fn path_here(dir: &str, out: &[u8]) -> String {

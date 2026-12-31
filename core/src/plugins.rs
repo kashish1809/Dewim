@@ -4,12 +4,11 @@
 //! on it: which plugins the user allowed, word for word, and what those may do to files,
 //! programs and the network. Each such command names the plugin and is checked again.
 
-use crate::{desktop_app, files, search, settings, tool, trust, Json, Res};
+use crate::{desktop_app, files, os, search, settings, tool, trust, Json, Res};
 use std::{
     fs,
     io::ErrorKind,
     path::{Component, Path, PathBuf},
-    process::Command,
     sync::Mutex,
 };
 
@@ -311,18 +310,18 @@ impl Place {
         if given.as_os_str().is_empty() || a.str_arg("path")?.contains('\0') || !given.components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(refuse());
         }
-        let root = fs::canonicalize(a.str_arg("root")?).map_err(|e| e.to_string())?;
+        let root = os::canonicalize(a.str_arg("root")?).map_err(|e| e.to_string())?;
         let path = root.join(given);
         let real = match fs::symlink_metadata(&path) {
-            Ok(_) => fs::canonicalize(&path).map_err(|_| refuse())?,
+            Ok(_) => os::canonicalize(&path).map_err(|_| refuse())?,
             Err(_) => {
-                let parent = path.parent().and_then(|p| fs::canonicalize(p).ok());
+                let parent = path.parent().and_then(|p| os::canonicalize(p).ok());
                 let parent = parent.ok_or_else(|| format!("There is no folder for {}.", given.display()))?;
                 parent.join(path.file_name().ok_or_else(refuse)?)
             }
         };
         let git = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
-        let own = self.plugins.parent().and_then(|p| fs::canonicalize(p).ok()).is_some_and(|own| real.starts_with(own));
+        let own = self.plugins.parent().and_then(|p| os::canonicalize(p).ok()).is_some_and(|own| real.starts_with(own));
         if !real.starts_with(&root) || real == root || git(&real) || git(given) || own {
             return Err(refuse());
         }
@@ -340,7 +339,7 @@ impl Place {
         let found = desktop_app::find(&[program]).ok_or_else(|| format!("{program} is not installed."))?;
         let secs = a.get("seconds").as_i64().unwrap_or(30).clamp(1, 300) as u64;
         let input = a.get("input").as_str().unwrap_or("");
-        let out = tool::output(Command::new(found).args(args).current_dir(root), input.as_bytes(), &job(id_arg(a)?), secs, MAX_OUTPUT)?;
+        let out = tool::output(os::command(found).args(args).current_dir(root), input.as_bytes(), &job(id_arg(a)?), secs, MAX_OUTPUT)?;
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         Ok(obj! { "code" => out.status.code(), "stdout" => text(&out.stdout), "stderr" => text(&out.stderr) })
     }

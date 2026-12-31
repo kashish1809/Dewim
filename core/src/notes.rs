@@ -2,7 +2,7 @@
 //! The open folder is the vault. Each vault's notes are indexed in memory and
 //! brought up to date by modification time on every query, so no watcher is needed.
 
-use crate::{files, Json, Res};
+use crate::{files, os, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,
@@ -156,9 +156,9 @@ fn stem_of(path: &Path) -> String {
 /// Makes a folder of the vault, unless a link on the way would lead out of it.
 fn make_folder(root: &Path, dir: &Path) -> Result<(), String> {
     let fail = |e: io::Error| format!("Could not create {}: {e}", dir.display());
-    let real = fs::canonicalize(root).map_err(fail)?;
+    let real = os::canonicalize(root).map_err(fail)?;
     let there = dir.ancestors().find(|d| fs::symlink_metadata(d).is_ok()).unwrap_or(root);
-    if !fs::canonicalize(there).map_err(fail)?.starts_with(real) {
+    if !os::canonicalize(there).map_err(fail)?.starts_with(real) {
         return Err(format!("{} leads out of the folder.", rel_of(root, there)));
     }
     fs::create_dir_all(dir).map_err(fail)
@@ -1810,7 +1810,7 @@ fn may_move(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     while fs::symlink_metadata(dir).is_err() {
         dir = dir.parent().ok_or("bad path")?;
     }
-    let real = |p: &Path| fs::canonicalize(p).map_err(|e| format!("{} can't be opened: {e}", p.display()));
+    let real = |p: &Path| os::canonicalize(p).map_err(|e| format!("{} can't be opened: {e}", p.display()));
     if real(dir)? != real(root)?.join(dir.strip_prefix(root).unwrap_or(Path::new(""))) {
         return Err(format!("{} is a link to another folder", rel_of(root, dir)));
     }
@@ -1892,7 +1892,7 @@ impl Vault {
         let me = self.find(from).ok_or("it is not among the notes Dewim reads, so links to it would break")?;
         let after = self.moved(me, to);
         let new_name = self.notes[me].stem != after.notes[me].stem;
-        let real_root = fs::canonicalize(&self.root).map_err(|e| e.to_string())?;
+        let real_root = os::canonicalize(&self.root).map_err(|e| e.to_string())?;
         let mut plan = Plan::default();
         for (i, n) in self.notes.iter().enumerate() {
             let here = &after.notes[i].path;
@@ -1965,7 +1965,7 @@ impl Vault {
             if new == old || Json::parse(&old).is_err() {
                 continue;
             }
-            let inside = fs::canonicalize(&self.root).is_ok_and(|root| fs::canonicalize(&path).is_ok_and(|p| p.starts_with(root)));
+            let inside = os::canonicalize(&self.root).is_ok_and(|root| os::canonicalize(&path).is_ok_and(|p| p.starts_with(root)));
             if !inside {
                 plan.skipped.push((path, "it is a link to a file outside the folder".into()));
             } else if fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
@@ -1982,7 +1982,7 @@ impl Vault {
         if n.lossy {
             return Err("it isn't UTF-8".into());
         }
-        let real = fs::canonicalize(&n.path).map_err(|e| e.to_string())?;
+        let real = os::canonicalize(&n.path).map_err(|e| e.to_string())?;
         let rel = real.strip_prefix(real_root).map_err(|_| "it is a link to a file outside the folder".to_owned())?;
         if self.find(&self.root.join(rel)).is_some_and(|k| k != i) {
             return Ok(false);

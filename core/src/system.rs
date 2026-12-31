@@ -4,7 +4,6 @@ use crate::{Json, Res};
 use std::{
     collections::HashMap,
     fs,
-    os::unix::ffi::OsStrExt,
     sync::Mutex,
 };
 
@@ -132,7 +131,7 @@ fn memory_of(pid: u32) -> u64 {
 /// (total, available) bytes of the disk that holds `path`.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn disk(path: &str) -> Option<(u64, u64)> {
-    use std::ffi::{c_char, c_int, CString};
+    use std::{ffi::{c_char, c_int, CString}, os::unix::ffi::OsStrExt};
     // struct statvfs on 64-bit Linux, with room to spare.
     #[repr(C)]
     struct Statvfs { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, rest: [u64; 16] }
@@ -169,7 +168,7 @@ mod tests {
 
     #[test]
     fn measures_itself_and_its_children() {
-        let mut child = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        let mut child = crate::os::command("sleep").arg("5").spawn().unwrap();
         let ask = || handle("usage", &obj! { "path" => "/", "detail" => true }).unwrap();
         ask();
         let end = std::time::Instant::now() + std::time::Duration::from_millis(300);

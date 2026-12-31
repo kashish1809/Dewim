@@ -450,7 +450,7 @@ mod tests {
         use super::*;
         use std::{
             os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
-            process::{Child, Command, Stdio},
+            process::{Child, Stdio},
             sync::mpsc,
             thread,
             time::{Duration, Instant},
@@ -480,7 +480,7 @@ mod tests {
         }
 
         fn spawn(dir: &Path) -> Child {
-            Command::new(env::current_exe().unwrap())
+            crate::os::command(env::current_exe().unwrap())
                 .args(["--exact", "cli::tests::one_window::helper"])
                 .env("DEWIM_TEST_DIR", dir)
                 .stdout(Stdio::null())

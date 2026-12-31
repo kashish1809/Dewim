@@ -1,7 +1,7 @@
 //! Which folders the user trusts. Language servers can run code from the
 //! folder they work in, so they only start in trusted ones.
 
-use crate::{files, settings, ssh, Json, Res};
+use crate::{files, os, settings, ssh, Json, Res};
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, sync::Mutex};
 
 static LOCK: Mutex<()> = Mutex::new(());
@@ -46,7 +46,7 @@ fn load(file: &Path) -> Result<BTreeSet<PathBuf>, String> {
 /// Links are resolved first, so a link can't borrow another folder's trust. A folder on
 /// another computer is known as ssh://host/path, wherever its files are mounted.
 fn real(root: &str) -> std::io::Result<PathBuf> {
-    fs::canonicalize(root).map(|p| ssh::address(&p).unwrap_or(p))
+    os::canonicalize(root).map(|p| ssh::address(&p).unwrap_or(p))
 }
 
 fn covers(list: &BTreeSet<PathBuf>, root: &str) -> bool {

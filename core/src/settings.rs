@@ -1,7 +1,7 @@
 //! User settings, kept in one JSON file.
 
 use crate::{files, Json, Res};
-use std::{collections::BTreeMap, env, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
 
 /// Two saves at once must not overwrite each other's change.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -25,9 +25,7 @@ pub(crate) fn path() -> Result<PathBuf, String> {
 
 /// One of the user's base folders: from its variable, or else its usual place in HOME.
 pub(crate) fn home(variable: &str, usual: &str) -> Result<PathBuf, String> {
-    let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let dir = absolute(variable).or_else(|| absolute("HOME").map(|h| h.join(usual)));
-    dir.ok_or_else(|| "HOME is not set, so Dewim has no place for its files.".into())
+    crate::os::folder(variable, usual).ok_or_else(|| "HOME is not set, so Dewim has no place for its files.".into())
 }
 
 fn load(path: &Path) -> Res {
@@ -66,7 +64,7 @@ mod tests {
 
     #[test]
     fn merges_and_never_overwrites_a_broken_file() {
-        let dir = env::temp_dir().join(format!("dewim-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dewim-settings-{}", std::process::id()));
         let file = dir.join("dewim/settings.json");
         assert_eq!(load(&file).unwrap(), obj! {});
         set(&file, "fontSize", 15.into()).unwrap();

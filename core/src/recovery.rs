@@ -4,12 +4,11 @@
 //! kernel drops that lock when the process ends, however it ends, so a folder
 //! that can be locked belongs to a window that crashed or was killed.
 
-use crate::{files, settings, ssh, Json, Res};
+use crate::{files, os, settings, ssh, Json, Res};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, TryLockError},
     io::{ErrorKind, Read},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -104,8 +103,9 @@ struct Store {
 impl Store {
     /// Only one window at a time may add, take over or clear away folders.
     fn lock_all(&self) -> Result<File, String> {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.home).map_err(text)?;
-        fs::set_permissions(&self.home, fs::Permissions::from_mode(0o700)).map_err(text)?;
+        os::private_dir(&self.home).map_err(text)?;
+        #[cfg(unix)]
+        fs::set_permissions(&self.home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(text)?;
         let lock = lock_file(&self.home)?;
         lock.lock().map_err(text)?;
         Ok(lock)
@@ -120,7 +120,7 @@ impl Store {
         if !self.open.contains_key(name) {
             let _all = self.lock_all()?;
             let dir = self.home.join(name);
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(text)?;
+            os::private_dir(&dir).map_err(text)?;
             let lock = lock_file(&dir)?;
             lock.try_lock().map_err(|_| "Another window uses these backups.")?;
             self.open.insert(name.to_owned(), Session { dir, _lock: lock, bases: HashMap::new() });
@@ -205,7 +205,7 @@ impl Store {
                 // Kept, because a person may still find something in it.
                 let dir = self.home.join("damaged");
                 let to = dir.join(file.file_name().unwrap_or_default());
-                fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(self::text)?;
+                os::private_dir(&dir).map_err(self::text)?;
                 fs::rename(&file, &to).map_err(self::text)?;
                 damaged.push(to.to_string_lossy().into_owned());
                 continue;
@@ -273,11 +273,11 @@ fn backups(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn lock_file(dir: &Path) -> Result<File, String> {
-    File::options().create(true).truncate(false).write(true).mode(0o600).open(dir.join("lock")).map_err(text)
+    os::private(File::options().create(true).truncate(false).write(true)).open(dir.join("lock")).map_err(text)
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
-    a == b || fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
+    a == b || os::canonicalize(a).is_ok_and(|a| os::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// FNV-1a, to notice changes and damage. The same in every version of Dewim.
@@ -296,11 +296,15 @@ fn keep_copy(path: &Path, unsaved: &str) -> Result<PathBuf, String> {
     let stem = part(path.file_stem()).ok_or("bad file name")?;
     let ext = part(path.extension()).map(|e| format!(".{e}")).unwrap_or_default();
     // As private as the original.
-    let mode = fs::metadata(path).map_or(0o600, |m| m.permissions().mode() & 0o666 | 0o200);
+    #[cfg(unix)]
+    let mode = fs::metadata(path).map_or(0o600, |m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o666 | 0o200);
     for n in 1..1000 {
         let number = if n > 1 { format!(" {n}") } else { String::new() };
         let to = path.with_file_name(format!("{stem} (unsaved{number}){ext}"));
-        match File::options().write(true).create_new(true).mode(mode).open(&to) {
+        let mut new = File::options();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, mode);
+        match new.write(true).create_new(true).open(&to) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             r => r.map_err(text)?,
         };
@@ -312,6 +316,8 @@ fn keep_copy(path: &Path, unsaved: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     struct Dir(PathBuf);
     impl Drop for Dir {
@@ -437,7 +443,7 @@ mod tests {
         for name in ["gone", "pipe"] {
             fs::remove_file(work.join(name)).unwrap();
         }
-        assert!(std::process::Command::new("mkfifo").arg(work.join("pipe")).status().unwrap().success());
+        assert!(os::command("mkfifo").arg(work.join("pipe")).status().unwrap().success());
         let mut b = window();
         let found = list(&b.find("b", None, &[]).unwrap());
         assert_eq!(found, ["changed=mine:changed", "gone=mine:gone", "late=mine:changed", "pipe=mine:changed", "same=mine:same", "touched=mine:same"]);

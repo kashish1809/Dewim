@@ -1,10 +1,10 @@
 //! Runs a helper program to its end, with a time limit, a limit on its output
 //! and a way to stop it.
 
+use crate::os::{self, Start};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    os::unix::process::CommandExt,
     process::{Command, Output, Stdio},
     sync::{Mutex, MutexGuard},
     thread,
@@ -43,7 +43,7 @@ pub fn run(cmd: &mut Command, job: &str, secs: u64) -> Result<Vec<u8>, String> {
 /// The same with some input, and whatever the program's exit code is. It may write up to `max` bytes.
 pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -> Result<Output, String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    cmd.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped()).own_group();
     let mut child = {
         let mut list = running();
         let child = cmd
@@ -75,7 +75,7 @@ pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -
         match child.try_wait() {
             Ok(None) if !late && Instant::now() > end => {
                 late = true;
-                kill_group(child.id());
+                os::kill_tree(child.id());
             }
             Ok(None) => {}
             Ok(Some(status)) => break (Ok(status), list.remove(&child.id()).is_some_and(|r| r.stopped)),
@@ -88,7 +88,7 @@ pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -
     while !stopped && !late && !(out.is_finished() && err.is_finished()) {
         if Instant::now() > end {
             late = true;
-            kill_group(child.id()); // its group still has that program, so the number isn't free
+            os::kill_tree(child.id()); // its group still has that program, so the number isn't free
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -105,26 +105,18 @@ pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -
     Ok(Output { status: status?, stdout, stderr })
 }
 
-fn kill_group(pid: u32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    // SAFETY: plain system call, on the process group made for that program, which isn't reaped yet.
-    unsafe { kill(-(pid as i32), 9) };
-}
-
 /// Stop the programs of one job.
 pub fn stop(job: &str) {
     for (pid, r) in running().iter_mut().filter(|(_, r)| r.job == job) {
         r.stopped = true;
-        kill_group(*pid);
+        os::kill_tree(*pid);
     }
 }
 
 pub fn shutdown() {
     for (pid, r) in running().iter_mut() {
         r.stopped = true;
-        kill_group(*pid);
+        os::kill_tree(*pid);
     }
 }
 
@@ -133,7 +125,7 @@ mod tests {
     use super::*;
 
     fn sh(script: &str, job: &'static str, secs: u64) -> Result<Vec<u8>, String> {
-        run(Command::new("sh").args(["-c", script]), job, secs)
+        run(os::command("sh").args(["-c", script]), job, secs)
     }
 
     #[test]
@@ -141,7 +133,7 @@ mod tests {
         assert_eq!(sh("echo out; echo err >&2", "a", 5).unwrap(), b"out\n");
         assert_eq!(sh("echo out; echo err >&2; exit 3", "a", 5).unwrap_err(), "err");
         assert_eq!(sh("echo out; exit 3", "a", 5).unwrap_err(), "out");
-        assert_eq!(run(&mut Command::new("no-such-program"), "a", 5).unwrap_err(), "no-such-program is not installed");
+        assert_eq!(run(&mut os::command("no-such-program"), "a", 5).unwrap_err(), "no-such-program is not installed");
         let t = Instant::now();
         assert!(sh("sleep 30 & sleep 30", "a", 1).unwrap_err().contains("too long"));
         assert!(sh("yes", "a", 30).unwrap_err().contains("too much"));
@@ -153,10 +145,10 @@ mod tests {
         assert_eq!(slow.join().unwrap().unwrap_err(), STOPPED);
         // What a program leaves running doesn't keep Dewim waiting for ever.
         assert!(sh("sleep 30 & echo done", "a", 1).unwrap_err().contains("too long"));
-        let cat = |text: &[u8], max| output(&mut Command::new("cat"), text, "a", 5, max);
+        let cat = |text: &[u8], max| output(&mut os::command("cat"), text, "a", 5, max);
         assert_eq!(cat(&[b'x'; 300_000], 1 << 20).unwrap().stdout.len(), 300_000);
         assert!(cat(&[b'x'; 300_000], 1000).unwrap_err().contains("too much"));
-        let mut early = Command::new("sh");
+        let mut early = os::command("sh");
         assert_eq!(output(early.args(["-c", "exit 4"]), &[b'x'; 300_000], "a", 5, 1000).unwrap().status.code(), Some(4));
         assert!(t.elapsed() < Duration::from_secs(20));
     }

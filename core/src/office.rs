@@ -2,11 +2,10 @@
 //! Editing happens in the ONLYOFFICE desktop app (see onlyoffice.rs), and the
 //! view follows the file when it is saved there.
 
-use crate::{files, tool, Json, Res};
+use crate::{files, os, tool, Json, Res};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Mutex, MutexGuard},
 };
 
@@ -28,14 +27,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 fn on_path(prog: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+    os::find(prog).is_some()
 }
 
 
 fn home(var: &str, fallback: &str) -> Result<PathBuf, String> {
-    let base = std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = base.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(fallback)));
-    Ok(base.ok_or("HOME is not set")?.join("dewim"))
+    Ok(os::folder(var, fallback).ok_or("HOME is not set")?.join("dewim"))
 }
 
 
@@ -52,7 +49,7 @@ fn is_document(ext: &str) -> bool {
 
 /// Convert to PDF with LibreOffice. Kept until the document changes.
 fn preview(path: &str) -> Res {
-    let path = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let path = os::canonicalize(path).map_err(|e| e.to_string())?;
     if !is_document(&ext(&path)) {
         return Err("This is not an office document.".into());
     }
@@ -94,7 +91,7 @@ fn convert(doc: &Path, out: &Path, job: &'static str) -> Result<PathBuf, String>
         b => format!("%{b:02X}"),
     }).collect();
     let res = tool::run(
-        Command::new("soffice")
+        os::command("soffice")
             .arg(format!("-env:UserInstallation=file://{profile}"))
             .args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"])
             .arg(out)

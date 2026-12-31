@@ -1,11 +1,11 @@
 //! Finds other desktop programs and their icons, and starts them.
 
+use crate::os::{self, Start};
 use crate::files::base64;
 use std::{
     env, fs,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::Duration,
 };
@@ -24,7 +24,7 @@ const ICONS: &[(&str, &str)] = &[
 ];
 
 fn home(path: &str) -> Option<PathBuf> {
-    env::var_os("HOME").map(|h| Path::new(&h).join(path))
+    os::home().map(|h| h.join(path))
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -36,9 +36,9 @@ fn data_dirs() -> Vec<PathBuf> {
 
 /// PATH, and places that are often missing from it when Dewim is started from the desktop.
 fn search_path() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = env::var_os("PATH").map(|p| env::split_paths(&p).collect()).unwrap_or_default();
+    let mut dirs = os::search_path();
     dirs.push("/var/lib/flatpak/exports/bin".into());
-    dirs.extend([".local/bin", ".npm-global/bin", ".local/share/flatpak/exports/bin"].iter().filter_map(|p| home(p)));
+    dirs.extend(home(".local/share/flatpak/exports/bin"));
     dirs
 }
 
@@ -59,7 +59,7 @@ pub fn image(path: &Path) -> Option<String> {
 }
 
 fn find_in(names: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
-    names.iter().flat_map(|n| dirs.iter().map(move |d| d.join(n))).find(|p| p.is_file())
+    names.iter().find_map(|n| os::find_in(n, dirs))
 }
 
 fn icon_in(names: &[&str], dirs: &[PathBuf]) -> Option<String> {
@@ -77,10 +77,10 @@ fn icon_in(names: &[&str], dirs: &[PathBuf]) -> Option<String> {
 
 /// Start a program on its own, so it stays open when Dewim closes.
 pub fn launch(program: &Path, name: &str, path: Option<&str>) -> Result<(), String> {
-    let mut cmd = Command::new(program);
+    let mut cmd = os::command(program);
     if let Some(path) = path {
         // An absolute path can't be mistaken for an option.
-        cmd.arg(fs::canonicalize(path).map_err(|e| e.to_string())?);
+        cmd.arg(os::canonicalize(path).map_err(|e| e.to_string())?);
     }
     // Its messages go to a file: a pipe would break, and could end it, when Dewim closes.
     let log = home(".cache/dewim").filter(|d| fs::create_dir_all(d).is_ok()).map(|d| d.join(format!("{name}.log")));
@@ -89,7 +89,7 @@ pub fn launch(program: &Path, name: &str, path: Option<&str>) -> Result<(), Stri
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(messages)
-        .process_group(0)
+        .own_group()
         .spawn()
         .map_err(|e| format!("Couldn't start {name}: {e}"))?;
     // A missing library, for one, ends it straight away.
@@ -140,7 +140,7 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(fs::read_to_string(dir.join("got")).unwrap(), fs::canonicalize(&doc).unwrap().to_str().unwrap());
+        assert_eq!(fs::read_to_string(dir.join("got")).unwrap(), os::canonicalize(&doc).unwrap().to_str().unwrap());
 
         fs::write(&app, "#!/bin/sh\necho 'libfoo.so: not found' >&2; exit 127\n").unwrap();
         assert_eq!(launch(&app, "App", None).unwrap_err(), "App closed right after it started: libfoo.so: not found");

@@ -1,11 +1,10 @@
 //! The network for plugins: `curl` for the hosts in their plugin.json, `git` to install one.
 
 use super::{has, manifest, Source, MAX_CODE, MAX_MANIFEST, MAX_OUTPUT};
-use crate::{tool, Json, Res};
+use crate::{os, tool, Json, Res};
 use std::{
     env, fs,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs},
-    process::Command,
 };
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -49,7 +48,7 @@ pub fn fetch(info: &Json, a: &Json, job: &str) -> Res {
         }
         config += &format!("data-raw = {}\n", quoted(body)?);
     }
-    let mut curl = Command::new("curl");
+    let mut curl = os::command("curl");
     // -q: not the user's .curlrc, which could follow redirects or send cookies.
     curl.args(["-q", "--silent", "--show-error", "--globoff", "--compressed", "--proto", protocol, "--connect-timeout", "10", "--max-time", "30"])
         .args(["--max-filesize", &MAX_OUTPUT.to_string(), "--user-agent", "Dewim", "--write-out", "\n%{http_code}\t%{content_type}\t%{redirect_url}", "--config", "-"]);
@@ -147,10 +146,9 @@ pub fn clone(url: &str) -> Result<Source, String> {
 
 pub(super) fn clone_with(url: &str, protocol: &str) -> Result<Source, String> {
     let dir = env::temp_dir().join(format!("dewim-plugin-{}-{:?}", std::process::id(), std::time::Instant::now()).replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', ""));
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| e.to_string())?;
+    os::new_private_dir(&dir).map_err(|e| e.to_string())?;
     let git = |args: &[&str], max| {
-        let mut cmd = Command::new("git");
+        let mut cmd = os::command("git");
         cmd.args(["-c", "protocol.allow=never", "-c", &format!("protocol.{protocol}.allow=always"), "-c", "core.hooksPath=/dev/null", "-c", "credential.helper="])
             .args(args)
             .current_dir(&dir)

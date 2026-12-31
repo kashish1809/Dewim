@@ -1,6 +1,7 @@
 //! Replace in files. A search with a replacement works out every change and
 //! keeps it, so what is written later is exactly what was shown.
 
+use crate::os;
 use crate::{
     files,
     search::{pipe, rg_query, Found, Query},
@@ -11,9 +12,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{ErrorKind, Read},
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Mutex, MutexGuard},
     time::SystemTime,
 };
@@ -62,7 +61,7 @@ struct Stamp {
 
 impl Stamp {
     fn of(m: &fs::Metadata) -> Stamp {
-        Stamp { changed: m.modified().ok(), size: m.len(), file: (m.dev(), m.ino()) }
+        Stamp { changed: m.modified().ok(), size: m.len(), file: os::file_id(m) }
     }
 }
 
@@ -204,7 +203,7 @@ fn fill_groups(q: &Query, parts: &[Part], last: usize, found: &mut Found) -> Res
     for n in 0..=last {
         template.push_str(&format!("${{{n}}}{mark}"));
     }
-    let mut c = Command::new("rg");
+    let mut c = os::command("rg");
     c.args(["--no-config", "-a", "--no-line-number", "--no-filename", "--no-heading", "--color=never"]);
     rg_query(&mut c, q);
     c.arg("-r").arg(template).args(["--", q.text, "-"]);
@@ -270,7 +269,7 @@ pub(crate) fn undo() -> Res {
 }
 
 fn write(batch: Batch, mut skipped: Vec<(String, String)>, undoing: bool) -> Result<(Batch, Json), String> {
-    let root = fs::canonicalize(&batch.root).map_err(|e| format!("Can't open the folder: {e}"))?;
+    let root = os::canonicalize(&batch.root).map_err(|e| format!("Can't open the folder: {e}"))?;
     let mut back = Batch { root: batch.root, files: BTreeMap::new() };
     for (path, target) in batch.files {
         match change(&root, &path, &target, undoing) {
@@ -290,7 +289,7 @@ fn change(root: &Path, path: &str, target: &Target, undoing: bool) -> Result<Tar
     let path = root.join(path);
     let version = || match fs::symlink_metadata(&path) {
         // A folder on the way may be a link by now, to somewhere outside.
-        Ok(m) if m.is_file() && fs::canonicalize(&path).is_ok_and(|p| p == path) => Ok(m),
+        Ok(m) if m.is_file() && os::canonicalize(&path).is_ok_and(|p| p == path) => Ok(m),
         Ok(_) => Err("it isn't a file of this folder any more".to_owned()),
         Err(e) if e.kind() == ErrorKind::NotFound => Err("it is gone".to_owned()),
         Err(e) => Err(e.to_string()),

@@ -52,7 +52,7 @@ mod linux {
             fd::{AsRawFd, FromRawFd},
             unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream, process::{CommandExt, ExitStatusExt}},
         },
-        process::{Command, ExitStatus},
+        process::ExitStatus,
         sync::{
             atomic::{AtomicI64, Ordering},
             Arc, Condvar, Mutex, MutexGuard,
@@ -260,7 +260,7 @@ mod linux {
                 place.terminal(&words, &env)?
             }
             None => {
-                let mut cmd = Command::new(program);
+                let mut cmd = crate::os::command(program);
                 cmd.args(args);
                 cmd
             }
@@ -481,7 +481,7 @@ mod linux {
             let env = obj! { "HOME" => &home, "ZDOTDIR" => &home, "XDG_CONFIG_HOME" => &home };
             let id = handle("open", &obj! { "cols" => 80, "rows" => 24, "cwd" => "/", "env" => env }).unwrap().as_i64().unwrap();
             let exe = std::fs::read_link(format!("/proc/{}/exe", find(id).unwrap().pid)).unwrap();
-            assert_eq!(exe, std::fs::canonicalize(&shell).unwrap());
+            assert_eq!(exe, crate::os::canonicalize(&shell).unwrap());
             handle("close", &obj! { "id" => id }).unwrap();
             wait_exit(id);
             let _ = std::fs::remove_dir_all(&home);

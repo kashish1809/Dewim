@@ -1,6 +1,7 @@
 //! JavaScript and TypeScript: Node's own test runner, Vitest or Jest, as the project
 //! uses. Tests are read from the source, so that listing them runs nothing.
 
+use crate::os;
 use super::source::{is_word, mask, Language, Lines};
 use super::*;
 use crate::run::program as installed;
@@ -386,7 +387,7 @@ fn literal(path: &Path) -> String {
 }
 
 fn node(run: &Run, dir: &Path, files: &[PathBuf], only: Option<&str>, found: &BTreeMap<PathBuf, Vec<Found>>) -> Result<(), String> {
-    let mut cmd = Command::new(installed(&["node"])?);
+    let mut cmd = os::command(installed(&["node"])?);
     let url = format!("data:text/javascript;base64,{}", files::base64(REPORTER.as_bytes()));
     cmd.args(node_options(dir)).arg("--test").current_dir(dir);
     cmd.args(["--test-reporter=spec", "--test-reporter-destination=stdout", &format!("--test-reporter={url}"), "--test-reporter-destination=stderr"]);
@@ -395,7 +396,7 @@ fn node(run: &Run, dir: &Path, files: &[PathBuf], only: Option<&str>, found: &BT
         cmd.arg(format!("--test-name-pattern=/{only}/"));
     }
     cmd.args(files.iter().map(|f| literal(f)));
-    let real = fs::canonicalize(dir).unwrap_or(dir.to_owned());
+    let real = os::canonicalize(dir).unwrap_or(dir.to_owned());
     let mut counts = HashMap::new();
     let mut any = false;
     let mut last = String::new();
@@ -484,7 +485,7 @@ fn other(run: &Run, root: &Path, runner: &str, dir: &Path, files: &[PathBuf], on
     let program = program.ok_or_else(|| format!("{runner} isn't installed in {}. Install the project's packages first, for example with: npm install", dir.display()))?;
     let report = std::env::temp_dir().join(format!("dewim-tests-{}-{}.json", std::process::id(), run.id));
     let _ = fs::remove_file(&report);
-    let mut cmd = Command::new(program);
+    let mut cmd = os::command(program);
     cmd.current_dir(dir);
     match runner {
         "vitest" => cmd.args(["run", "--includeTaskLocation", "--reporter=default", "--reporter=json"]).arg(format!("--outputFile.json={}", report.display())),
@@ -503,7 +504,7 @@ fn other(run: &Run, root: &Path, runner: &str, dir: &Path, files: &[PathBuf], on
         return Ok(());
     }
     let json = text.ok().and_then(|t| Json::parse(&t).ok()).ok_or_else(|| format!("{runner} ended without a report{}:\n{}", code.map(|c| format!(" (code {c})")).unwrap_or_default(), tail(&last)))?;
-    let real = fs::canonicalize(dir).unwrap_or(dir.to_owned());
+    let real = os::canonicalize(dir).unwrap_or(dir.to_owned());
     for o in report_outcomes(&json, &real, dir, found, names) {
         run.outcome(o);
     }
@@ -637,7 +638,7 @@ xit(`plain ${"$"}`, () => {});
             let dir = std::env::temp_dir().join(format!("dewim {tool}-{}", std::process::id()));
             fs::create_dir_all(dir.join("web/src")).unwrap();
             fs::create_dir_all(dir.join("node_modules/.bin")).unwrap();
-            let dir = fs::canonicalize(dir).unwrap();
+            let dir = os::canonicalize(dir).unwrap();
             fs::write(dir.join("web/package.json"), format!("{{ \"devDependencies\": {{ \"{tool}\": \"1\" }} }}")).unwrap();
             fs::write(dir.join("web/src/a.test.ts"), "it('one', () => {}); it('two', () => {});").unwrap();
             let suites = find(&dir, &walk(&dir), None);
@@ -670,7 +671,7 @@ xit(`plain ${"$"}`, () => {});
     fn runs_the_real_jest_and_vitest() {
         let Some(base) = std::env::var_os("DEWIM_REAL_JS") else { return eprintln!("skipped: DEWIM_REAL_JS isn't set") };
         for (tool, ext) in [("vitest", "ts"), ("jest", "js")] {
-            let dir = fs::canonicalize(Path::new(&base).join(format!("real-{tool}"))).unwrap();
+            let dir = os::canonicalize(Path::new(&base).join(format!("real-{tool}"))).unwrap();
             let suites = find(&dir, &walk(&dir), None);
             assert_eq!((suites.len(), suites[0].runner), (1, tool));
             let events = crate::test_events();

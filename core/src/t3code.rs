@@ -1,10 +1,9 @@
 //! Runs T3 Code, a separate program that controls coding agents, for the open
 //! folder. Its page refuses to be framed, so Dewim shows it in its own window.
 
-use crate::{desktop_app as app, trust, Json, Res};
+use crate::{desktop_app as app, os::{self, Start}, trust, Json, Res};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{mpsc, Mutex, MutexGuard},
@@ -56,13 +55,13 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 /// Where T3 Code keeps its data and its downloaded versions.
 fn home() -> Option<PathBuf> {
     let absolute = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    absolute("T3CODE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".t3")))
+    absolute("T3CODE_HOME").or_else(|| os::home().map(|h| h.join(".t3")))
 }
 
 /// The logo from T3 Code's web page, which its command line brings along in a folder named client.
 fn page_icon(t3: &Path, home: &Path) -> Option<String> {
     // Either beside the command, or, with the one from npm, in what that downloads on its first run.
-    let beside = std::fs::canonicalize(t3).ok().and_then(|p| Some(p.parent()?.to_owned()));
+    let beside = os::canonicalize(t3).ok().and_then(|p| Some(p.parent()?.to_owned()));
     let mut versions: Vec<_> = std::fs::read_dir(home.join("runtime/versions")).into_iter().flatten().flatten()
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
@@ -122,8 +121,8 @@ fn ask(t3: &Path, root: &str, prompt: &str) -> Res {
 }
 
 fn command(t3: &Path, dir: &str) -> Command {
-    let mut cmd = Command::new(t3);
-    cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let mut cmd = os::command(t3);
+    cmd.current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).own_group();
     cmd
 }
 
@@ -212,24 +211,17 @@ fn last_lines(text: &str) -> String {
 
 /// Ask the whole process group to end, and insist after a while.
 fn stop(mut child: Child) {
-    extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    const TERM: i32 = 15;
-    const KILL: i32 = 9;
-    let group = -(child.id() as i32);
     if !matches!(child.try_wait(), Ok(None)) {
         return; // its number may belong to another program by now
     }
-    // Safe: only sends a signal, to the group `process_group(0)` made for this child.
-    unsafe { kill(group, TERM) };
+    os::end_tree(child.id());
     for _ in 0..50 {
         if !matches!(child.try_wait(), Ok(None)) {
             return;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    unsafe { kill(group, KILL) };
+    os::kill_tree(child.id());
     let _ = child.wait();
 }
 
@@ -321,7 +313,7 @@ esac
         let dir = std::env::temp_dir().join(format!("dewim-t3-{}", std::process::id()));
         let root = dir.join("my project");
         fs::create_dir_all(&root).unwrap();
-        let root = fs::canonicalize(&root).unwrap().to_string_lossy().into_owned();
+        let root = os::canonicalize(&root).unwrap().to_string_lossy().into_owned();
         let t3 = fake(&dir);
         let log = || fs::read_to_string(dir.join("log")).unwrap();
 

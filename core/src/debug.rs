@@ -3,16 +3,15 @@
 //! debug_adapter.py, which needs only python3. C, C++ and Rust files are built
 //! with debug information and run under GDB's own adapter (GDB 14 or newer).
 
-use crate::{files, jupyter, lsp, results, run, testing, Json, Res};
+use crate::{files, jupyter, lsp, os::{self, Start}, results, run, testing, Json, Res};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use std::{fs, thread};
+use std::thread;
 
 const PYTHON_ADAPTER: &str = include_str!("debug_adapter.py");
 const GDB_POINTS: &str = include_str!("debug_gdb.py");
@@ -42,7 +41,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
-        "start" => start(&fs::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?, a.get("test")),
+        "start" => start(&os::canonicalize(a.str_arg("path")?).map_err(|e| e.to_string())?, a.get("test")),
         "send" => {
             let msg = a.get("message");
             if !matches!(msg, Json::Obj(_)) {
@@ -82,7 +81,7 @@ fn start(path: &Path, test: &Json) -> Res {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let mut configure_first = false;
     let (mut cmd, adapter, launch, compiled_ms, log) = if ext == "py" {
-        let mut cmd = Command::new(jupyter::find_python(path));
+        let mut cmd = os::command(jupyter::find_python(path));
         cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8").envs(results::python_path());
         let launch = if test.is_null() { obj! { "program" => file, "cwd" => dir.clone() } } else { testing::python_launch(test)? };
         (cmd, "python", launch, Json::Null, String::new())
@@ -97,7 +96,7 @@ fn start(path: &Path, test: &Json) -> Res {
         let names: &[&str] = if ext == "rs" { &["rust-gdb", "gdb"] } else { &["gdb"] };
         let gdb = run::program(names)?;
         configure_first = gdb_version(&gdb).is_some_and(|major| major < 16);
-        let mut cmd = Command::new(gdb);
+        let mut cmd = os::command(gdb);
         // No downloads of debug information for the system's libraries: they make every start slow.
         cmd.args(["-q", "-iex", "set debuginfod enabled off", "-iex"]);
         cmd.arg(format!("python import base64; exec(base64.b64decode('{}').decode())", files::base64(GDB_POINTS.as_bytes())));
@@ -108,7 +107,7 @@ fn start(path: &Path, test: &Json) -> Res {
     };
 
     // Own process group, so that the program goes with the adapter.
-    cmd.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    cmd.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).own_group();
     let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the debugger: {e}"))?;
     let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -158,7 +157,7 @@ fn start(path: &Path, test: &Json) -> Res {
 /// request comes, so breakpoints have to be set and configurationDone sent first.
 /// Later versions wait for configurationDone, which they refuse before a launch.
 fn gdb_version(gdb: &str) -> Option<u32> {
-    let out = Command::new(gdb).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let out = os::command(gdb).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     major(String::from_utf8_lossy(&out.stdout).lines().next()?)
 }
 
@@ -190,11 +189,7 @@ impl Session {
         };
         if !p.group_ended {
             p.group_ended = true;
-            extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            // Safe: signals only the group made for this adapter.
-            unsafe { kill(-(p.child.id() as i32), 9) };
+            os::kill_tree(p.child.id());
         }
         if code.is_none() {
             let _ = p.child.kill();
@@ -207,6 +202,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::mpsc::Receiver;
 
     /// Sends DAP requests to a session and reads what comes back, without the frontend.
@@ -335,7 +331,7 @@ mod tests {
     fn folder(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("dewim-debug-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        fs::canonicalize(dir).unwrap()
+        os::canonicalize(dir).unwrap()
     }
 
     #[test]

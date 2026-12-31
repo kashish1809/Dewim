@@ -31,7 +31,7 @@ struct Found {
 
 pub fn find() -> Json {
     let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let home = absolute("HOME").or_else(|| absolute("USERPROFILE"));
+    let home = crate::os::home();
     let config = if cfg!(windows) {
         absolute("APPDATA")
     } else if cfg!(target_os = "macos") {

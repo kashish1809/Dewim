@@ -2,8 +2,8 @@
 //! the font by itself when a character of another class comes, also in code.
 
 use super::Export;
-use crate::{desktop_app, tool};
-use std::{collections::BTreeSet, fmt::Write, path::Path, process::Command};
+use crate::{desktop_app, os, tool};
+use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 /// Scripts that run from right to left, or whose letters change with those beside them.
 pub fn needs_shaping(c: char) -> bool {
@@ -44,7 +44,7 @@ const FORMAT: &str = "%{file}\t%{index}\t%{family[0]}\t%{charset}\n";
 impl Export {
     fn fonts(&self, program: &str, what: &[&str]) -> Result<Vec<Font>, String> {
         let Some(program) = desktop_app::find(&[program]) else { return Ok(vec![]) };
-        match self.run(Command::new(program).args(["-f", FORMAT]).args(what), 60) {
+        match self.run(os::command(program).args(["-f", FORMAT]).args(what), 60) {
             Ok(out) => Ok(String::from_utf8_lossy(&out).lines().filter_map(Font::parse).collect()),
             Err(e) if e == tool::STOPPED => Err(e),
             Err(_) => Ok(vec![]),
@@ -52,7 +52,7 @@ impl Export {
     }
 
     fn latex_font(&self, name: &str) -> Result<Option<Font>, String> {
-        let file = desktop_app::find(&["kpsewhich"]).and_then(|k| self.run(Command::new(k).arg(name), 20).ok());
+        let file = desktop_app::find(&["kpsewhich"]).and_then(|k| self.run(os::command(k).arg(name), 20).ok());
         let file = file.map(|f| String::from_utf8_lossy(&f).trim().to_owned()).filter(|f| Path::new(f).is_file());
         Ok(file.map(|f| self.fonts("fc-query", &[&f])).transpose()?.and_then(|f| f.into_iter().next()))
     }

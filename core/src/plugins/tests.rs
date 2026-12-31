@@ -16,7 +16,7 @@ impl Test {
         let dir = std::env::temp_dir().join(format!("dewim-plugins-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("open/sub")).unwrap();
-        let dir = fs::canonicalize(dir).unwrap();
+        let dir = os::canonicalize(dir).unwrap();
         Test { place: Place { plugins: dir.join("cfg/plugins"), data: dir.join("cfg/plugin-data") }, dir }
     }
     fn p(&self, name: &str) -> String {
@@ -92,7 +92,7 @@ fn broken_plugins_say_what_is_wrong() {
     t.write("cfg/plugins/big/main.js", &"x".repeat(MAX_CODE as usize + 1));
     t.write("cfg/plugins/Bad Name/plugin.json", "{}");
     t.write("cfg/plugins/pipe/plugin.json", &manifest("pipe", "1", ""));
-    assert!(Command::new("mkfifo").arg(t.p("cfg/plugins/pipe/main.js")).status().unwrap().success());
+    assert!(os::command("mkfifo").arg(t.p("cfg/plugins/pipe/main.js")).status().unwrap().success());
     for (id, why) in [("empty", "missing"), ("other", "same"), ("big", "too large"), ("Bad Name", "small letters"), ("pipe", "not a file")] {
         assert!(t.state(id).0.contains(why), "{id}: {}", t.state(id).0);
     }
@@ -178,7 +178,7 @@ fn files_stay_inside_the_folder() {
     let git = t.place.handle("read", &obj! { "id" => "a", "root" => t.p("open/.git"), "path" => "config" });
     assert!(git.is_err());
 
-    assert!(Command::new("mkfifo").arg(t.p("open/pipe")).status().unwrap().success());
+    assert!(os::command("mkfifo").arg(t.p("open/pipe")).status().unwrap().success());
     assert!(ask("read", "a", "pipe").is_err());
     t.place.handle("set", &obj! { "id" => "a", "on" => false }).unwrap();
     assert!(ask("read", "a", "ä b.txt").unwrap_err().contains("off"));
@@ -301,7 +301,7 @@ fn installing_from_git_runs_nothing() {
     // No signing or hooks from this computer's git config.
     let git = |args: &[&str]| {
         let own = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
-        let ok = Command::new("git").args(["-C", &t.p("repo")]).args(own).args(args).output().unwrap();
+        let ok = os::command("git").args(["-C", &t.p("repo")]).args(own).args(args).output().unwrap();
         assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
     };
     git(&["init", "-q"]);

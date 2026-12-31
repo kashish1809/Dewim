@@ -1,16 +1,17 @@
 //! Pull requests and issues, through GitHub's own command line, gh. Signing in
 //! is left to gh too: Dewim never sees a token.
 
+use crate::os::{self, Start};
 use crate::{
     desktop_app,
-    git::{self, hash, kill_group, run, run_program, text, top, QUICK, SLOW},
+    git::{self, hash, run, run_program, text, top, QUICK, SLOW},
     graph::commit_of,
     ssh, trust, Json, Res,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Mutex,
     thread,
     time::Duration,
@@ -35,7 +36,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 
 pub fn shutdown() {
     for pid in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        kill_group(*pid);
+        os::kill_tree(*pid);
     }
 }
 
@@ -120,7 +121,7 @@ impl Gh {
     }
 
     fn start(&self, dir: &Path, config: &[String], args: &[&str], input: &str) -> Result<String, String> {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = os::command(&self.program);
         cmd.current_dir(dir).args(args);
         for (k, v) in [
             ("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1"), ("GH_PAGER", "cat"),
@@ -163,9 +164,9 @@ impl Gh {
     }
 
     fn browse(&self, args: &[&str]) -> Res {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = os::command(&self.program);
         cmd.current_dir("/").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        cmd.own_group();
         let mut child = cmd.spawn().map_err(|e| format!("Couldn't start gh: {e}"))?;
         // The browser may stay open for days.
         thread::spawn(move || child.wait());
@@ -534,7 +535,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("dewim-github-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("ws")).unwrap();
-            let dir = fs::canonicalize(dir).unwrap();
+            let dir = os::canonicalize(dir).unwrap();
             let program = dir.join("gh");
             let script = r#"#!/bin/sh
 D="$(dirname "$0")"

@@ -2,12 +2,11 @@
 //! results.py saves them as plain files in the project's results folder. This
 //! finds them, and says where they are used and whether their code has changed.
 
-use crate::{desktop_app, files, latex, office::crypto, search, tool, trust, Json, Res};
+use crate::{desktop_app, files, latex, office::crypto, os, search, tool, trust, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Component, Path, PathBuf},
-    process::Command,
 };
 
 /// `import dewim` in the programs that Dewim runs.
@@ -64,8 +63,7 @@ pub fn python_path() -> Option<(&'static str, String)> {
 
 /// The folder with this version of the helper.
 fn helper_dir() -> Result<PathBuf, String> {
-    let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let data = absolute("XDG_DATA_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/share"))).ok_or("HOME is not set.")?;
+    let data = os::folder("XDG_DATA_HOME", ".local/share").ok_or("HOME is not set.")?;
     let dir = data.join("dewim/python");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for (name, code) in [("_dewim_results.py", HELPER), ("dewim.py", FIRST)] {
@@ -81,7 +79,7 @@ fn helper_dir() -> Result<PathBuf, String> {
 /// results.py, or else one in a folder directly below `root`.
 pub fn find(from: &Path, root: Option<&Path>) -> Option<PathBuf> {
     let results = |dir: &Path| Some(dir.join("results")).filter(|r| r.join("dewim.json").is_file());
-    let home = env::var_os("HOME").map(PathBuf::from);
+    let home = os::home();
     let above = from.ancestors().skip(1).take_while(|d| d.parent().is_some() && Some(*d) != home.as_deref());
     results(from).or_else(|| above.into_iter().find_map(results)).or_else(|| {
         let mut dirs: Vec<_> = fs::read_dir(root?).ok()?.flatten().map(|e| e.path()).collect();
@@ -111,7 +109,7 @@ pub fn load(folder: &Path) -> Result<Entries, String> {
 /// Make values.tex and the tables from dewim.json.
 fn build(folder: &Path) -> Result<(), String> {
     let python = desktop_app::find(&["python3"]).ok_or("Python isn't installed. Install it with: sudo pacman -S python")?;
-    let made = tool::run(Command::new(python).arg("-I").arg(helper_dir()?.join("_dewim_results.py")).arg(folder), "results", 20);
+    let made = tool::run(os::command(python).arg("-I").arg(helper_dir()?.join("_dewim_results.py")).arg(folder), "results", 20);
     made.map(|_| ()).map_err(|e| e.lines().last().unwrap_or("The results couldn't be written for LaTeX.").to_string())
 }
 
@@ -175,7 +173,7 @@ fn setup(path: &Path, folder: &Path, open: &Json) -> Res {
     let src = sources.first().map_or("", |(_, s)| s.as_str());
     let begin = src.lines().position(|l| latex::code(l).contains("\\begin{document}"));
     let begin = begin.ok_or("The main document has no \\begin{document}, so there is no place to load the results.")?;
-    let to = relative(main.parent().unwrap_or(Path::new("/")), &fs::canonicalize(folder).map_err(|e| e.to_string())?);
+    let to = relative(main.parent().unwrap_or(Path::new("/")), &os::canonicalize(folder).map_err(|e| e.to_string())?);
     // The document still builds before the first run, and without Dewim.
     let mut lines = "\\providecommand\\result[1]{\\textbf{[no result: \\texttt{\\detokenize{#1}}]}}\n".to_string();
     if to != "results/" {
@@ -318,11 +316,11 @@ mod tests {
             fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             fs::write(dir.join(f), body).unwrap();
         }
-        fs::canonicalize(dir).unwrap()
+        os::canonicalize(dir).unwrap()
     }
 
-    fn python(file: &Path) -> Command {
-        let mut c = Command::new("python3");
+    fn python(file: &Path) -> std::process::Command {
+        let mut c = os::command("python3");
         c.arg(file).current_dir(file.parent().unwrap()).envs(python_path()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }

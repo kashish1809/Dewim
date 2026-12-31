@@ -1,6 +1,7 @@
 //! Python: python.py does the work inside the project's own Python, with pytest
 //! if that has it and unittest if not.
 
+use crate::os;
 use super::*;
 use crate::jupyter;
 
@@ -25,14 +26,14 @@ fn project(root: &Path, file: &Path) -> PathBuf {
 }
 
 fn command(dir: &Path) -> Command {
-    let mut cmd = Command::new(jupyter::find_python(&dir.join("x.py")));
+    let mut cmd = os::command(jupyter::find_python(&dir.join("x.py")));
     cmd.args(["-c", BOOT, HELPER]).current_dir(dir).env("PYTHONIOENCODING", "utf-8").env("PYTHONUNBUFFERED", "1");
     cmd
 }
 
 /// The helper resolves links; this gives paths as the rest of Dewim writes them.
 fn as_opened(root: &Path) -> impl Fn(&Json) -> PathBuf {
-    let (root, real) = (root.to_owned(), fs::canonicalize(root).unwrap_or(root.to_owned()));
+    let (root, real) = (root.to_owned(), os::canonicalize(root).unwrap_or(root.to_owned()));
     move |path| {
         let path = PathBuf::from(path.as_str().unwrap_or(""));
         path.strip_prefix(&real).map(|rest| root.join(rest)).unwrap_or(path)

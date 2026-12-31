@@ -7,11 +7,10 @@
 //! the PDF in trusted folders only, as no filter can stop a formula from
 //! reading files. Elsewhere, and without LaTeX, LibreOffice makes it.
 
-use crate::{desktop_app, files, office, results, tool, trust, Json, Res};
+use crate::{desktop_app, files, office, os, results, tool, trust, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU32, Ordering},
@@ -89,7 +88,7 @@ fn export(a: &Json) -> Res {
         return Ok(obj! { "exists" => true });
     }
 
-    let root = a.get("root").as_str().and_then(|r| fs::canonicalize(r).ok());
+    let root = a.get("root").as_str().and_then(|r| os::canonicalize(r).ok());
     let trusted = path.parent().is_some_and(|d| trust::is_trusted(&d.to_string_lossy()));
     let stem = to.file_stem().unwrap_or_default().to_string_lossy();
     let (data, notes) = make(path, a.str_arg("text")?, format, &stem, a.get("code").as_bool() != Some(false), root, trusted)?;
@@ -101,7 +100,7 @@ fn export(a: &Json) -> Res {
 /// `code`: whether to keep the code of a notebook.
 fn make(path: &Path, text: &str, format: &str, stem: &str, code: bool, root: Option<PathBuf>, trusted: bool) -> Result<(Vec<u8>, Vec<String>), String> {
     let pandoc = desktop_app::find(&["pandoc"]).ok_or("Pandoc isn't installed. Install it with: sudo pacman -S --needed pandoc-cli")?;
-    let dir = path.parent().and_then(|d| fs::canonicalize(d).ok()).ok_or("The document's folder doesn't exist.")?;
+    let dir = path.parent().and_then(|d| os::canonicalize(d).ok()).ok_or("The document's folder doesn't exist.")?;
     let notebook = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"));
     let results = if notebook { None } else { results::find(&dir, root.as_deref()) };
     let mut x = Export {
@@ -128,7 +127,7 @@ fn private_folder() -> Result<PathBuf, String> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = env::temp_dir().join(format!("dewim-export-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     // Fails if the name is taken, so nobody else can own it.
-    fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    os::new_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }
 
@@ -384,7 +383,7 @@ fn image_kind(data: &[u8]) -> Option<&'static str> {
 impl Export {
     /// Pandoc with a limit on its memory: one line of HTML can ask for a table of any size.
     fn pandoc(&self) -> Command {
-        let mut cmd = Command::new(&self.pandoc);
+        let mut cmd = os::command(&self.pandoc);
         cmd.args(["+RTS", "-M2G", "-RTS"]);
         cmd
     }
@@ -546,7 +545,7 @@ impl Export {
                 Some((folder, r)) if results::kind(&r) == "figure" => {
                     let kinds: &[&str] = if target == Target::Latex { &["pdf", "png", "jpg", "jpeg", "svg"] } else { &["png", "jpg", "jpeg", "svg", "pdf"] };
                     // A link in the results folder can lead out of it.
-                    let own = |p: &PathBuf| self.trusted || matches!((fs::canonicalize(p), fs::canonicalize(&folder)), (Ok(p), Ok(f)) if p.starts_with(&f));
+                    let own = |p: &PathBuf| self.trusted || matches!((os::canonicalize(p), os::canonicalize(&folder)), (Ok(p), Ok(f)) if p.starts_with(&f));
                     match results::image(&folder, &r, kinds).filter(own) {
                         Some(file) => out.extend(self.picture(&file, no_attr(), Json::Arr(vec![]), name, target)?),
                         None => out.push(strong(format!("[no image for {name}]"))),
@@ -587,7 +586,7 @@ impl Export {
         }
         let exact = self.dir.join(url);
         let path = if exact.is_file() { exact } else { self.dir.join(percent_decoded(url.split(['?', '#']).next().unwrap_or(url))) };
-        let allowed = fs::canonicalize(&path).ok().filter(|p| self.trusted || p.starts_with(&self.base));
+        let allowed = os::canonicalize(&path).ok().filter(|p| self.trusted || p.starts_with(&self.base));
         match allowed {
             Some(path) => self.picture(&path, attr, alt, url, target),
             None if path.is_file() => {
@@ -635,7 +634,7 @@ impl Export {
                 self.notes.insert(format!("Some images need another program. Install it with: sudo pacman -S --needed {package}"));
                 return Ok(vec![strong(format!("[This image needs {package}: {name}]"))]);
             };
-            let mut cmd = Command::new(program);
+            let mut cmd = os::command(program);
             match kind {
                 "svg" => cmd.args(["-f", to, "-z", if to == "png" { "2" } else { "1" }, "-o"]).arg(&made).arg(&file),
                 "pdf" => cmd.args(["-png", "-singlefile", "-r", "192"]).arg(&file).arg(made.with_extension("")),
@@ -757,7 +756,7 @@ impl Export {
 
     /// A file that the front matter names, if it may be read.
     fn own_file(&mut self, name: &str) -> Option<PathBuf> {
-        let path = fs::canonicalize(self.dir.join(name)).ok().filter(|p| p.is_file() && (self.trusted || p.starts_with(&self.base)));
+        let path = os::canonicalize(self.dir.join(name)).ok().filter(|p| p.is_file() && (self.trusted || p.starts_with(&self.base)));
         if path.is_none() {
             self.notes.insert(format!("{name}, named at the top of the document, can't be used."));
         }
@@ -814,7 +813,7 @@ impl Export {
         let pdf = tex.with_extension("pdf");
         let mut log = String::new();
         for _ in 0..4 {
-            let mut cmd = Command::new(xelatex);
+            let mut cmd = os::command(xelatex);
             cmd.args(["-interaction=nonstopmode", "-no-shell-escape", "doc.tex"])
                 // Files that raw LaTeX in the document asks for are beside the document.
                 .env("TEXINPUTS", format!(".:{}:", self.dir.display()))

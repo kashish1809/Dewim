@@ -2,7 +2,7 @@
 //! .dewim/commands.json, and those found in package.json, Makefiles, Cargo.toml
 //! and VS Code's tasks.json. They run in a terminal (src/commands.ts, pty.rs).
 
-use crate::{files, ssh, trust, Json, Res};
+use crate::{files, os, ssh, trust, Json, Res};
 use std::{collections::BTreeMap, env, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
 
 /// Two saves at once must not overwrite each other's change.
@@ -29,7 +29,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 }
 
 fn root(a: &Json) -> Result<PathBuf, String> {
-    fs::canonicalize(a.str_arg("root")?).map_err(|e| e.to_string())
+    os::canonicalize(a.str_arg("root")?).map_err(|e| e.to_string())
 }
 
 /// {cmd, cwd, env, compiled_ms, log}, as run.prepare gives it. The command line is
@@ -43,7 +43,7 @@ fn prepare(a: &Json) -> Res {
             }
             PathBuf::from(root)
         }
-        None => env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set.")?,
+        None => os::home().ok_or("HOME is not set.")?,
     };
     let line = a.str_arg("command")?;
     let folder = a.get("folder").as_str().unwrap_or("");
@@ -344,7 +344,7 @@ fn fill(root: &Path, text: &str) -> Option<String> {
             "pathSeparator" | "/" => "/".into(),
             // These would be this computer's.
             name if far && (name == "userHome" || name.starts_with("env:")) => return None,
-            "userHome" => env::var("HOME").ok()?,
+            "userHome" => os::path_text(&os::home()?),
             name => env::var(name.strip_prefix("env:")?).unwrap_or_default(),
         };
         rest = &rest[end + 1..];
@@ -406,7 +406,7 @@ mod tests {
         let dir = env::temp_dir().join(format!("dewim commands-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        fs::canonicalize(dir).unwrap()
+        os::canonicalize(dir).unwrap()
     }
 
     /// "from: name = command" of everything found.

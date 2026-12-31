@@ -2,6 +2,7 @@
 //! listing them builds nothing. They run with `cargo test`, whose output is parsed as
 //! text, because its machine-readable form only exists in nightly Rust.
 
+use crate::os;
 use super::source::{is_word, mask, Language, Lines};
 use super::*;
 use crate::run::program as installed;
@@ -80,14 +81,14 @@ fn workspace(root: &Path, dir: &Path) -> Option<PathBuf> {
 }
 
 fn metadata(dir: &Path) -> Result<Json, String> {
-    let mut cmd = Command::new(installed(&["cargo"])?);
+    let mut cmd = os::command(installed(&["cargo"])?);
     cmd.args(["metadata", "--no-deps", "--format-version", "1"]).current_dir(dir).env("CARGO_TERM_COLOR", "never");
     let (code, out, _) = look(&mut cmd, "")?;
     let json = out.lines().find(|l| l.starts_with('{'));
     match (code, json) {
         (Some(0), Some(json)) => {
             // cargo resolves links; Dewim's paths are those the user opened.
-            let real = fs::canonicalize(dir).map_err(|e| e.to_string())?;
+            let real = os::canonicalize(dir).map_err(|e| e.to_string())?;
             let (real, shown) = (Json::from(&*real.to_string_lossy()).to_string(), Json::from(&*dir.to_string_lossy()).to_string());
             let inner = |s: &str| s[1..s.len() - 1].to_owned();
             Json::parse(&if real == shown { json.to_owned() } else { json.replace(&inner(&real), &inner(&shown)) })
@@ -353,7 +354,7 @@ pub fn run(run: &Run, dir: &Path, wanted: Items) -> Result<(), String> {
         }
     }
     for args in commands {
-        let mut cmd = Command::new(&cargo);
+        let mut cmd = os::command(&cargo);
         cmd.args(&args).current_dir(dir).env("CARGO_TERM_COLOR", "never").env("CARGO_TERM_PROGRESS_WHEN", "never");
         run.show(&format!("$ cargo {}\n", args.join(" ")));
         let mut reader = Reader::new(&p, dir);

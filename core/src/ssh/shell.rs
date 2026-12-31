@@ -30,7 +30,6 @@ pub fn login_shell(script: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     const NASTY: &[&str] = &["plain", "", " two  words ", "it's \"quoted\"", "$(touch x) `id` $HOME", "-n", "a\\b\\0101\\n", "ünï€😀", "!x %s %% #", "line\nbreak\n", "~;&|<>*?[a]{b,c}"];
 
@@ -41,7 +40,7 @@ mod tests {
         let mut tried = 0;
         for shell in ["sh", "dash", "bash", "zsh", "fish", "tcsh"] {
             for line in [any_shell(&script), login_shell(&script)] {
-                let Ok(out) = Command::new(shell).arg("-c").arg(line).env("SHELL", "/bin/sh").output() else { continue };
+                let Ok(out) = crate::os::command(shell).arg("-c").arg(line).env("SHELL", "/bin/sh").output() else { continue };
                 assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{shell}: {}", String::from_utf8_lossy(&out.stderr));
                 tried += 1;
             }

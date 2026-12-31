@@ -1,6 +1,6 @@
 //! LaTeX: build with latexmk, read the log, and SyncTeX jumps in both directions.
 
-use crate::{Json, Res};
+use crate::{os::{self, Start}, Json, Res};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -61,9 +61,9 @@ fn start_error(prog: &str, package: &str, e: std::io::Error) -> String {
 /// that folder, so opening a stranger's project could run code: only the
 /// user's own rc file is read.
 fn latexmk(root: &Path) -> Command {
-    let mut c = Command::new("latexmk");
+    let mut c = os::command("latexmk");
     c.arg("-norc");
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = os::home() {
         let rc = [home.join(".config/latexmk/latexmkrc"), home.join(".latexmkrc")];
         if let Some(rc) = rc.iter().find(|p| p.is_file()) {
             c.arg("-r").arg(rc);
@@ -94,8 +94,7 @@ fn build(path: &str, engine: &str) -> Res {
         .env("max_print_line", "10000")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.own_group();
 
     let mut child = {
         let mut running = builds();
@@ -183,22 +182,11 @@ fn cancel(path: Option<&str>) -> Res {
     let mut stopped = 0;
     for (_, r) in builds().iter_mut().filter(|(k, _)| root.as_ref().is_none_or(|r| r == *k)) {
         r.cancelled = true;
-        kill_group(r.pid);
+        os::kill_tree(r.pid); // the whole group, so pdflatex stops with latexmk
         stopped += 1;
     }
     Ok(stopped.into())
 }
-
-#[cfg(unix)]
-fn kill_group(pid: u32) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    // Negative: the whole group, so pdflatex stops with latexmk.
-    unsafe { kill(-(pid as i32), 9) };
-}
-#[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
 
 /// Not .bbl: some projects come with one and no .bib file to rebuild it from.
 const GENERATED: &[&str] = &[
@@ -233,7 +221,7 @@ fn clean(path: &str) -> Res {
 // ---------- Main document ----------
 
 pub(crate) fn find_root(path: &Path) -> Result<PathBuf, String> {
-    let start = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let start = os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut file = start.clone();
     let mut seen = HashSet::new();
     while seen.insert(file.clone()) {
@@ -241,8 +229,8 @@ pub(crate) fn find_root(path: &Path) -> Result<PathBuf, String> {
         let dir = file.parent().unwrap_or(Path::new("/")).to_path_buf();
         if let Some(root) = src.lines().take(30).find_map(magic_root) {
             let p = dir.join(root);
-            return fs::canonicalize(&p)
-                .or_else(|_| fs::canonicalize(with_tex(&p)))
+            return os::canonicalize(&p)
+                .or_else(|_| os::canonicalize(with_tex(&p)))
                 .map_err(|_| format!("The main document {root}, named in {}, does not exist.", file.display()));
         }
         if has_class(&src) {
@@ -311,7 +299,7 @@ fn includes(src: &str, dir: &Path, target: &Path) -> bool {
                 // Paths are relative to the main document, which may be one folder up.
                 let up = dir.parent().map(|d| d.join(name.trim()));
                 [Some(p), up].into_iter().flatten().any(|p| {
-                    [with_tex(&p), p].iter().any(|p| fs::canonicalize(p).is_ok_and(|p| p == target))
+                    [with_tex(&p), p].iter().any(|p| os::canonicalize(p).is_ok_and(|p| p == target))
                 })
             })
         })
@@ -546,7 +534,7 @@ fn clean_path(p: &Path) -> PathBuf {
 /// Words in the whole document that `path` belongs to.
 fn word_count(path: &str) -> Res {
     let root = find_root(Path::new(path))?;
-    let mut child = Command::new("texcount")
+    let mut child = os::command("texcount")
         .args(["-inc", "-total", "-q", "-utf8"])
         .arg(dot_name(&root))
         .current_dir(root.parent().unwrap_or(Path::new("/")))
@@ -587,7 +575,7 @@ fn synctex(mode: &str, args: &[(&str, String)], pdf: &Path) -> Result<String, St
     if !["synctex.gz", "synctex"].iter().any(|e| pdf.with_extension(e).is_file()) {
         return Err("There is no SyncTeX data for this PDF. Build the document first.".into());
     }
-    let mut c = Command::new("synctex");
+    let mut c = os::command("synctex");
     c.arg(mode).stdin(Stdio::null()).current_dir(pdf.parent().unwrap_or(Path::new("/")));
     for (flag, value) in args {
         c.arg(flag).arg(value);
@@ -602,7 +590,7 @@ fn field<'a>(out: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn forward(tex: &str, line: i64, col: i64, pdf: &str) -> Res {
-    let abs = |p: &str| fs::canonicalize(p).map_err(|e| format!("{p}: {e}"));
+    let abs = |p: &str| os::canonicalize(p).map_err(|e| format!("{p}: {e}"));
     let (tex, pdf) = (abs(tex)?, abs(pdf)?);
     let out = synctex("view", &[("-i", format!("{line}:{col}:{}", tex.display())), ("-o", text(&pdf))], &pdf)?;
     let num = |k| field(&out, k).and_then(|v| v.parse::<f64>().ok());
@@ -616,7 +604,7 @@ fn forward(tex: &str, line: i64, col: i64, pdf: &str) -> Res {
 }
 
 fn inverse(pdf: &str, page: i64, x: f64, y: f64) -> Res {
-    let pdf = fs::canonicalize(pdf).map_err(|e| format!("{pdf}: {e}"))?;
+    let pdf = os::canonicalize(pdf).map_err(|e| format!("{pdf}: {e}"))?;
     let out = synctex("edit", &[("-o", format!("{page}:{x:.2}:{y:.2}:{}", pdf.display()))], &pdf)?;
     match (field(&out, "Input"), field(&out, "Line").and_then(|l| l.parse::<i64>().ok())) {
         (Some(file), Some(line)) => {
@@ -639,7 +627,7 @@ mod tests {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, body).unwrap();
         }
-        fs::canonicalize(dir).unwrap()
+        os::canonicalize(dir).unwrap()
     }
 
     #[test]
@@ -660,7 +648,7 @@ mod tests {
 
     #[test]
     fn builds_jumps_and_cleans() {
-        if Command::new("latexmk").arg("-v").output().is_err() {
+        if os::command("latexmk").arg("-v").output().is_err() {
             return;
         }
         let d = project("build", &[
@@ -733,7 +721,7 @@ mod tests {
 
     #[test]
     fn stops_a_build_that_never_ends() {
-        if Command::new("latexmk").arg("-v").output().is_err() {
+        if os::command("latexmk").arg("-v").output().is_err() {
             return;
         }
         let d = project("loop", &[("a.tex", "\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}")]);

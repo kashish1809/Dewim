@@ -444,7 +444,7 @@ mod imp {
             let mut missed = vec![];
             for file in &files {
                 // A link changes when it is replaced and when the file it leads to changes.
-                let real = fs::canonicalize(file).ok().filter(|r| r != file);
+                let real = crate::os::canonicalize(file).ok().filter(|r| r != file);
                 let mut ok = true;
                 for path in [Some(file), real.as_ref()].into_iter().flatten() {
                     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { continue };

@@ -8,12 +8,11 @@ mod python;
 mod rust;
 mod source;
 
-use crate::{files, trust, Json, Res};
+use crate::{files, os::{self, Start}, trust, Json, Res};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -87,8 +86,8 @@ static RUN: Mutex<Option<Arc<Run>>> = Mutex::new(None);
 /// Process groups that are looking for tests.
 static FINDING: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
+#[cfg(unix)]
 extern "C" {
-    fn kill(pid: i32, signal: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
     fn waitid(kind: i32, id: u32, info: *mut [u64; 16], options: i32) -> i32;
 }
@@ -164,8 +163,7 @@ pub fn shutdown() {
         run.signal(9);
     }
     for group in lock(&FINDING).iter().flatten() {
-        // Safe: only signals groups made here, which leave the list before they are reaped.
-        unsafe { kill(-group, 9) };
+        os::kill_tree(*group as u32); // they leave the list before they are waited for
     }
 }
 
@@ -312,8 +310,8 @@ enum Said {
 impl Run {
     fn signal(&self, signal: i32) {
         if let Some(group) = *lock(&self.group) {
-            // Safe: only signals the group made for this run, which is not reaped while it is set.
-            unsafe { kill(-group, signal) };
+            // It isn't waited for while it is set.
+            if signal == 9 { os::kill_tree(group as u32) } else { os::end_tree(group as u32) }
         }
     }
 
@@ -355,7 +353,7 @@ impl Run {
             *now = group;
             // Stopped just before it started.
             if let (Some(group), true) = (group, self.stopped.load(SeqCst)) {
-                unsafe { kill(-group, 9) };
+                os::kill_tree(group as u32);
             }
         };
         let code = program(cmd, input, None, &set, &mut |s| {
@@ -394,21 +392,27 @@ fn look(cmd: &mut Command, input: &str) -> Result<(Option<i32>, String, Vec<Json
     Ok((code, out, notes))
 }
 
+#[cfg(not(unix))]
+fn program(cmd: &mut Command, _: &str, _: Option<Duration>, _: &dyn Fn(Option<i32>), _: &mut dyn FnMut(Said)) -> Result<Option<i32>, String> {
+    Err(format!("{} can't be run for tests on this system yet.", cmd_name(cmd)))
+}
+
 /// Runs `cmd` in a process group of its own. Standard output and errors come as one
 /// stream, in the order they were written. The helper's messages come through a pipe
 /// whose number is in DEWIM_TEST_FD, so that nothing a test prints can be taken for one.
 /// `set` is told the group while it can be signalled.
+#[cfg(unix)]
 fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn(Option<i32>), said: &mut dyn FnMut(Said)) -> Result<Option<i32>, String> {
     let broken = |e: std::io::Error| format!("Couldn't start {}: {e}", cmd_name(cmd));
     let (out, out_end) = std::io::pipe().map_err(broken)?;
     let (notes, notes_end) = std::io::pipe().map_err(broken)?;
-    let fd = notes_end.as_raw_fd();
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&notes_end);
     let name = cmd_name(cmd);
-    cmd.stdin(Stdio::piped()).stdout(out_end.try_clone().map_err(|e| e.to_string())?).stderr(out_end).process_group(0)
+    cmd.stdin(Stdio::piped()).stdout(out_end.try_clone().map_err(|e| e.to_string())?).stderr(out_end).own_group()
         .env("DEWIM_TEST_FD", fd.to_string()).env("NO_COLOR", "1").env_remove("FORCE_COLOR");
     // Safe: fcntl may be called between fork and exec. It keeps this one pipe open in the program.
     unsafe {
-        cmd.pre_exec(move || if fcntl(fd, 2, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        std::os::unix::process::CommandExt::pre_exec(cmd, move || if fcntl(fd, 2, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
     }
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("{name} isn't installed."),
@@ -434,7 +438,7 @@ fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn
         // unreaped, so that its number still means its group.
         while unsafe { waitid(1, pid as u32, &mut [0; 16], 4 | 0x0100_0000) } != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
         // What it left running would keep the pipes open.
-        unsafe { kill(-pid, 9) };
+        os::kill_tree(pid as u32);
         let _ = ended.send(());
     });
 
@@ -456,7 +460,7 @@ fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn
         }
         if !late && over.is_none() && limit.is_some_and(|l| start.elapsed() > l) {
             late = true;
-            unsafe { kill(-pid, 9) };
+            os::kill_tree(pid as u32);
         }
     }
     if over.is_none() {
@@ -527,7 +531,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dewim tests-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let dir = fs::canonicalize(dir).unwrap();
+        let dir = os::canonicalize(dir).unwrap();
         for (path, text) in files {
             fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
             fs::write(dir.join(path), text).unwrap();
@@ -637,10 +641,10 @@ class SetUp(unittest.TestCase):
         }
         if !pytest {
             // An environment of its own, without pytest.
-            let made = Command::new("python3").args(["-m", "venv", "--without-pip"]).arg(dir.join(".venv")).status();
+            let made = os::command("python3").args(["-m", "venv", "--without-pip"]).arg(dir.join(".venv")).status();
             return made.is_ok_and(|s| s.success());
         }
-        Command::new("python3").args(["-c", "import pytest"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        os::command("python3").args(["-c", "import pytest"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     }
 
     #[test]
@@ -899,7 +903,7 @@ const s = "test('string', () => {})";
             other.stop();
         });
         // One child ignores the polite request, and holds the pipes.
-        let mut cmd = Command::new("sh");
+        let mut cmd = os::command("sh");
         cmd.args(["-c", "(trap '' TERM; sleep 60) & echo started; wait"]);
         let mut said = String::new();
         run.program(&mut cmd, "", false, |s| if let Said::Line(l) = s { said += &l }).unwrap();
@@ -908,10 +912,10 @@ const s = "test('string', () => {})";
         // Much output, no last newline, and a program that isn't there.
         let run = Run { id: 2, group: Mutex::new(None), stopped: AtomicBool::new(false), shown: Mutex::new(0) };
         let mut n = 0;
-        let mut cmd = Command::new("sh");
+        let mut cmd = os::command("sh");
         cmd.args(["-c", "head -c 3000000 /dev/zero | tr '\\0' x; printf 'é'; exit 3"]);
         assert_eq!(run.program(&mut cmd, "", false, |s| if let Said::Line(l) = s { n += l.len() }).unwrap(), Some(3));
         assert_eq!(n, 3_000_002);
-        assert!(run.program(&mut Command::new("/no/such-program"), "", false, |_| {}).unwrap_err().contains("such-program isn't installed"));
+        assert!(run.program(&mut os::command("/no/such-program"), "", false, |_| {}).unwrap_err().contains("such-program isn't installed"));
     }
 }

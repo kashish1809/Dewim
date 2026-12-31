@@ -11,13 +11,12 @@ mod config;
 mod monitor;
 pub(crate) mod shell;
 
-use crate::{desktop_app, emit, git, settings, Json, Res};
+use crate::{desktop_app, emit, git, os, Json, Res};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fmt,
     fs::{self, File},
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -43,7 +42,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {
-        "hosts" => Ok(config::hosts(&settings::home("HOME", "")?).into()),
+        "hosts" => Ok(config::hosts(&os::home().ok_or("HOME is not set.")?).into()),
         "connect" => connect(a.str_arg("host")?),
         "disconnect" => {
             let host = Host::parse(a.str_arg("host")?)?.to_string();
@@ -136,7 +135,7 @@ fn base() -> Result<&'static Path, String> {
     static BASE: OnceLock<Option<PathBuf>> = OnceLock::new();
     let dir = BASE.get_or_init(|| {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute())?;
-        Some(fs::canonicalize(dir).ok()?.join("dewim/ssh"))
+        Some(os::canonicalize(dir).ok()?.join("dewim/ssh"))
     });
     let dir = dir.as_deref().ok_or("XDG_RUNTIME_DIR isn't set, so Dewim has no private place for the files of another computer.")?;
     // sshfs would need these escaped twice.
@@ -274,7 +273,7 @@ impl Place {
 
     /// Run a script of Dewim's own over there; `$1` and so on are `args`.
     pub fn run(&self, script: &str, args: &[&str], secs: u64) -> Result<Vec<u8>, String> {
-        let (cmd, _turn) = self.wrap(Command::new("sh").args(["-c", script, "sh"]).args(args))?;
+        let (cmd, _turn) = self.wrap(os::command("sh").args(["-c", script, "sh"]).args(args))?;
         match git::run_program(cmd, b"", Duration::from_secs(secs), |_| {}).map_err(|e| e.to_string())? {
             Some(out) if out.status.success() => Ok(out.stdout),
             Some(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
@@ -392,7 +391,7 @@ fn connect(host: &str) -> Res {
     if desktop_app::find(&["ssh"]).is_none() || desktop_app::find(&["sshfs"]).is_none() || fusermount().is_none() {
         return Err("Opening a folder on another computer needs ssh and sshfs. Install them with: sudo pacman -S --needed openssh sshfs".into());
     }
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(base).map_err(|e| format!("Couldn't create {}: {e}", base.display()))?;
+    os::private_dir(base).map_err(|e| format!("Couldn't create {}: {e}", base.display()))?;
     let conn = lock(&CONNS).entry(host.to_string()).or_insert_with(|| Arc::new(Conn::new(base, host))).clone();
     let _one = lock(&conn.connecting);
     conn.open()
@@ -467,7 +466,7 @@ impl Conn {
 
     /// ssh over the shared connection. It never asks anything.
     fn ssh(&self, options: &[&str]) -> Command {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = os::command("ssh");
         cmd.args(self.options("no")).args(self.target()).args(["-oBatchMode=yes", "-oLogLevel=ERROR", "-oClearAllForwardings=yes"]).args(options);
         cmd.env("SSH_ASKPASS_REQUIRE", "never");
         cmd
@@ -493,7 +492,7 @@ impl Conn {
     fn hello(&self) -> Result<(String, bool), Refused> {
         const LOOK: &str = "printf '\\ndewim-home=%s\\n' \"$HOME\"; if command -v rg >/dev/null 2>&1; then echo dewim-rg; fi";
         let host = &self.host;
-        let mut cmd = Command::new("ssh");
+        let mut cmd = os::command("ssh");
         // It ends by itself a minute after the last use, should Dewim crash.
         cmd.args(self.options("auto")).args(["-oControlPersist=60", "-oBatchMode=yes", "-oLogLevel=ERROR"]).args(self.target());
         cmd.args(["-T", "--", &host.name, &shell::any_shell(LOOK)]).env("SSH_ASKPASS_REQUIRE", "never").current_dir("/");
@@ -524,11 +523,11 @@ impl Conn {
             unmount(&self.mount);
         }
         let fail = |e: String| format!("Couldn't show the files of {}: {e}", self.host);
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.mount).map_err(|e| fail(e.to_string()))?;
+        os::private_dir(&self.mount).map_err(|e| fail(e.to_string()))?;
         let mut ssh = vec!["ssh".to_owned()];
         ssh.extend(self.options("no"));
         ssh.extend(["-oBatchMode=yes", "-oLogLevel=ERROR"].map(String::from));
-        let mut cmd = Command::new("sshfs");
+        let mut cmd = os::command("sshfs");
         // A short cache, or changes made over there would show up late.
         cmd.args(["-o", "reconnect,transform_symlinks,idmap=user,dcache_timeout=1", "-o", &format!("ssh_command={}", ssh.join(" "))]);
         if let Some(port) = self.host.port {
@@ -640,7 +639,7 @@ fn unmount(dir: &Path) {
             break;
         }
         let Some(program) = fusermount() else { return };
-        let mut cmd = Command::new(program);
+        let mut cmd = os::command(program);
         cmd.arg(option).arg(dir).current_dir("/");
         let _ = git::run_program(cmd, b"", Duration::from_secs(5), |_| {});
     }
