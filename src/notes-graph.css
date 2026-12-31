@@ -1,0 +1,7 @@
+.notes-graph { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.notes-graph .bar input[type="search"] { flex: 0 1 220px; min-width: 90px; }
+.notes-graph .bar select { flex: 0 1 160px; min-width: 70px; }
+.notes-graph-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; color: var(--soft); cursor: pointer; }
+.notes-graph-note { flex: 1; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
+.notes-graph-main { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg); }
+.notes-graph-main canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
