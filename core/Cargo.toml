@@ -1,6 +1,6 @@
 [package]
 name = "dewim-core"
-version = "0.3.0"
+version = "0.3.1"
 description = "Dewim's backend: everything except the window. Standard library only."
 edition = "2021"
 license = "AGPL-3.0-or-later"

@@ -1,5 +1,25 @@
 # Changes
 
+## 0.3.1
+
+Dewim now updates itself from its GitHub releases.
+
+### Download
+
+| System | File | Install |
+|---|---|---|
+| CachyOS, Arch, Manjaro | `dewim-0.3.1-1-x86_64.pkg.tar.zst` | `sudo pacman -U dewim-0.3.1-1-x86_64.pkg.tar.zst` |
+| Debian, Ubuntu | `Dewim_0.3.1_amd64.deb` | `sudo apt install ./Dewim_0.3.1_amd64.deb` |
+| Any Linux | `Dewim_0.3.1_amd64.AppImage` | `chmod +x Dewim_0.3.1_amd64.AppImage && ./Dewim_0.3.1_amd64.AppImage` |
+
+Install this version by hand once, from this page. Later versions update themselves.
+
+### What's new
+
+- **Updates**: Dewim looks for a new version soon after it starts and once a day, downloads it, and offers it in the status bar. Installing the Arch or Debian package asks for your password; the AppImage replaces itself. **Restart** starts the new version. An update is used only if it is signed with Dewim's key and names its version. Turn it off with **Settings > Update automatically**, which is on at first
+- **Settings** is three groups, General, Editor and More, without the hint lines under each setting
+- **Less memory**: with a large file open, the editor page uses about 40 to 60 MB less. Its JavaScript heap now grows by a quarter instead of doubling before it collects garbage
+
 ## 0.3.0
 
 The first release of Dewim: one editor for code, LaTeX, notebooks and office documents, for Linux.

@@ -4,7 +4,7 @@
 # DEWIM_SOURCE=tag makepkg -sif    downloads and builds the release tag v$pkgver instead
 
 pkgname=dewim
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='Editor for code, LaTeX, notebooks and office documents'
 arch=(x86_64 aarch64)
