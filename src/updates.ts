@@ -35,6 +35,8 @@ let app: App;
 let state: State = { is: "idle" };
 let running = "";
 let support: Promise<Support>;
+/** The check that is running, which a check asked for meanwhile waits for. */
+let pending: Promise<void> | null = null;
 const shown = new Set<() => void>();
 const button = h("button", { id: "status-update", hidden: true, onclick: () => (state.is === "installed" ? restart() : install()) });
 
@@ -50,14 +52,25 @@ function set(next: State) {
 
 /** Looks for a newer version and downloads it. Only a check that was asked for says what went wrong. */
 async function check(asked: boolean): Promise<void> {
-  if (["checking", "downloading", "installing", "installed"].includes(state.is)) return;
+  if (pending) {
+    await pending;
+    if (asked && !isVisible()) app.toast(summary());
+    return;
+  }
+  if (["installing", "installed"].includes(state.is)) return;
+  pending = look(asked).finally(() => (pending = null));
+  return pending;
+}
+
+async function look(asked: boolean): Promise<void> {
+  const before = state;
   set({ is: "checking" });
   try {
     const found = await invoke<Found | null>("update_fetch");
     if (!found) set({ is: "current" });
     else if (!found.ready) set({ is: "available", version: found.version });
     else {
-      const fresh = state.is !== "ready";
+      const fresh = before.is !== "ready" || before.version !== found.version;
       set({ is: "ready", version: found.version });
       if (fresh && !asked) app.toast(`Dewim ${found.version} is ready. Install it from the status bar.`);
     }
@@ -65,7 +78,8 @@ async function check(asked: boolean): Promise<void> {
   } catch (err) {
     if (!asked) {
       console.warn(`Looking for updates: ${message(err)}`);
-      return set({ is: "idle" });
+      // A download that is ready stays offered; a message from an earlier check stays too.
+      return set(before);
     }
     set({ is: "failed", message: message(err) });
     if (!isVisible()) app.toast(message(err), "error");
@@ -137,8 +151,13 @@ function row(): HTMLElement {
   };
   // The page is made again each time it opens, so a row that is gone stops listening.
   const follow = () => (el.isConnected ? draw() : shown.delete(follow));
+  // Rows of pages closed since the last change of state stop listening now.
+  for (const other of [...shown]) other();
   shown.add(follow);
-  support.then((s) => (asksPassword = s.asksPassword), () => {});
+  support.then((s) => {
+    asksPassword = s.asksPassword;
+    draw();
+  }, () => {});
   draw();
   return el;
 }

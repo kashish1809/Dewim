@@ -1,16 +1,18 @@
 //! Updates from Dewim's GitHub releases. Tauri's updater reads `latest.json` from the newest
 //! release and checks what it downloads against the public key in `tauri.conf.json`, which
 //! also binds the signature to the version, so an old release can't be passed off as new.
-//! The Arch package is installed with pacman; the AppImage and the .deb by the updater.
+//! The AppImage is replaced by the updater. The Arch and Debian packages are installed as
+//! root by pacman or dpkg, from a copy that root writes itself (see `install_as_root`).
 
 use serde::Serialize;
 use std::{
     env, fs,
-    path::Path,
+    io::Write,
+    process::{Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tauri::{utils::config::BundleType, AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{async_runtime, utils::config::BundleType, AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 /// Written by the Arch package (packaging/PKGBUILD). pacman owns such a copy, so its updates
@@ -83,6 +85,8 @@ pub struct Found {
 /// The update that was downloaded, and when a restart was asked for.
 #[derive(Default)]
 pub struct Updates {
+    /// Held while a check, download or install runs, so that they take turns.
+    busy: async_runtime::Mutex<()>,
     ready: Mutex<Option<(Update, Vec<u8>)>>,
     restart: Mutex<Option<Instant>>,
 }
@@ -97,12 +101,13 @@ pub fn update_support() -> Support {
 /// this is the newest. Progress goes out as "update-progress" events.
 #[tauri::command]
 pub async fn update_fetch(app: AppHandle, state: State<'_, Updates>) -> Result<Option<Found>, String> {
+    let _turn = state.busy.lock().await;
     let kind = Kind::current();
     let mut builder = app.updater_builder().timeout(Duration::from_secs(30));
     if let Some(target) = kind.target() {
         builder = builder.target(target);
     }
-    let Some(update) = builder.build().map_err(explain)?.check().await.map_err(explain)? else {
+    let Some(mut update) = builder.build().map_err(explain)?.check().await.map_err(explain)? else {
         *state.ready.lock().unwrap() = None;
         return Ok(None);
     };
@@ -113,6 +118,8 @@ pub async fn update_fetch(app: AppHandle, state: State<'_, Updates>) -> Result<O
     if state.ready.lock().unwrap().as_ref().is_some_and(|(u, _)| u.version == update.version) {
         return Ok(Some(found(true)));
     }
+    // The 30 seconds were for the check: a package takes longer on a slow line.
+    update.timeout = None;
     let mut done = 0u64;
     // The download fails unless its signature is good.
     let bytes = update
@@ -133,6 +140,7 @@ pub async fn update_fetch(app: AppHandle, state: State<'_, Updates>) -> Result<O
 /// Installs the downloaded update. It takes effect when Dewim starts again.
 #[tauri::command]
 pub async fn update_install(state: State<'_, Updates>) -> Result<String, String> {
+    let _turn = state.busy.lock().await;
     let Some((update, bytes)) = state.ready.lock().unwrap().take() else {
         return Err("There's no downloaded update to install. Check for updates first.".into());
     };
@@ -140,7 +148,8 @@ pub async fn update_install(state: State<'_, Updates>) -> Result<String, String>
     let kind = Kind::current();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let done = match kind {
-            Kind::Pacman => install_pacman(&update.version, &bytes),
+            Kind::Pacman => install_as_root(&bytes, &package_name(&update.version), &["pacman", "-U", "--noconfirm"]),
+            Kind::Deb => install_as_root(&bytes, "dewim.deb", &["dpkg", "-i"]),
             _ => update.install(&bytes).map_err(explain),
         };
         (done, update, bytes)
@@ -151,7 +160,7 @@ pub async fn update_install(state: State<'_, Updates>) -> Result<String, String>
         (Ok(()), ..) => Ok(version),
         // Kept, so that "Install" can be pressed again.
         (Err(e), update, bytes) => {
-            *state.ready.lock().unwrap() = Some((update, bytes));
+            state.ready.lock().unwrap().get_or_insert((update, bytes));
             Err(e)
         }
     }
@@ -173,34 +182,33 @@ pub fn restart_asked<R: Runtime>(app: &AppHandle<R>) -> bool {
         .is_some_and(|at| at.elapsed() < RESTART_WITHIN)
 }
 
-/// Writes the package where pacman can read it and installs it with `pkexec pacman -U`,
-/// which asks for the password.
-fn install_pacman(version: &str, bytes: &[u8]) -> Result<(), String> {
-    // A new folder that only this user can open, removed when this returns.
-    let dir = tempfile::Builder::new().prefix("dewim-update").tempdir().map_err(|e| format!("Couldn't save the update: {e}"))?;
-    let package = dir.path().join(package_name(version));
-    fs::write(&package, bytes).map_err(|e| format!("Couldn't save the update: {e}"))?;
-    run_pkexec(&package)
-}
-
-fn run_pkexec(package: &Path) -> Result<(), String> {
-    let out = std::process::Command::new("pkexec")
-        .args(["pacman", "-U", "--noconfirm"])
-        .arg(package)
-        .stdin(std::process::Stdio::null())
-        .output();
-    let out = match out {
-        Ok(out) => out,
+/// Installs the checked package with `program`, as root through pkexec, which asks for the
+/// password. Root writes the bytes into a folder of its own, so no program of the user's can
+/// swap the file while the password prompt is open.
+fn install_as_root(bytes: &[u8], name: &str, program: &[&str]) -> Result<(), String> {
+    const SCRIPT: &str = r#"set -e; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; cat > "$d/$1"; f="$d/$1"; shift; "$@" "$f""#;
+    let child = Command::new("pkexec")
+        .args(["/bin/sh", "-c", SCRIPT, "sh", name])
+        .args(program)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err("pkexec isn't installed, so Dewim can't ask for your password. Install polkit, or install the package from the release page with sudo pacman -U.".into())
+            return Err("pkexec isn't installed, so Dewim can't ask for your password. Install polkit, or install the package from the release page.".into())
         }
         Err(e) => return Err(format!("Couldn't start pkexec: {e}")),
     };
+    // A refused prompt closes the pipe early: the exit code says why.
+    let written = child.stdin.take().map(|mut input| input.write_all(bytes));
+    let out = child.wait_with_output().map_err(|e| format!("Couldn't wait for pkexec: {e}"))?;
     match out.status.code() {
-        Some(0) => Ok(()),
-        // 126: the password prompt was dismissed. 127: not allowed.
-        Some(126 | 127) => Err("The update wasn't installed: the password prompt was cancelled or refused.".into()),
-        _ => Err(format!("pacman couldn't install the update: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        // 126: the password prompt was dismissed. 127: not allowed. None: stopped by a signal.
+        Some(126 | 127) | None => Err("The update wasn't installed: the password prompt was cancelled or refused.".into()),
+        Some(0) if matches!(written, Some(Ok(()))) => Ok(()),
+        _ => Err(format!("{} couldn't install the update: {}", program[0], String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
 

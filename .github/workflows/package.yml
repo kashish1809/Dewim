@@ -163,6 +163,7 @@ jobs:
           cat notes.md
       # The signature also names the version, so an older release can't be offered as this one.
       - name: Sign the packages for updates
+        timeout-minutes: 10
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -173,7 +174,10 @@ jobs:
           fi
           cli=$(node -p "require('./package-lock.json').packages['node_modules/@tauri-apps/cli'].version")
           find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' \) -print0 |
-            while IFS= read -r -d '' f; do npx --yes "@tauri-apps/cli@$cli" signer sign --app-version "${GITHUB_REF_NAME#v}" "$f"; done
+            while IFS= read -r -d '' f; do
+              # No input: a missing password fails instead of waiting for an answer.
+              npx --yes "@tauri-apps/cli@$cli" signer sign --app-version "${GITHUB_REF_NAME#v}" "$f" </dev/null || exit 1
+            done
           node packaging/latest-json.mjs files "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" files/latest.json
       - name: Publish
         env:

@@ -17,9 +17,15 @@ if (!folder || !repo || !tag || !out) {
 
 const files = readdirSync(folder, { recursive: true }).map((f) => join(folder, f));
 const signed = (ending) => {
-  const file = files.find((f) => f.endsWith(ending) && files.includes(`${f}.sig`));
-  if (!file) {
-    console.error(`No signed package ending in ${ending}: each package needs its .sig beside it.`);
+  // Exactly one, so a package left over from another build can't be offered by mistake.
+  const found = files.filter((f) => f.endsWith(ending));
+  if (found.length !== 1) {
+    console.error(`Expected one package ending in ${ending}, found ${found.length}.`);
+    process.exit(1);
+  }
+  const [file] = found;
+  if (!files.includes(`${file}.sig`)) {
+    console.error(`${file} has no .sig beside it.`);
     process.exit(1);
   }
   const name = basename(file);
