@@ -2,7 +2,7 @@ name: Folders over SSH
 
 on:
   push:
-    branches: [main, next]
+    branches: [main]
     paths:
       - core/src/ssh.rs
       - core/src/ssh/**
