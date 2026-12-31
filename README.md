@@ -27,7 +27,7 @@ Dewim updates itself from the releases page. With Settings > Update automaticall
 | LaTeX | Build with `latexmk`, problem list, PDF beside the source, jump between PDF and source, templates, word count |
 | Documents | `.docx`, `.xlsx`, `.pptx` and more: view them in Dewim, and edit them in ONLYOFFICE with its button |
 | Notebooks | Open, edit and run `.ipynb` files with plain Python, no Jupyter needed. Interactive widgets (`ipywidgets`, `interact`, `tqdm.notebook`), and a table of your variables that opens lists, arrays and DataFrames |
-| Markdown | Live preview with tables, highlighted code and maths |
+| Markdown | Live preview with tables, highlighted code, maths and Mermaid diagrams |
 | Notes | Links between Markdown notes with `[[double brackets]]`, backlinks, tags, properties, bookmarks, search, daily notes, templates, a graph of your notes and canvases. Coding agents can read and write them through `dewim mcp` |
 | Export | Markdown files and notebooks as PDF, Word or one HTML file, with formulas, tables, code, images and references |
 | References | Find a paper at Crossref or arXiv by title, author, DOI or arXiv number, add it to your `.bib` file and cite it |
@@ -115,12 +115,12 @@ Changes count as soon as you save. If a file has a mistake, Dewim says in which 
 Any folder of Markdown files works as notes:
 
 - **Links**: `[[Note]]`, `[[Note|shown text]]`, `[[Note#Heading]]` and `[[Note#^block]]` link notes by name. Typing `[[` offers your notes, Ctrl+click follows a link, and a link to a note that isn't there offers to make it. `![[Note]]` shows a note, a section or an image inside another. Renaming a note with **Rename note…** changes the links to it.
-- **Preview**: links, embeds, `==highlights==`, callouts (`> [!tip] Title`), footnotes and task lists you can tick.
+- **Preview**: links, embeds, `==highlights==`, callouts (`> [!tip] Title`), footnotes, task lists you can tick, and Mermaid diagrams.
 - **The Notes panel**: the backlinks of the open note, mentions that aren't links yet (with **Link it**), its properties (the YAML at the top), all tags as a tree, and bookmarks.
 - **Search notes…** understands `"a phrase"`, `tag:#idea`, `path:folder`, `file:name` and `-word`.
 - **Daily notes**: **Open today's note** (Ctrl+Alt+D), with yesterday's and tomorrow's beside it. **New note from a template…** fills `{{title}}`, `{{date}}` and `{{time}}`. Settings > Notes says where daily notes, templates and pasted images go.
 - **Graph**: **Show the graph of notes** draws every note and link; **Show this note's graph** shows the open note's neighbours.
-- **Canvas**: `.canvas` files hold cards, notes and links on a board you can arrange. **New canvas** makes one.
+- **Canvas**: `.canvas` files hold cards, notes and links on a board you can arrange, with undo. **New canvas** makes one.
 
 ### Notes for coding agents
 
