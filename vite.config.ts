@@ -1,5 +1,5 @@
 import { cpSync, createReadStream, existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
 /** Serve and copy the files PDF.js loads by itself (character maps, fonts, decoders) as /pdfjs/. */
@@ -10,7 +10,7 @@ function pdfjsFiles(): Plugin {
   return {
     name: "pdfjs-files",
     configResolved(config) {
-      out = join(config.root, config.build.outDir, "pdfjs");
+      out = resolve(config.root, config.build.outDir, "pdfjs");
     },
     configureServer(server) {
       server.middlewares.use("/pdfjs", (req, res) => {
