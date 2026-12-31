@@ -88,7 +88,7 @@ const relative = (root: string, path: string) => path.slice(root.replace(/\/$/, 
 // ---------- Finding links ----------
 
 /** Where a new note for a [[target]] goes: a path is from the folder, a name goes next to the note. */
-function createPath(root: string, from: string, target: string): string {
+export function createPath(root: string, from: string, target: string): string {
   return normalize(target.includes("/") ? `${root}/${withMd(target)}` : `${dirname(from)}/${withMd(target)}`);
 }
 
@@ -237,7 +237,7 @@ async function definition(model: monaco.editor.ITextModel, at: monaco.Position):
   return { uri: M.Uri.file(found.create).with({ scheme: MISSING }), range };
 }
 
-async function createNote(path: string): Promise<void> {
+export async function createNote(path: string): Promise<void> {
   const root = app.root();
   if (!root || !inside(root, path)) return;
   if (!(await ask(`No note named ${stem(path)}. Create ${relative(root, path)}?`, "Create"))) return;

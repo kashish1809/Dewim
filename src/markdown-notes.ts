@@ -5,7 +5,7 @@
 
 import type { TokenizerAndRendererExtension } from "marked";
 import { call } from "./api";
-import { ask } from "./dialog";
+import { createNote, createPath } from "./notes-editor";
 import { h, type App } from "./types";
 
 /** Where a text being rendered sits among the notes. */
@@ -200,13 +200,9 @@ export function finish(
         const r = await resolve(it.link);
         if (r.path) return app?.openFile(r.path, r.line ?? undefined);
         const target = it.link.split("|")[0].split("#")[0].trim();
-        if (!target) return;
-        const dir = ctx.from ? dirname(ctx.from) : typeof baseDir === "string" ? baseDir : ctx.root;
-        const path = `${dir}/${/\.md$/i.test(target) ? target : `${target}.md`}`;
-        if (!(await ask(`Create ${path.slice((ctx.root?.length ?? -1) + 1)}?`, "Create"))) return;
-        await call("files.write", { path, text: "" });
+        if (!target || !ctx.root) return;
         cache.delete(it.link.split("|")[0]);
-        await app?.openFile(path);
+        await createNote(createPath(ctx.root, ctx.from ?? `${typeof baseDir === "string" ? baseDir : ctx.root}/`, target));
       };
       const run = (e: Event) => {
         e.preventDefault();
