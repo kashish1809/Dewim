@@ -15,7 +15,7 @@
 .notes-tag > summary .notes-name { flex: 1; min-width: 0; }
 .notes-line { display: flex; align-items: center; gap: 4px; margin-left: 13px; border-left: 1px solid var(--line); }
 .notes-line:hover { background: var(--hover); }
-.notes-text { flex: 1; min-width: 0; min-height: 24px; padding: 3px 8px 3px 14px; background: none; border: 0; border-radius: 0 6px 6px 0; color: var(--soft); font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notes-text { display: block; flex: 1; min-width: 0; min-height: 24px; padding: 3px 8px 3px 14px; background: none; border: 0; border-radius: 0 6px 6px 0; color: var(--soft); font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.notes-link { flex: none; min-height: 22px; padding: 0 8px; font-size: 12px; }
 button.notes-remove { flex: none; width: 22px; min-height: 22px; opacity: 0; }
 .notes-remove .icon { width: 13px; height: 13px; }
@@ -23,7 +23,7 @@ button.notes-remove { flex: none; width: 22px; min-height: 22px; opacity: 0; }
 
 /* Tags and bookmarks */
 .notes-tag .notes-tag { margin-left: 13px; }
-.notes-note { display: flex; align-items: center; gap: 7px; width: calc(100% - 13px); min-height: 24px; margin-left: 13px; padding: 2px 8px 2px 14px; background: none; border: 0; border-left: 1px solid var(--line); border-radius: 0 6px 6px 0; color: var(--soft); font-size: 12px; text-align: left; white-space: nowrap; }
+.notes-note { display: flex; align-items: center; justify-content: flex-start; gap: 7px; width: calc(100% - 13px); min-height: 24px; margin-left: 13px; padding: 2px 8px 2px 14px; background: none; border: 0; border-left: 1px solid var(--line); border-radius: 0 6px 6px 0; color: var(--soft); font-size: 12px; text-align: left; white-space: nowrap; }
 .notes-note:hover { background: var(--hover); color: var(--text); }
 .notes-note span { overflow: hidden; text-overflow: ellipsis; }
 .notes-note .icon { flex: none; color: var(--muted); }

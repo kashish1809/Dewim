@@ -99,7 +99,7 @@ export function init(app: App): void {
         h("summary", { title: name }, icon("chevron", 14), fileIcon(path, 15), h("span", { class: "notes-name" }, stem(path)),
           h("span", { class: "notes-dir" }, slash > 0 ? name.slice(0, slash) : ""), h("span", { class: "pill" }, String(lines.length))),
         ...lines.map((m) => h("div", { class: "notes-line" },
-          h("button", { class: "notes-text", title: `Line ${m.line}`, onclick: () => app.openFile(path, m.line, m.col) }, m.text || "(empty line)"),
+          h("button", { class: "notes-text", title: `Line ${m.line}: ${m.text}`, onclick: () => app.openFile(path, m.line, m.col) }, m.text || "(empty line)"),
           extra?.(m) ?? null)));
     });
     const tail = more(items.length);
