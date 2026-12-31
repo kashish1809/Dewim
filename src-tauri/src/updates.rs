@@ -23,6 +23,9 @@ const PACKAGE_MANAGER: &str = "/usr/share/dewim/package-manager";
 /// exit, or for an answer about unsaved files; a later quit is an ordinary one.
 const RESTART_WITHIN: Duration = Duration::from_secs(120);
 
+/// The longest a download may take.
+const DOWNLOAD_WITHIN: Duration = Duration::from_secs(30 * 60);
+
 /// How this copy was installed, which decides how an update is installed.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -118,8 +121,9 @@ pub async fn update_fetch(app: AppHandle, state: State<'_, Updates>) -> Result<O
     if state.ready.lock().unwrap().as_ref().is_some_and(|(u, _)| u.version == update.version) {
         return Ok(Some(found(true)));
     }
-    // The 30 seconds were for the check: a package takes longer on a slow line.
-    update.timeout = None;
+    // The 30 seconds were for the check: a package takes longer on a slow line, but a stalled
+    // download must still end, or later checks and installs would wait for it forever.
+    update.timeout = Some(DOWNLOAD_WITHIN);
     let mut done = 0u64;
     // The download fails unless its signature is good.
     let bytes = update
@@ -205,8 +209,9 @@ fn install_as_root(bytes: &[u8], name: &str, program: &[&str]) -> Result<(), Str
     let written = child.stdin.take().map(|mut input| input.write_all(bytes));
     let out = child.wait_with_output().map_err(|e| format!("Couldn't wait for pkexec: {e}"))?;
     match out.status.code() {
-        // 126: the password prompt was dismissed. 127: not allowed. None: stopped by a signal.
-        Some(126 | 127) | None => Err("The update wasn't installed: the password prompt was cancelled or refused.".into()),
+        // 126: the password prompt was dismissed. 127: not allowed.
+        Some(126 | 127) => Err("The update wasn't installed: the password prompt was cancelled or refused.".into()),
+        None => Err("The update wasn't installed: the installer was stopped.".into()),
         Some(0) if matches!(written, Some(Ok(()))) => Ok(()),
         _ => Err(format!("{} couldn't install the update: {}", program[0], String::from_utf8_lossy(&out.stderr).trim())),
     }

@@ -54,7 +54,8 @@ function set(next: State) {
 async function check(asked: boolean): Promise<void> {
   if (pending) {
     await pending;
-    if (asked && !isVisible()) app.toast(summary());
+    // A background check keeps its errors to itself: one that was asked for looks again.
+    if (asked) return check(true);
     return;
   }
   if (["installing", "installed"].includes(state.is)) return;
