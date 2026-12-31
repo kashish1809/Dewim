@@ -46,5 +46,8 @@
 .markdown .embed-before, .markdown .embed:has(+ .embed-after) { margin-bottom: 0.4em; }
 .markdown .embed:has(+ .embed-end) { margin-bottom: 0; }
 .markdown .embed-end { margin-bottom: 0.4em; }
+.markdown .diagram { display: block; height: auto; margin: 0 auto 1em; }
+.markdown pre:has(+ .diagram-error) { margin-bottom: 0.4em; }
+.markdown .diagram-error { color: var(--error); font-size: 0.88em; }
 .markdown .footnote-ref, .markdown .footnote-back { color: var(--accent); cursor: pointer; text-decoration: none; }
 .markdown .footnotes { color: var(--soft); font-size: 0.9em; }

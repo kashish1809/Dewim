@@ -252,7 +252,11 @@ function render(text: string, baseDir: BaseDir, entries: Entries | null, ctx: no
     if (f) math(span, f.tex, f.display);
   });
   if (entries) el.querySelectorAll<HTMLElement>("span[data-result]").forEach((span) => showResult(span, entries));
-  el.querySelectorAll<HTMLElement>("pre > code[class]").forEach((code) => highlight(code, code.className.slice(9)));
+  el.querySelectorAll<HTMLElement>("pre > code[class]").forEach((code) => {
+    const name = code.className.slice(9);
+    if (name.toLowerCase() === "mermaid") diagram(code.parentElement!);
+    else highlight(code, name);
+  });
   notes.finish(el, app, ctx, baseDir, (sub, inner) => render(sub, inner.from ? inner.from.replace(/[\\/][^\\/]*$/, "") : baseDir, null, inner), (src) => {
     const img = new DOMParser().parseFromString("<img>", "text/html").querySelector("img")!; // inert, so it loads nothing by itself
     img.setAttribute("src", src.split("/").map(encodeURIComponent).join("/"));
@@ -261,6 +265,82 @@ function render(text: string, baseDir: BaseDir, entries: Entries | null, ctx: no
   });
   return el;
 }
+
+// ---------- Diagrams ----------
+
+type Drawing = { url: string; width: number; height: number } | { error: string };
+
+let mermaid: Promise<typeof import("mermaid")> | undefined;
+/** Finished drawings, so typing elsewhere in the text doesn't draw them again. */
+const drawings = new Map<string, Drawing>();
+/** The code block each diagram on screen was drawn from. */
+const sources = new WeakMap<Element, HTMLElement>();
+let drawn = 0;
+
+/** Draw a diagram as an image of its own: there it can't run or load anything, and its styles can't reach the page. */
+async function draw(source: string, light: boolean): Promise<Drawing> {
+  try {
+    // Mermaid is big, so it loads with the first diagram.
+    const { render } = await (mermaid ??= import("mermaid").then((mod) => {
+      mod.initialize({ startOnLoad: false, securityLevel: "strict" });
+      return mod;
+    }));
+    const { svg, width, height } = await render(`diagram-${++drawn}`, source, {
+      // Written out, as the page's variables don't reach into an image.
+      config: { theme: light ? "default" : "dark", output: { cssVariables: false } },
+    });
+    const el = DOMPurify.sanitize(svg, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      FORBID_TAGS: ["foreignObject", "script", "image"],
+      FORBID_ATTR: ["href", "xlink:href"],
+      RETURN_DOM_FRAGMENT: true,
+    })?.querySelector("svg");
+    if (!el) throw new Error("The diagram is empty.");
+    el.setAttribute("width", String(width));
+    el.setAttribute("height", String(height));
+    return { url: `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(el))}`, width, height };
+  } catch (err) {
+    return { error: mistake(err) };
+  }
+}
+
+/** What is wrong with a diagram, in one line. */
+function mistake(err: unknown): string {
+  const { code, line, shortMessage, message } = err as { code?: string; line?: number; shortMessage?: string; message?: string };
+  if (code === "UNSUPPORTED_DIAGRAM") return "Mermaid doesn't know this type of diagram.";
+  const text = (shortMessage ?? message ?? String(err)).split("\n")[0];
+  return line ? `Line ${line}: ${text}` : text;
+}
+
+/** Show a diagram in place of its code block, or what is wrong with it below the block. */
+function diagram(pre: HTMLElement) {
+  const source = pre.textContent ?? "";
+  const light = document.documentElement.dataset.theme === "light";
+  const key = `${light ? "light" : "dark"} ${source}`;
+  const show = (d: Drawing) => {
+    if ("error" in d) return pre.after(h("p", { class: "diagram-error" }, d.error));
+    const img = h("img", { class: "diagram", src: d.url, width: d.width, height: d.height, alt: source });
+    sources.set(img, pre);
+    pre.replaceWith(img);
+  };
+  const known = drawings.get(key);
+  if (known) return show(known);
+  draw(source, light).then((d) => {
+    if (drawings.size > 50) drawings.clear();
+    drawings.set(key, d);
+    show(d);
+  });
+}
+
+// Diagrams have the colours of the theme they were drawn in.
+new MutationObserver(() => {
+  document.querySelectorAll("img.diagram").forEach((img) => {
+    const pre = sources.get(img);
+    if (!pre) return;
+    img.replaceWith(pre);
+    diagram(pre);
+  });
+}).observe(document.documentElement, { attributeFilter: ["data-theme"] });
 
 async function highlight(code: HTMLElement, name: string) {
   await loadMonaco();
