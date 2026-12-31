@@ -306,4 +306,4 @@ The dev server listens only on your own computer. It can run programs, so stop i
 
 ## License
 
-AGPL-3.0-or-later, the same as ONLYOFFICE.
+AGPL-3.0-or-later, the same as ONLYOFFICE. The text is in [LICENSE](LICENSE).

@@ -11,12 +11,10 @@ What is left before the first release, and after it. [ROADMAP.md](ROADMAP.md) li
 
 ## Before the first release
 
-- [ ] Add a `LICENSE` file with the text of the GNU AGPL v3. The README names the licence, but the text is missing.
 - [ ] Use Dewim on a KDE Plasma (Wayland) laptop for a few days
 - [ ] Go through the list below, at least GitHub, T3 Code and the clipboard
 - [ ] Make the repository public. Until then, the `git clone` in the README works only for those with access.
 - [ ] Set the version, tag it (`v…`), which builds and tests the Arch package, and publish the release
-- [ ] Delete the merged branches: `next`, `lighter-start` and `vscode-import`
 
 ## Check on a real desktop
 
