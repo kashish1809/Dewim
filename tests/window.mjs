@@ -37,8 +37,9 @@ writeFileSync(join(plugin, "main.js"), `
 
 const driver = spawn("tauri-driver", [], {
   stdio: "inherit",
-  // GitPilot keeps its repositories under XDG_DATA_HOME: the test's, not yours.
-  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_DATA_HOME: join(dir, ".local", "share") },
+  // The test's own folders, not yours: GitPilot keeps its repositories under XDG_DATA_HOME, and Dewim
+  // its copies of unsaved text under XDG_STATE_HOME. The next run would bring those back as unsaved tabs.
+  env: { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_DATA_HOME: join(dir, ".local", "share"), XDG_STATE_HOME: join(dir, ".local", "state") },
 });
 const base = "http://127.0.0.1:4444/session";
 async function send(method, path, body) {
