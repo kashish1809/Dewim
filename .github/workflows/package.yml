@@ -161,5 +161,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ls -l files
-          gh release create "$GITHUB_REF_NAME" --title "Dewim $GITHUB_REF_NAME" --notes-file notes.md --verify-tag files/*
+          # The artifacts unpack into folders (deb/, appimage/): only the packages themselves go up.
+          mapfile -t packages < <(find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' \) | sort)
+          printf '%s\n' "${packages[@]}"
+          [ ${#packages[@]} -eq 3 ] || { echo "::error::Expected 3 packages, found ${#packages[@]}"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --title "Dewim $GITHUB_REF_NAME" --notes-file notes.md --verify-tag "${packages[@]}"
