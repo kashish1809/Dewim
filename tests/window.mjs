@@ -2,7 +2,7 @@
 // the security policy, Monaco and the backend work together.
 //   npx tauri build --debug --no-bundle && node tests/window.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,6 +10,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 const dir = mkdtempSync(join(tmpdir(), "dewim-window-"));
 writeFileSync(join(dir, "a.py"), "x = 1\n");
 writeFileSync(join(dir, "notes.md"), "# Title\n\nMath $x^2$\n");
+// For GitPilot. Not inside the folder above, as trusting that one would cover it.
+const repo = mkdtempSync(join(tmpdir(), "dewim-window-repo-"));
 // A tiny PDF without a cross-reference table, which PDF.js rebuilds.
 writeFileSync(join(dir, "p.pdf"), `%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
@@ -170,8 +172,6 @@ if (id) {
     });
   } else console.log("skip  T3 Code (t3 isn't installed)");
   await check("GitPilot shows the folder's history in a tab, from the commit graph", async () => {
-    const repo = join(dir, "repo");
-    mkdirSync(repo);
     const git = (...args) => spawnSync("git", ["-c", "user.name=Dewim", "-c", "user.email=dewim@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo });
     git("init", "-q", "-b", "main");
     writeFileSync(join(repo, "a.txt"), "a\n");
@@ -202,4 +202,5 @@ if (id) {
   await send("DELETE", `/${id}`).catch(() => {});
 }
 driver.kill();
+rmSync(repo, { recursive: true, force: true, maxRetries: 3 });
 process.exit(failed ? 1 : 0);
