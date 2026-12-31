@@ -85,7 +85,7 @@ await new Promise((ready, fail) => {
   backend.stdout.once("data", ready);
   backend.once("exit", () => fail(new Error("The backend did not start.")));
 });
-const browser = await chromium.launch({ channel: "chrome" });
+const browser = await chromium.launch({ channel: process.env.DEWIM_BROWSER || "chrome" }); // DEWIM_BROWSER=chromium: Playwright's own
 
 let failed = 0;
 const report = (title, err) => {

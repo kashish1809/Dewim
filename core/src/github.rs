@@ -789,7 +789,8 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
         put("new name", b"1\n2\n3\n4\n5\n6\n7\n8\n9\n");
         fs::set_permissions(p.dir.join("ws/run"), fs::Permissions::from_mode(0o755)).unwrap();
         p.git(&["add", "-A"]);
-        let patch = p.git(&["diff", "--cached", "-M"]);
+        // Without colours, as gh gives it, whatever color.ui says here.
+        let patch = p.git(&["diff", "--cached", "-M", "--no-color"]);
         let files = parse_patch(&patch);
         let find = |n: &str| files.iter().find(|f| f.path == n).unwrap_or_else(|| panic!("{n} in {:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>()));
         let f = find("a b");

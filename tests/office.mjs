@@ -78,7 +78,7 @@ async function call(cmd, args = {}) {
   return out.ok;
 }
 
-const browser = await chromium.launch({ channel: "chrome" });
+const browser = await chromium.launch({ channel: process.env.DEWIM_BROWSER || "chrome" }); // DEWIM_BROWSER=chromium: Playwright's own
 const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(15000);
 const problems = [];

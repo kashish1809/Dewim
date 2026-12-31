@@ -1581,6 +1581,10 @@ mod tests {
     fn random_picks_give_exactly_those_lines() {
         let (dir, root) = repo("random");
         let root = &root[..];
+        // Line endings stay as written, whatever this computer's core.autocrlf or attributes say:
+        // the expected files are worked out without them.
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
+        fs::write(dir.join(".git/info/attributes"), "* -text\n").unwrap();
         let mut r = Random(0x9e37_79b9_7f4a_7c15, 9);
         let (mut done, mut parts) = ([0; 3], 0);
         for round in 0..45 {

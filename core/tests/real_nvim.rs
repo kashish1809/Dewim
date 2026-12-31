@@ -16,6 +16,13 @@ fn edits_and_saves_a_file() {
     });
     let dir = std::env::temp_dir().join(format!("dewim-nvim-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
+    // Empty config, plugin and state folders, so this computer's own init.lua and
+    // plugins (an autosave, say) can't change what the keys do.
+    let home = std::env::temp_dir().join(format!("dewim-nvim-home-{}", std::process::id()));
+    for (var, sub) in [("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")] {
+        fs::create_dir_all(home.join(sub)).unwrap();
+        std::env::set_var(var, home.join(sub));
+    }
     let file = dir.join("it's 100% #1.txt");
     fs::write(&file, "one\n").unwrap();
     let cwd = dir.to_string_lossy().into_owned();
@@ -44,6 +51,7 @@ fn edits_and_saves_a_file() {
             assert_eq!(unsaved(), 0);
             step("nvim.stop", Json::Null);
             fs::remove_dir_all(&dir).unwrap();
+            let _ = fs::remove_dir_all(&home);
             return;
         }
         sleep(Duration::from_millis(100));

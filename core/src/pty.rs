@@ -464,9 +464,36 @@ mod linux {
             handle("write", &obj! { "id" => id, "data" => data }).unwrap();
         }
 
+        /// An empty folder to be a shell's home, so no one's own startup files run.
+        fn empty_home(name: &str) -> String {
+            let dir = std::env::temp_dir().join(format!("dewim-pty-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.to_str().unwrap().to_owned()
+        }
+
+        #[test]
+        fn opens_the_users_shell() {
+            // With no command it is $SHELL. What that prints depends on its startup
+            // files (zsh may start a setup wizard), so only the program is checked here.
+            let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+            let home = empty_home("login");
+            let env = obj! { "HOME" => &home, "ZDOTDIR" => &home, "XDG_CONFIG_HOME" => &home };
+            let id = handle("open", &obj! { "cols" => 80, "rows" => 24, "cwd" => "/", "env" => env }).unwrap().as_i64().unwrap();
+            let exe = std::fs::read_link(format!("/proc/{}/exe", find(id).unwrap().pid)).unwrap();
+            assert_eq!(exe, std::fs::canonicalize(&shell).unwrap());
+            handle("close", &obj! { "id" => id }).unwrap();
+            wait_exit(id);
+            let _ = std::fs::remove_dir_all(&home);
+        }
+
         #[test]
         fn runs_a_shell() {
-            let id = handle("open", &obj! { "cols" => 80, "rows" => 24, "cwd" => "/" }).unwrap().as_i64().unwrap();
+            // A plain sh with no startup files, history or key bindings of this computer.
+            let home = empty_home("sh");
+            let env = obj! { "HOME" => &home, "ENV" => "", "INPUTRC" => "/dev/null", "LC_ALL" => "C.UTF-8" };
+            let args = obj! { "cols" => 80, "rows" => 24, "cwd" => "/", "cmd" => Json::from(vec!["sh"]), "env" => env };
+            let id = handle("open", &args).unwrap().as_i64().unwrap();
             // $((…)) so the echoed command line doesn't match by itself.
             write(id, "stty size; tty; echo $TERM $PWD é$((40+2))\n");
             wait_text(id, "xterm-256color / é42");
@@ -477,6 +504,7 @@ mod linux {
             write(id, "exit 7\n");
             assert_eq!(wait_exit(id).1, 7);
             assert!(handle("write", &obj! { "id" => id, "data" => "x" }).is_err());
+            let _ = std::fs::remove_dir_all(&home);
         }
 
         #[test]

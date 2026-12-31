@@ -93,7 +93,7 @@ const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml"
 });
 await new Promise((ready) => server.stdout.once("data", ready));
 
-const browser = await chromium.launch({ channel: "chrome" });
+const browser = await chromium.launch({ channel: process.env.DEWIM_BROWSER || "chrome" }); // DEWIM_BROWSER=chromium: Playwright's own
 const page = await browser.newPage({ viewport: { width: 1300, height: 800 } });
 page.setDefaultTimeout(10000);
 const problems = [];

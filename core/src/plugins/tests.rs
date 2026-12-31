@@ -294,8 +294,10 @@ fn installing_from_git_runs_nothing() {
     t.write("repo/plugin.json", &manifest("a", "1.0", ""));
     t.write("repo/main.js", "from git");
     t.write("repo/.gitattributes", "* filter=evil\n");
+    // No signing or hooks from this computer's git config.
     let git = |args: &[&str]| {
-        let ok = Command::new("git").args(["-C", &t.p("repo"), "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        let own = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+        let ok = Command::new("git").args(["-C", &t.p("repo")]).args(own).args(args).output().unwrap();
         assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
     };
     git(&["init", "-q"]);
