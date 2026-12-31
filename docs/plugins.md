@@ -111,7 +111,7 @@ The elements are `heading`, `text`, `markdown`, `list`, `table` (`columns`, `row
 
 ### Limits
 
-A message has 8 million characters at most, a text 4 million, the network 2 MB, a program's output 2 MB and storage 1 MB. More than 400 calls in a second wait for the next one. Completions have 1 second, formatters 20. A plugin can show 10 messages in 10 seconds, ask 10 questions in 30, and run 4 programs at once.
+A message has 8 million characters at most, a text 4 million, the network 2 MB, a program's output 2 MB and storage 1 MB. More than 400 calls in a second wait for the next one. Completions have 1 second, the clipboard 10, formatters 20. A plugin can show 10 messages in 10 seconds, ask 10 questions in 30, and run 4 programs at once.
 
 ## Sharing a plugin
 

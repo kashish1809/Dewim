@@ -53,6 +53,8 @@ const MAX_UNDER_WAY = 40;
 const MAX_CALLS = 400;
 /** What shows a question. A plugin can ask one at a time. */
 const QUESTIONS = ["ui.ask", "ui.askText", "ui.pick"];
+/** How long the clipboard may take. The web view can leave a call open for ever. */
+const CLIPBOARD_WAIT = 10_000;
 /** Messages of any kind each second, before the plugin is stopped. */
 const MAX_MESSAGES = 2000;
 const MAX_LOG = 500;
@@ -411,8 +413,12 @@ method("fetch", (p, url, options) => {
   });
 }, "network");
 
-method("clipboard.read", () => navigator.clipboard.readText(), "clipboard");
-method("clipboard.write", (_, given) => navigator.clipboard.writeText(text(given, "The text")), "clipboard");
+const inTime = <T>(work: Promise<T>) => new Promise<T>((done, failed) => {
+  const timer = setTimeout(() => failed(new Error("The clipboard didn't answer.")), CLIPBOARD_WAIT);
+  work.then(done, failed).finally(() => clearTimeout(timer));
+});
+method("clipboard.read", () => inTime(navigator.clipboard.readText()), "clipboard");
+method("clipboard.write", (_, given) => inTime(navigator.clipboard.writeText(text(given, "The text"))), "clipboard");
 
 // ---------- A running plugin ----------
 
