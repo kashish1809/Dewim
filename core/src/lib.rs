@@ -16,6 +16,7 @@ pub mod graph;
 pub mod jupyter;
 pub mod latex;
 pub mod lsp;
+pub mod mcp;
 pub mod notes;
 pub mod nvim;
 pub mod office;

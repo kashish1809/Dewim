@@ -15,8 +15,11 @@ const HELP: &str = "\
 Dewim, an editor for code, LaTeX, notebooks and office documents
 
 Usage: dewim [options] [folder | file[:line[:column]]]...
+       dewim mcp [folder]
 
 Files open in the Dewim window that is already open, if there is one.
+`dewim mcp` serves the notes of a folder (the current one by default) to
+coding agents over the Model Context Protocol, on standard input and output.
 
   -n, --new-window  open a separate window
   -h, --help        show this text
@@ -90,6 +93,12 @@ pub fn handle(cmd: &str, _a: &Json) -> Res {
 /// after `--help`, after a mistake, or when an open window took the files.
 pub fn start() -> Option<i32> {
     let cwd = env::current_dir().unwrap_or_else(|_| "/".into());
+    // `dewim mcp [folder]`: a server for coding agents, with no window.
+    let mut words = env::args_os().skip(1);
+    if words.next().is_some_and(|w| w == "mcp") {
+        let folder = words.next().map_or_else(|| cwd.clone(), |f| cwd.join(f));
+        return Some(crate::mcp::serve(&folder));
+    }
     let args = match parse(env::args_os().skip(1), &cwd) {
         Ok(a) => a,
         Err(e) => {
