@@ -2,7 +2,7 @@
 //! what can be done with a commit. Git runs as in git.rs, with its safeguards.
 
 use crate::{
-    git::{changed_files, hash, operation, remotes, run, run_in, status, text, top, QUICK, SLOW},
+    git::{changed_files, commit_graph, hash, operation, remotes, run, run_in, status, text, top, QUICK, SLOW},
     Json, Res,
 };
 use std::{
@@ -74,6 +74,7 @@ const MOVED: &str = "The repository has changed since this was shown. Look at it
 
 /// Branches, tags and HEAD, and a key that changes when any of them moves.
 fn refs(top: &str) -> Res {
+    commit_graph(top);
     let format = "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)%00%(symref)";
     let out = lines(top, &["for-each-ref", format, "refs/heads", "refs/remotes", "refs/tags"])?;
     let head = commit_of(top, "HEAD");
@@ -141,10 +142,13 @@ fn search(top: &str, a: &Json) -> Res {
         return Err("Type something to search for.".into());
     }
     let n = format!("-n{}", FOUND + 1);
-    let mut found = Vec::new();
-    for what in ["grep", "author"] {
-        found.push(log(top, a, &["-i", "--fixed-strings", &n, &format!("--{what}={query}")])?);
-    }
+    // Each goes through all of history, so both at once.
+    let walk = |what: &str| log(top, a, &["-i", "--fixed-strings", &n, &format!("--{what}={query}")]);
+    let (messages, authors) = std::thread::scope(|s| {
+        let authors = s.spawn(|| walk("author"));
+        (walk("grep"), authors.join().unwrap_or_else(|_| Err("git log stopped.".into())))
+    });
+    let mut found = vec![messages?, authors?];
     if let Ok(id) = hash(&obj! { "id" => query }, "id") {
         if let Some(id) = commit_of(top, id) {
             found.push(log(top, &obj! { "tips" => vec![id] }, &["-n1"])?);
@@ -164,6 +168,7 @@ fn search(top: &str, a: &Json) -> Res {
 
 /// The commits that changed a file, under the names it had. The path may be absolute.
 fn history(top: &str, path: &str) -> Res {
+    commit_graph(top);
     if commit_of(top, "HEAD").is_none() {
         return Ok(obj! { "commits" => Json::Arr(vec![]), "more" => false });
     }
@@ -563,7 +568,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let r = Repo { dir, clock: 0.into() };
             r.git(&["init", "-q", "-b", "main"]);
-            for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+            for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")] {
                 r.git(&["config", k, v]);
             }
             r
@@ -610,6 +615,22 @@ mod tests {
     }
     fn subjects(r: &Json) -> Vec<&str> {
         r.get("commits").as_arr().unwrap().iter().map(|c| c.get("subject").as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn writes_a_commit_graph_where_there_is_none() {
+        let r = Repo::new("commit-graph");
+        r.commit("one");
+        r.commit("two");
+        r.go("refs", obj! {}).unwrap();
+        let file = r.dir.join(".git/objects/info/commit-graph");
+        for _ in 0..100 {
+            if file.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no commit-graph after 10 seconds");
     }
 
     #[test]
