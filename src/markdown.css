@@ -41,5 +41,10 @@
 .markdown .embed-title { margin-bottom: 0.4em; color: var(--muted); font-size: 0.85em; }
 .markdown .embed-missing { margin: 0; color: var(--muted); }
 .markdown .embed .markdown { max-width: none; }
+.markdown li > .embed { margin: 0.4em 0; }
+/* A sentence that goes on around an embed stays close to it. */
+.markdown .embed-before, .markdown .embed:has(+ .embed-after) { margin-bottom: 0.4em; }
+.markdown .embed:has(+ .embed-end) { margin-bottom: 0; }
+.markdown .embed-end { margin-bottom: 0.4em; }
 .markdown .footnote-ref, .markdown .footnote-back { color: var(--accent); cursor: pointer; text-decoration: none; }
 .markdown .footnotes { color: var(--soft); font-size: 0.9em; }

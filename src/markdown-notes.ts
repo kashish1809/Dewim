@@ -3,7 +3,7 @@
 // only leave data attributes in the HTML; finish() turns them into elements after
 // the HTML is cleaned, so classes and handlers never come from the file.
 
-import type { TokenizerAndRendererExtension } from "marked";
+import type { Token, TokenizerAndRendererExtension } from "marked";
 import { call } from "./api";
 import { createNote, createPath } from "./notes-editor";
 import { h, type App } from "./types";
@@ -42,6 +42,20 @@ function label(link: string): string {
   const [note, sub = ""] = target.split("#", 2);
   const part = sub.replace(/^\^/, "");
   return note.trim() ? (part ? `${note.trim()} > ${part}` : note.trim()) : part;
+}
+
+/** A line without the id of its block, ` ^id`: links point at it, but it is not for reading. */
+const withoutId = (line: string) => (linking ? line.replace(/ \^[A-Za-z\d-]+\s*$/, "") : line);
+
+/** Hide the block ids that end the lines of a paragraph, heading or list item. Code and maths are other tokens, so they keep theirs. */
+export function hideBlockIds(token: Token) {
+  if (!linking || !/^(paragraph|heading|text)$/.test(token.type) || !("tokens" in token)) return;
+  token.tokens?.forEach((t, i, all) => {
+    if (t.type !== "text") return;
+    const text: string = t.text;
+    const ends = !all[i + 1] || all[i + 1].type === "br";
+    t.text = text.replace(/ \^[A-Za-z\d-]+[ \t]*$/gm, (id, at: number) => (ends || at + id.length < text.length ? "" : id));
+  });
 }
 
 const CALLOUTS = ["note", "tip", "info", "warning", "danger", "success", "question", "quote", "example", "bug", "failure", "abstract", "todo"];
@@ -89,7 +103,7 @@ export const extensions: TokenizerAndRendererExtension[] = [
       if (!m || !head) return;
       const body = m[0].split("\n").slice(1).map((line) => line.replace(/^ {0,3}> ?/, "")).join("\n");
       const kind = head[1].toLowerCase();
-      const title = head[3].trim() || kind.charAt(0).toUpperCase() + kind.slice(1);
+      const title = withoutId(` ${head[3]}`).trim() || kind.charAt(0).toUpperCase() + kind.slice(1);
       return {
         type: "callout",
         raw: m[0],
@@ -124,7 +138,7 @@ export const extensions: TokenizerAndRendererExtension[] = [
     tokenizer(src) {
       const m = /^\[\^([^\]\s]+)\]:[ \t]*([^\n]*(?:\n(?: {2,}|\t)[^\n]*)*)(?:\n+|$)/.exec(src);
       if (!m) return;
-      if (!footnotes.has(m[1])) footnotes.set(m[1], m[2].replace(/\n\s+/g, " "));
+      if (!footnotes.has(m[1])) footnotes.set(m[1], withoutId(m[2]).replace(/\n\s+/g, " "));
       return { type: "footnoteDef", raw: m[0] };
     },
     renderer: () => "",
@@ -216,8 +230,7 @@ export function finish(
       const target = it.link.split("|")[0];
       if (IMAGE.test(target.split("#")[0])) return span.replaceWith(image(target.split("#")[0]));
       const box = h("div", { class: "embed" }, h("div", { class: "embed-title" }, label(it.link)));
-      const p = span.parentElement;
-      (p?.localName === "p" && p.childNodes.length === 1 ? p : span).replaceWith(box);
+      place(box, span);
       embed(box, target, resolve, ctx, render).catch((err) => box.append(h("p", { class: "embed-missing" }, String(err?.message ?? err))));
     }
   });
@@ -259,6 +272,25 @@ export function finish(
   } else el.querySelectorAll("sup[data-fnref]").forEach((sup) => sup.remove());
 
   if (app && ctx.from && !ctx.chain.length) tasks(el, app, ctx.from);
+}
+
+/** Put an embed where its span is. A box can't be inside a paragraph, so the paragraph ends before it and goes on after it. */
+function place(box: HTMLElement, span: HTMLElement) {
+  const before = span.closest<HTMLElement>("p, h1, h2, h3, h4, h5, h6");
+  if (!before) return span.replaceWith(box);
+  const range = document.createRange();
+  range.setStartAfter(span);
+  range.setEnd(before, before.childNodes.length);
+  const after = before.cloneNode(false) as HTMLElement;
+  after.append(range.extractContents());
+  span.remove();
+  if (after.firstChild?.nodeName === "BR") after.firstChild.remove();
+  before.classList.add("embed-before");
+  after.classList.add("embed-after");
+  // Often only the full stop of the sentence is left.
+  if (/^[\p{P}\s]*$/u.test(after.textContent ?? "")) after.classList.add("embed-end");
+  before.after(box, after);
+  for (const part of [before, after]) if (!part.textContent?.trim() && !part.querySelector("img, input")) part.remove();
 }
 
 async function embed(

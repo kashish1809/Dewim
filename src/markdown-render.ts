@@ -182,6 +182,7 @@ const marked = new Marked({
     },
     ...notes.extensions,
   ],
+  walkTokens: notes.hideBlockIds,
 });
 
 function math(el: HTMLElement, tex: string, display: boolean) {
