@@ -661,7 +661,7 @@ const app: App = {
   },
 };
 
-const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", github: "pr", debug: "bug", tests: "tests", commands: "commands", outline: "outline" };
+const RAIL: Record<string, IconName> = { files: "files", search: "search", git: "git", github: "pr", debug: "bug", tests: "tests", commands: "commands", outline: "outline", notes: "notes" };
 
 function togglePanel(id: string) {
   const { where, el } = panels.get(id)!;
