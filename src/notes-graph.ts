@@ -27,6 +27,10 @@ const REPEL = 70;
 const GRAVITY = 0.025;
 const DECAY = 0.0228;
 const SETTLED = 0.003;
+/** Room kept free around a fitted graph, in pixels. */
+const MARGIN = 36;
+/** A handful of notes isn't blown up to fill the pane. */
+const MAX_FIT = 1.5;
 const TAU = Math.PI * 2;
 
 export function init(app: App): void {
@@ -50,11 +54,73 @@ export function init(app: App): void {
   });
 }
 
+/** Move the dots one step: they push each other away, links pull, and all drift to the middle.
+ *  `alpha` is how strongly, and what comes back is for the next step. */
+function step(dots: Dot[], edges: [Dot, Dot][], alpha: number): number {
+  const grid = new Map<number, Dot[]>();
+  const key = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+  for (const d of dots) {
+    const id = key(Math.floor(d.x / CELL), Math.floor(d.y / CELL));
+    const cell = grid.get(id);
+    if (cell) cell.push(d);
+    else grid.set(id, [d]);
+  }
+  const push = REPEL * alpha;
+  for (const d of dots) {
+    const cx = Math.floor(d.x / CELL), cy = Math.floor(d.y / CELL);
+    for (let i = -1; i <= 1; i++) {
+      for (let j = -1; j <= 1; j++) {
+        const cell = grid.get(key(cx + i, cy + j));
+        if (!cell) continue;
+        for (const o of cell) {
+          if (o === d) continue;
+          let dx = d.x - o.x, dy = d.y - o.y, q = dx * dx + dy * dy;
+          if (q < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; q = 0.25; }
+          const f = push / Math.max(q, 25);
+          d.vx += dx * f;
+          d.vy += dy * f;
+        }
+      }
+    }
+  }
+  for (const [a, b] of edges) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l = Math.sqrt(dx * dx + dy * dy) || 1;
+    const f = ((l - LINK) / l) * alpha * 0.5 / Math.max(1, Math.min(a.degree, b.degree));
+    a.vx += dx * f; a.vy += dy * f;
+    b.vx -= dx * f; b.vy -= dy * f;
+  }
+  for (const d of dots) {
+    if (d.held) { d.vx = d.vy = 0; continue; }
+    d.vx -= d.x * GRAVITY * alpha;
+    d.vy -= d.y * GRAVITY * alpha;
+    d.vx *= 0.6;
+    d.vy *= 0.6;
+    d.x += d.vx;
+    d.y += d.vy;
+  }
+  return alpha - alpha * DECAY;
+}
+
+/** Where to put the graph so all of it shows in the middle of a pane of this size, in CSS pixels.
+ *  Null when there is nothing to show, or no room because the tab is hidden. */
+function fitView(dots: Dot[], width: number, height: number): { k: number; tx: number; ty: number } | null {
+  if (!dots.length || !width || !height) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const d of dots) {
+    x0 = Math.min(x0, d.x - d.r); x1 = Math.max(x1, d.x + d.r);
+    y0 = Math.min(y0, d.y - d.r); y1 = Math.max(y1, d.y + d.r);
+  }
+  const k = Math.max(0.05, Math.min((width - MARGIN * 2) / (x1 - x0), (height - MARGIN * 2) / (y1 - y0), MAX_FIT));
+  return { k, tx: width / 2 - ((x0 + x1) / 2) * k, ty: height / 2 - ((y0 + y1) / 2) * k };
+}
+
 /** `start` is the note a local graph is about, or null for every note. */
 function graphView(app: App, start: string | null): View {
   const local = start !== null;
   let focus = start;
-  let active = app.activePath();
+  /** The note opened last, which has a ring. It keeps it while the graph itself is the active tab. */
+  let active = start ?? app.activePath();
   let dots: Dot[] = [];
   let byId = new Map<string, Dot>();
   let edges: [Dot, Dot][] = [];
@@ -64,7 +130,8 @@ function graphView(app: App, start: string | null): View {
   /** Screen position = world position * k + (tx, ty). */
   let k = 1, tx = 0, ty = 0;
   let width = 0, height = 0;
-  /** Keep the whole graph in view until the user moves it. */
+  /** Keep the whole graph in view until the user moves it. It stays on while nothing moves,
+   *  as the notes may still be loading and the pane can change size. */
   let auto = true;
   let hover: Dot | null = null;
   let drag: { dot: Dot | null; x: number; y: number; tx: number; ty: number; moved: boolean } | null = null;
@@ -75,7 +142,7 @@ function graphView(app: App, start: string | null): View {
 
   const search = h("input", { type: "search", placeholder: "Search notes", spellcheck: false });
   search.setAttribute("aria-label", "Highlight notes whose title has this text");
-  const tagSelect = h("select", { "aria-label": "Show only notes with this tag" }, h("option", { value: "" }, "All tags"));
+  const tagSelect = h("select", { class: "notes-graph-tags", "aria-label": "Show only notes with this tag" }, h("option", { value: "" }, "All tags"));
   const missing = h("input", { type: "checkbox", checked: true });
   const depth = h("select", { "aria-label": "How many links away to show" },
     ...[1, 2, 3].map((n) => h("option", { value: String(n) }, n === 1 ? "1 link away" : `${n} links away`)));
@@ -86,21 +153,23 @@ function graphView(app: App, start: string | null): View {
   const el = h("div", { class: "notes-graph" },
     h("div", { class: "bar" }, search, tagSelect, ...(local ? [depth] : []),
       h("label", { class: "notes-graph-toggle" }, missing, "Missing notes"),
-      note, fitButton, iconButton("refresh", "Refresh", () => load())),
+      h("div", { class: "notes-graph-end" }, note, fitButton, iconButton("refresh", "Refresh", () => load()))),
     main);
 
   // ---------- Loading ----------
 
+  const say = (text: string, more = text) => { note.textContent = text; note.title = more; };
+
   async function load() {
     const root = app.root();
     if (!root || disposed) return;
-    if (local && !focus) return void (note.textContent = "Open a note to see its graph.");
     const mine = ++turn;
+    if (local && !focus) return say("Open a note to see its graph.");
     let graph: Graph;
     try {
       graph = await call<Graph>("notes.graph", local ? { root, path: focus, depth: Number(depth.value) } : { root });
     } catch (err) {
-      if (mine === turn) note.textContent = err instanceof Error ? err.message : String(err);
+      if (mine === turn) say(err instanceof Error ? err.message : String(err));
       return;
     }
     if (mine !== turn || disposed) return;
@@ -147,9 +216,10 @@ function graphView(app: App, start: string | null): View {
     shown = dots.filter((d) => (missing.checked || d.exists) && (!tag || d.tags.includes(tag)));
     const set = new Set(shown);
     shownEdges = edges.filter(([a, b]) => set.has(a) && set.has(b));
-    const notes = shown.filter((d) => d.exists).length;
-    note.textContent = !dots.length ? "No notes here yet."
-      : `${notes} ${notes === 1 ? "note" : "notes"}, ${shownEdges.length} ${shownEdges.length === 1 ? "link" : "links"}`;
+    const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
+    const notes = count(shown.filter((d) => d.exists).length, "note");
+    if (dots.length) say(notes, `${notes}, ${count(shownEdges.length, "link")}`);
+    else say("No notes here yet.");
     reheat(heat);
   }
 
@@ -160,62 +230,15 @@ function graphView(app: App, start: string | null): View {
 
   // ---------- Simulation ----------
 
-  function tick() {
-    const grid = new Map<number, Dot[]>();
-    const key = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
-    for (const d of shown) {
-      const id = key(Math.floor(d.x / CELL), Math.floor(d.y / CELL));
-      const cell = grid.get(id);
-      if (cell) cell.push(d);
-      else grid.set(id, [d]);
-    }
-    const push = REPEL * alpha;
-    for (const d of shown) {
-      const cx = Math.floor(d.x / CELL), cy = Math.floor(d.y / CELL);
-      for (let i = -1; i <= 1; i++) {
-        for (let j = -1; j <= 1; j++) {
-          const cell = grid.get(key(cx + i, cy + j));
-          if (!cell) continue;
-          for (const o of cell) {
-            if (o === d) continue;
-            let dx = d.x - o.x, dy = d.y - o.y, q = dx * dx + dy * dy;
-            if (q < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; q = 0.25; }
-            const f = push / Math.max(q, 25);
-            d.vx += dx * f;
-            d.vy += dy * f;
-          }
-        }
-      }
-    }
-    for (const [a, b] of shownEdges) {
-      const dx = b.x - a.x, dy = b.y - a.y;
-      const l = Math.sqrt(dx * dx + dy * dy) || 1;
-      const f = ((l - LINK) / l) * alpha * 0.5 / Math.max(1, Math.min(a.degree, b.degree));
-      a.vx += dx * f; a.vy += dy * f;
-      b.vx -= dx * f; b.vy -= dy * f;
-    }
-    for (const d of shown) {
-      if (d.held) { d.vx = d.vy = 0; continue; }
-      d.vx -= d.x * GRAVITY * alpha;
-      d.vy -= d.y * GRAVITY * alpha;
-      d.vx *= 0.6;
-      d.vy *= 0.6;
-      d.x += d.vx;
-      d.y += d.vy;
-    }
-    alpha -= alpha * DECAY;
-  }
-
   const moving = () => alpha > SETTLED || !!drag?.dot;
 
   function loop() {
     frame = 0;
     if (disposed) return;
-    if (moving()) tick();
+    if (moving()) alpha = step(shown, shownEdges, alpha);
     if (auto) fit();
     draw();
     if (moving()) frame = requestAnimationFrame(loop);
-    else auto = false;
   }
 
   /** Draw again on the next frame. */
@@ -229,17 +252,8 @@ function graphView(app: App, start: string | null): View {
   }
 
   function fit() {
-    if (!shown.length || !width || !height) return;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const d of shown) {
-      x0 = Math.min(x0, d.x - d.r); x1 = Math.max(x1, d.x + d.r);
-      y0 = Math.min(y0, d.y - d.r); y1 = Math.max(y1, d.y + d.r);
-    }
-    const pad = 36;
-    k = Math.min((width - pad * 2) / Math.max(x1 - x0, 1), (height - pad * 2) / Math.max(y1 - y0, 1), 2);
-    k = Math.max(k, 0.05);
-    tx = width / 2 - ((x0 + x1) / 2) * k;
-    ty = height / 2 - ((y0 + y1) / 2) * k;
+    const view = fitView(shown, width, height);
+    if (view) ({ k, tx, ty } = view);
   }
 
   // ---------- Drawing ----------
@@ -248,6 +262,9 @@ function graphView(app: App, start: string | null): View {
     const c = canvas.getContext("2d");
     if (!c || !width || !height) return;
     const dpr = window.devicePixelRatio || 1;
+    const across = Math.round(width * dpr), down = Math.round(height * dpr);
+    if (canvas.width !== across) canvas.width = across;
+    if (canvas.height !== down) canvas.height = down;
     const style = getComputedStyle(el);
     const colour = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
     const text = colour("--text", "#ddd"), soft = colour("--soft", "#aaa"), muted = colour("--muted", "#888");
@@ -413,10 +430,11 @@ function graphView(app: App, start: string | null): View {
   });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
+    if (!e.deltaY) return; // sideways, which doesn't zoom
     auto = false;
     const p = point(e);
-    const step = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 1 : 0.0015;
-    const next = Math.min(8, Math.max(0.05, k * Math.exp(-e.deltaY * step)));
+    const speed = e.deltaMode === 1 ? 0.05 : e.deltaMode === 2 ? 1 : 0.0015;
+    const next = Math.min(8, Math.max(0.05, k * Math.exp(-e.deltaY * speed)));
     tx = p.x - ((p.x - tx) * next) / k;
     ty = p.y - ((p.y - ty) * next) / k;
     k = next;
@@ -441,13 +459,11 @@ function graphView(app: App, start: string | null): View {
   depth.addEventListener("change", () => { auto = true; void load(); });
 
   const resize = new ResizeObserver(() => {
-    const dpr = window.devicePixelRatio || 1;
     width = main.clientWidth;
     height = main.clientHeight;
-    canvas.width = Math.max(1, Math.round(width * dpr));
-    canvas.height = Math.max(1, Math.round(height * dpr));
     if (auto) fit();
-    wake();
+    // Not on the next frame: a canvas is blank after its size changes.
+    draw();
   });
   resize.observe(main);
 
@@ -459,7 +475,7 @@ function graphView(app: App, start: string | null): View {
   });
   app.on("active", (path) => {
     if (disposed) return;
-    active = path;
+    if (isNote(path)) active = path;
     if (local && isNote(path) && path !== focus) {
       focus = path;
       auto = true;
@@ -472,6 +488,7 @@ function graphView(app: App, start: string | null): View {
     hover = null;
     auto = true;
     if (local) focus = isNote(app.activePath()) ? app.activePath() : null;
+    wake();
     void load();
   });
 
