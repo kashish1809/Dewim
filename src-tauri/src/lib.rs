@@ -2,6 +2,7 @@
 //! carries commands in and events out.
 
 mod graphics;
+mod memory;
 mod placement;
 mod t3code;
 mod window;
@@ -21,6 +22,7 @@ async fn core_call(cmd: String, args: String) -> Result<String, String> {
 
 pub fn run() {
     graphics::work_around_nvidia(); // before any thread starts
+    memory::collect_garbage_sooner(); // before any thread starts
     if let Some(code) = dewim_core::cli::start() {
         std::process::exit(code);
     }
