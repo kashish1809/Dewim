@@ -518,6 +518,132 @@ if (spawnSync("pandoc", ["--version"]).status === 0) {
   });
 } else console.log("skip  Export (Pandoc isn't installed)");
 
+// Notes: links in double brackets, the Notes panel, daily notes, the graph and canvases.
+writeFileSync(file("Packing list.md"), "# Packing list\n\n- socks\n");
+writeFileSync(file("Trip.md"), "# Trip\n\nSee [[Packing list]] and [[Nowhere]].\n\n> [!warning] Passport\n> Valid for six months\n\n- [ ] Book the train\n- [x] Ask for leave\n");
+writeFileSync(file("Ideas.md"), "# Ideas\n\nThe packing list is too long.\n");
+const openFile = async (name) => {
+  await node(name).click();
+  await page.locator(".tab.active", { hasText: name }).waitFor();
+};
+const runCommand = async (title) => {
+  await page.keyboard.press("Control+Shift+p");
+  await page.locator(".palette-box input").fill(title);
+  await page.locator(".palette-item", { hasText: title }).first().click();
+};
+const editorText = async () => (await page.locator("#editor .view-lines").innerText()).replace(/\u00a0/g, " ");
+const closeTab = (name) => page.locator(".tab", { hasText: name }).locator(".close").click();
+
+await check("Typing [[ offers notes, and picking one writes the link", async () => {
+  writeFileSync(file("Draft.md"), "# Draft\n\n");
+  await openFile("Draft.md");
+  await page.locator("#editor .view-line").first().click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("See [[", { delay: 40 });
+  const offered = page.locator(".suggest-widget.visible .monaco-list-row", { hasText: "Packing list" });
+  await offered.first().waitFor();
+  await page.keyboard.type("pack", { delay: 40 });
+  await page.locator(".suggest-widget.visible .monaco-list-row.focused", { hasText: "Packing list" }).waitFor();
+  await page.keyboard.press("Tab");
+  await until("the link", async () => (await editorText()).includes("[[Packing list]]"));
+  await page.keyboard.press("Control+s");
+  await until("the save", () => onDisk("Draft.md") !== "# Draft\n\n");
+  if (onDisk("Draft.md") !== "# Draft\n\nSee [[Packing list]]") throw new Error(JSON.stringify(onDisk("Draft.md")));
+  await closeTab("Draft.md");
+});
+
+await check("The preview shows links, a callout, and boxes that tick the note's tasks", async () => {
+  await openFile("Trip.md");
+  await page.keyboard.press("Control+Shift+v");
+  const shown = page.locator("#preview .markdown");
+  await until("the links", async () => (await shown.locator(".wikilink").allInnerTexts()).join() === "Packing list,Nowhere");
+  await until("the mark on the missing one", async () => (await shown.locator(".wikilink.missing").allInnerTexts()).join() === "Nowhere");
+  await shown.locator(".callout-warning .callout-title", { hasText: "Passport" }).waitFor();
+  await shown.locator(".callout-warning .callout-content", { hasText: "Valid for six months" }).waitFor();
+  await shown.locator("input[type=checkbox]").first().click();
+  await until("the tick in the text", async () => (await editorText()).includes("- [x] Book the train"));
+  await page.keyboard.press("Control+s");
+  await until("the save", () => onDisk("Trip.md").endsWith("\n- [x] Book the train\n- [x] Ask for leave\n"));
+  await shown.locator(".wikilink", { hasText: "Packing list" }).click();
+  await page.locator(".tab.active", { hasText: "Packing list.md" }).waitFor();
+  await page.locator("#preview-close").click();
+});
+
+await check("The Notes panel shows backlinks, and links a mention", async () => {
+  await openFile("Packing list.md");
+  await page.locator("#rail button[data-panel='notes']").click();
+  // The headings are upper-case only through CSS, which hasText doesn't see.
+  const section = (title) => page.locator(".notes-section", { has: page.locator("summary", { hasText: title }) });
+  const backlink = (text) => section("Backlinks").locator(".notes-text", { hasText: text });
+  await backlink("See [[Packing list]] and [[Nowhere]].").waitFor();
+  await section("Unlinked mentions").locator("summary").first().click(); // it starts closed
+  const mention = section("Unlinked mentions").locator(".notes-line", { hasText: "The packing list is too long." });
+  await mention.getByRole("button", { name: "Link it" }).click();
+  await until("the change on disk", () => onDisk("Ideas.md") !== "# Ideas\n\nThe packing list is too long.\n");
+  if (onDisk("Ideas.md") !== "# Ideas\n\nThe [[Packing list|packing list]] is too long.\n") throw new Error(JSON.stringify(onDisk("Ideas.md")));
+  await backlink("The [[Packing list|packing list]] is too long.").waitFor();
+  await mention.waitFor({ state: "detached" });
+  await page.locator("#rail button[data-panel='files']").click();
+});
+
+await check("Renaming a note changes the links to it", async () => {
+  await openFile("Trip.md"); // open, but without unsaved changes
+  await openFile("Packing list.md");
+  await runCommand("Rename note…");
+  const dialog = page.locator("dialog.ask");
+  await dialog.locator("input").fill("Luggage");
+  await dialog.locator("button[value=ok]").click();
+  await until("the link on disk", () => onDisk("Trip.md").includes("See [[Luggage]] and [[Nowhere]]."));
+  await page.locator(".tab.active", { hasText: "Luggage.md" }).waitFor();
+  if (existsSync(file("Packing list.md")) || onDisk("Luggage.md") !== "# Packing list\n\n- socks\n") throw new Error("the note itself didn't move");
+  await page.locator(".tab", { hasText: "Trip.md" }).click();
+  await until("the link in the open tab", async () => (await editorText()).includes("See [[Luggage]] and [[Nowhere]]."));
+  await closeTab("Trip.md");
+  await closeTab("Luggage.md");
+});
+
+await check("Today's note is made from the template", async () => {
+  mkdirSync(file("Templates"));
+  writeFileSync(file("Templates/Daily.md"), "# {{title}}\n\nWritten on {{date}}\n");
+  const today = () => new Date().toLocaleDateString("sv"); // the local date, like 2026-12-31
+  const before = today();
+  await runCommand("Open today's note");
+  const tab = page.locator(".tab.active", { hasText: /^\d{4}-\d\d-\d\d\.md$/ });
+  const day = (await tab.innerText()).trim().replace(".md", "");
+  if (day !== before && day !== today()) throw new Error(`the note is for ${day}, but today is ${before}`); // unless midnight has just passed
+  if (onDisk(`Daily/${day}.md`) !== `# ${day}\n\nWritten on ${day}\n`) throw new Error(JSON.stringify(onDisk(`Daily/${day}.md`)));
+  await closeTab(`${day}.md`);
+});
+
+await check("The graph of notes is drawn", async () => {
+  await runCommand("Show the graph of notes");
+  await page.locator(".tab.active", { hasText: "Graph" }).waitFor();
+  const graph = page.locator(".notes-graph");
+  await until("notes and links", async () => /^\d+ notes, [1-9]\d* links?$/.test(await graph.locator(".notes-graph-note").getAttribute("title")));
+  // It is see-through where nothing is drawn.
+  await until("the drawing", () => graph.locator("canvas").evaluate((c) =>
+    c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v > 0)));
+  await closeTab("Graph");
+});
+
+await check("A canvas opens, takes a card and keeps fields it doesn't know", async () => {
+  const first = { id: "one", type: "text", text: "First **card**", x: 0, y: 0, width: 250, height: 60, later: { kept: [1, 2] } };
+  writeFileSync(file("board.canvas"), JSON.stringify({ nodes: [first], edges: [], madeBy: "another program" }));
+  await openFile("board.canvas");
+  await page.locator(".canvas-card", { hasText: "First card" }).waitFor();
+  await page.locator(".canvas-bar button", { hasText: "Add card" }).click();
+  await page.locator(".canvas-edit").fill("Second card");
+  await page.keyboard.press("Escape");
+  await page.locator(".canvas-card", { hasText: "Second card" }).waitFor();
+  await page.keyboard.press("Control+s");
+  await until("the save", () => onDisk("board.canvas").includes("Second card"));
+  const saved = JSON.parse(onDisk("board.canvas"));
+  const added = saved.nodes[1];
+  if (JSON.stringify(saved.nodes[0]) !== JSON.stringify(first) || saved.madeBy !== "another program") throw new Error(`a field is lost: ${JSON.stringify(saved)}`);
+  if (saved.nodes.length !== 2 || added.type !== "text" || !added.id || ![added.x, added.y, added.width, added.height].every(Number.isFinite)) throw new Error(JSON.stringify(added));
+  await closeTab("board.canvas");
+});
+
 if (spawnSync("t3", ["--version"]).status === 0) {
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
