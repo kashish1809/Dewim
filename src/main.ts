@@ -52,6 +52,7 @@ import * as remote from "./remote";
 import { folderName, remoteOf, shownPath } from "./remote";
 import * as system from "./system";
 import * as updates from "./updates";
+import * as notesEditor from "./notes-editor";
 import * as mcp from "./mcp";
 import { RUNNABLE } from "./run";
 import { canBeShortcut, combo, normal } from "./keys";
@@ -1011,7 +1012,7 @@ function applySettings() {
 
 async function start() {
   builtIn.forEach(app.addCommand);
-  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, gitpilot, github, askAgent, projectCommands, tests, exporting, papers, results, plugins, remote, updates, mcp]) {
+  for (const feature of [files, search, git, terminal, debug, pdf, latex, office, t3code, onlyoffice, notebook, media, markdown, outline, templates, lsp, palette, settings, system, watch, autosave, recovery, spell, snippets, graph, gitpilot, github, askAgent, projectCommands, tests, exporting, papers, results, plugins, remote, updates, notesEditor, mcp]) {
     // One broken feature must not take the editor down with it.
     try {
       feature.init(app);
