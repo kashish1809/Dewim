@@ -4,17 +4,15 @@ What is left before the first release, and after it. [ROADMAP.md](ROADMAP.md) li
 
 ## Fix
 
-- [ ] Two plugin checks sometimes fail in local runs with stand-ins, and the cause isn't known. Both passed in the last 14 full runs, and they have not failed on GitHub.
-  - "Programs and clipboard": a command runs `sort`, then writes and reads the clipboard, but its last line never shows in the plugin's log.
-  - "Questions and messages": when a plugin asks two questions at once, the second should be refused, but was answered once.
+- [ ] Two plugin checks sometimes fail in local runs with stand-ins, and the cause isn't known. They have not failed on GitHub.
+  - "Programs and clipboard": a command runs `sort`, then writes and reads the clipboard, but its last line never shows in the plugin's log. A clipboard that doesn't answer now ends with an error after 10 seconds, so the log should say more the next time.
+  - "Questions and messages": when a plugin asks two questions at once, the second should be refused, but was answered once. A mistake that does this is fixed, but it takes some 400 calls in one second, so it may not be the cause.
 - [ ] Fix whatever the checks on a real desktop below turn up.
 
 ## Before the first release
 
 - [ ] Use Dewim on a KDE Plasma (Wayland) laptop for a few days
 - [ ] Go through the list below, at least GitHub, T3 Code and the clipboard
-- [ ] Make the repository public. Until then, the `git clone` in the README works only for those with access.
-- [ ] Set the version, tag it (`v…`), which builds and tests the Arch package, and publish the release
 
 ## Check on a real desktop
 
