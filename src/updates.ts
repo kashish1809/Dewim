@@ -106,6 +106,11 @@ async function restart(): Promise<void> {
   await invoke("update_restart").catch((err) => app.toast(message(err), "error"));
 }
 
+/** Forgets a restart, for when the user cancels the quit that "Restart" began. */
+export async function restartCancelled(): Promise<void> {
+  await invoke("update_restart_cancelled").catch(() => {});
+}
+
 /** Whether the settings page shows the state, so that a toast would say it twice. */
 const isVisible = () => document.querySelector("#preview .settings-updates") !== null;
 

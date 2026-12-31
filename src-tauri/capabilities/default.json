@@ -15,6 +15,7 @@
     "allow-update-fetch",
     "allow-update-install",
     "allow-update-restart",
+    "allow-update-restart-cancelled",
     "gitpilot:default",
     "clipboard-manager:allow-write-text",
     {

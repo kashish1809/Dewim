@@ -54,6 +54,7 @@ pub fn run() {
             updates::update_fetch,
             updates::update_install,
             updates::update_restart,
+            updates::update_restart_cancelled,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Dewim")

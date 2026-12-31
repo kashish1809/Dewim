@@ -179,6 +179,13 @@ pub fn update_restart(app: AppHandle, state: State<'_, Updates>) -> Result<(), S
     window.close().map_err(|e| e.to_string())
 }
 
+/// Forgets a restart that was asked for, because the user chose not to quit after all, so a
+/// later ordinary quit doesn't start Dewim again.
+#[tauri::command]
+pub fn update_restart_cancelled(state: State<'_, Updates>) {
+    *state.restart.lock().unwrap() = None;
+}
+
 /// Whether the main window closed because of "Restart".
 pub fn restart_asked<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.try_state::<Updates>()

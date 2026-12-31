@@ -1086,10 +1086,15 @@ if (inTauri) {
     if (!(e.target as Element).closest("input, textarea")) e.preventDefault();
   });
   getCurrentWindow().onCloseRequested(async (e) => {
+    // Staying open after "Restart" (src/updates.ts) means the next quit is an ordinary one.
+    const cancel = () => {
+      void updates.restartCancelled();
+      e.preventDefault();
+    };
     await autosave.flush();
     const names = unsaved();
-    if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return e.preventDefault();
-    if (performance.now() - quitAt > 60_000 && (await t3code.isRunning()) && !(await ask("T3 Code is running. Quitting stops it, and any agents still working in it.", "Quit"))) return e.preventDefault();
+    if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return cancel();
+    if (performance.now() - quitAt > 60_000 && (await t3code.isRunning()) && !(await ask("T3 Code is running. Quitting stops it, and any agents still working in it.", "Quit"))) return cancel();
     if (nvimTab?.nvim.running) {
       e.preventDefault();
       quitAt = performance.now();
