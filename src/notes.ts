@@ -156,8 +156,9 @@ export function init(app: App): void {
 
   async function setProperties(path: string, props: Record<string, unknown>, changes: Record<string, unknown>) {
     try {
+      // Only what changed: an open tab may have other properties by now than the saved file.
+      await edit(path, (text) => call<string>("notes.set_properties_text", { root: root(), text, properties: changes }));
       const next = { ...props, ...changes };
-      await edit(path, (text) => call<string>("notes.set_properties_text", { root: root(), text, properties: next }));
       const open = app.openFiles().find((f) => f.path === path);
       unsaved = open?.dirty ? { path, props: Object.fromEntries(Object.entries(next).filter(([, v]) => v !== null)) } : null;
     } catch (err) {
