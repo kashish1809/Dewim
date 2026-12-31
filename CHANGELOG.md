@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- **Notes**: links between Markdown notes in double brackets, with completion, Ctrl+click and previews on hover; embedded notes, callouts, highlights, footnotes and task boxes in the preview; a Notes panel with backlinks, unlinked mentions, properties, tags and bookmarks; search of the notes; renaming that keeps links; daily notes and templates; a graph of the notes; and `.canvas` boards
+- **Notes for coding agents**: `dewim mcp [folder]` serves a folder's notes over the Model Context Protocol. Agents can search and read them, and write Markdown notes inside the folder once it is trusted
+- A Restart for an update that was cancelled no longer restarts Dewim at the next quit
+
 ## 0.3.1
 
 Dewim now updates itself from its GitHub releases.
