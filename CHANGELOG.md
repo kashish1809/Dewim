@@ -1,0 +1,45 @@
+# Changes
+
+## 0.3.0
+
+The first release of Dewim: one editor for code, LaTeX, notebooks and office documents, for Linux.
+
+![Code with a language server's hints and colours, and a terminal below](docs/images/editor.png)
+
+### Download
+
+| System | File | Install |
+|---|---|---|
+| CachyOS, Arch, Manjaro | `dewim-0.3.0-1-x86_64.pkg.tar.zst` | `sudo pacman -U dewim-0.3.0-1-x86_64.pkg.tar.zst` |
+| Debian, Ubuntu | `Dewim_0.3.0_amd64.deb` | `sudo apt install ./Dewim_0.3.0_amd64.deb` |
+| Any Linux | `Dewim_0.3.0_amd64.AppImage` | `chmod +x Dewim_0.3.0_amd64.AppImage && ./Dewim_0.3.0_amd64.AppImage` |
+
+All three are for 64-bit Intel and AMD processors. Install Git too, for the Git panel and the commit graph. Everything else is optional: Neovim, LaTeX, Pandoc, ripgrep, language servers and the rest are listed in the [README](https://github.com/kashish1809/Dewim#build-it-yourself-on-cachyos--arch), and Dewim says what is missing when you need it.
+
+### What's in it
+
+- **Code**: Monaco, the editor inside VS Code, with tabs, split view and language servers for diagnostics, hints, rename, formatting and go to definition. Real Neovim in a tab, with your own config and plugins
+- **Notebooks**: open, edit and run `.ipynb` files with plain Python, no Jupyter needed, with widgets and a table of your variables
+- **LaTeX and Markdown**: build with `latexmk`, the PDF beside the source, and a live Markdown preview with maths, tables and code
+- **Documents**: view `.docx`, `.xlsx` and `.pptx`, and edit them in ONLYOFFICE
+- **Git**: a Git panel that stages single lines and resolves conflicts, and a commit graph with all branches, diffs, search and file history. GitHub pull requests and issues through `gh`
+- **Running and debugging**: F5 runs the open file and measures it; breakpoints and stepping for Python, C, C++ and Rust; a test tree for pytest, `cargo test`, Vitest, Jest, `go test` and more
+- **Folders over SSH**, a terminal, search and replace in files, snippets, plugins, crash recovery, and an import of your VS Code settings, shortcuts and snippets
+
+![Markdown with its live preview](docs/images/markdown.png)
+
+![A notebook](docs/images/notebook.png)
+
+![The commit graph, with a commit's changes](docs/images/graph.png)
+
+### Fixed just before the release
+
+- The last line of every notebook code cell was cut off. Cells now show all their lines, in the editor's font
+- After a rename across files, a language server that doesn't watch files, such as bash-language-server, gets the new text of the files that weren't open
+- Choosing one test runs it with Vitest 4 and later, and Vitest's tests show where they are
+- Faster in big repositories: Git's status after a clone or a checkout (120 ms to 21 ms in a clone of Neovim), the commit graph (506 ms to 66 ms for its first page), file history, blame and search
+
+### Known limits
+
+- Linux only for now. Windows and macOS need a terminal of their own first
+- Over SSH there are no language servers, debugging, tests or notebook cells yet

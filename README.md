@@ -2,6 +2,20 @@
 
 One open-source editor for code, LaTeX, notebooks and office documents. Built with Tauri 2 and Rust.
 
+![Dewim with code, a language server's hints and a terminal](docs/images/editor.png)
+
+## Download
+
+Get the newest version from the [releases page](https://github.com/kashish1809/Dewim/releases/latest), for 64-bit Linux:
+
+| System | File | Install |
+|---|---|---|
+| CachyOS, Arch, Manjaro | `dewim-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U dewim-*.pkg.tar.zst` |
+| Debian, Ubuntu | `Dewim_<version>_amd64.deb` | `sudo apt install ./Dewim_*_amd64.deb` |
+| Any Linux | `Dewim_<version>_amd64.AppImage` | `chmod +x Dewim_*.AppImage && ./Dewim_*.AppImage` |
+
+[CHANGELOG.md](CHANGELOG.md) says what changed in each version.
+
 ## What it does
 
 | Area | Features |
@@ -31,7 +45,7 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 | GitHub | Pull requests and issues: read, comment, review, merge and create them, with checks and changed files |
 | Plugins | Small JavaScript programs of your own or from others, which add commands, panels, completions or formatters. They run apart from Dewim and can only do what you allow |
 
-## Install on CachyOS / Arch
+## Build it yourself on CachyOS / Arch
 
 ```bash
 git clone https://github.com/kashish1809/Dewim.git && cd Dewim/packaging

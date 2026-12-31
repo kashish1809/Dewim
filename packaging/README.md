@@ -26,6 +26,6 @@ The window's size is kept in `~/.config/dewim/window.json`. Delete it to start o
 
 ## A new version
 
-Change the version in `package.json`, `core/Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `PKGBUILD` and the metainfo file, then push a tag such as `v0.3.0`. The Package workflow on GitHub builds and tests the package; it doesn't publish anything.
+Change the version in `package.json`, `core/Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `PKGBUILD` and the metainfo file, add a section for it to `CHANGELOG.md`, then push a tag such as `v0.3.0`. The Package workflow on GitHub builds and tests the Arch package, builds the .deb and the AppImage, and publishes all three as a release, with that section as its notes.
 
 The icons come from `icons/dewim.svg`: `rsvg-convert -w 48 -h 48 icons/dewim.svg -o icons/48.png`.
