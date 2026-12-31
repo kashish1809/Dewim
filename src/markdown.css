@@ -20,3 +20,26 @@
 .markdown .result-number { text-align: right; font-variant-numeric: tabular-nums; }
 .markdown hr { border: 0; border-top: 1px solid var(--border); }
 .markdown li:has(> input) { list-style: none; margin-left: -20px; }
+.markdown li:has(> input:not(:disabled)) > input { cursor: pointer; }
+.markdown mark { padding: 0 2px; color: inherit; background: var(--warn-bg); border-radius: 3px; }
+.markdown .wikilink { color: var(--accent); cursor: pointer; text-decoration: none; }
+.markdown .wikilink:hover { text-decoration: underline; text-underline-offset: 3px; }
+.markdown .wikilink.missing { color: var(--muted); text-decoration: underline dashed; text-underline-offset: 3px; }
+.markdown .tag { padding: 1px 7px; color: var(--accent); background: var(--raise); border-radius: 999px; font-size: 0.88em; cursor: pointer; white-space: nowrap; }
+.markdown .tag:hover { background: var(--hover); }
+.markdown .callout { --callout: var(--accent); --callout-bg: var(--raise); margin: 0 0 1em; padding: 10px 14px; background: var(--callout-bg); border-left: 3px solid var(--callout); border-radius: var(--round-s); }
+.markdown .callout-title { color: var(--callout); font-weight: 600; }
+.markdown summary.callout-title { cursor: pointer; }
+.markdown .callout-content > :first-child { margin-top: 0.4em; }
+.markdown .callout-content > :last-child { margin-bottom: 0; }
+.markdown .callout-content:empty { display: none; }
+.markdown :is(.callout-tip, .callout-success) { --callout: var(--ok); --callout-bg: var(--ok-bg); }
+.markdown :is(.callout-warning, .callout-question, .callout-todo) { --callout: var(--warn); --callout-bg: var(--warn-bg); }
+.markdown :is(.callout-danger, .callout-bug, .callout-failure) { --callout: var(--error); --callout-bg: var(--error-bg); }
+.markdown :is(.callout-quote, .callout-example, .callout-abstract) { --callout: var(--soft); }
+.markdown .embed { margin: 0 0 1em; padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--round-s); }
+.markdown .embed-title { margin-bottom: 0.4em; color: var(--muted); font-size: 0.85em; }
+.markdown .embed-missing { margin: 0; color: var(--muted); }
+.markdown .embed .markdown { max-width: none; }
+.markdown .footnote-ref, .markdown .footnote-back { color: var(--accent); cursor: pointer; text-decoration: none; }
+.markdown .footnotes { color: var(--soft); font-size: 0.9em; }

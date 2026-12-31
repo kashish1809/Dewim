@@ -9,6 +9,7 @@ import { loadMonaco, M } from "./monaco";
 import { call } from "./api";
 import type { Entries } from "./results";
 import { h, type App } from "./types";
+import * as notes from "./markdown-notes";
 
 let app: App | null = null;
 export const useApp = (a: App) => void (app = a);
@@ -179,6 +180,7 @@ const marked = new Marked({
       },
       renderer: (t) => `<span data-result="${t.text}"></span>`,
     },
+    ...notes.extensions,
   ],
 });
 
@@ -231,16 +233,31 @@ function showResult(span: HTMLElement, entries: Entries) {
 
 /** Render Markdown to a safe element. Relative images and links start at baseDir. */
 export function renderMarkdown(text: string, baseDir: BaseDir, entries: Entries | null = null): HTMLElement {
+  // The preview shows the active note; other callers pass text that is no file of its own.
+  const path = app?.activePath() ?? null;
+  const from = path && typeof baseDir === "string" && /\.(md|markdown|mdown|mkd)$/i.test(path) && path.replace(/[\\/][^\\/]*$/, "") === baseDir ? path : null;
+  return render(text, baseDir, entries, { root: typeof baseDir === "string" ? app?.root() ?? null : null, from, chain: [] });
+}
+
+function render(text: string, baseDir: BaseDir, entries: Entries | null, ctx: notes.NoteContext): HTMLElement {
   formulas = [];
   results = entries;
+  notes.reset(ctx);
   const el = h("div", { class: "markdown" });
-  el.append(safeHtml(marked.parse(text.replace(/^---\n[\s\S]*?\n---\n/, "")) as string, baseDir));
+  const body = marked.parse(text.replace(/^---\n[\s\S]*?\n---\n/, "")) as string;
+  el.append(safeHtml(body + notes.footnoteHtml((t) => marked.parseInline(t) as string), baseDir));
   el.querySelectorAll<HTMLElement>("span[data-formula]").forEach((span) => {
     const f = formulas[Number(span.dataset.formula)];
     if (f) math(span, f.tex, f.display);
   });
   if (entries) el.querySelectorAll<HTMLElement>("span[data-result]").forEach((span) => showResult(span, entries));
   el.querySelectorAll<HTMLElement>("pre > code[class]").forEach((code) => highlight(code, code.className.slice(9)));
+  notes.finish(el, app, ctx, baseDir, (sub, inner) => render(sub, inner.from ? inner.from.replace(/[\\/][^\\/]*$/, "") : baseDir, null, inner), (src) => {
+    const img = new DOMParser().parseFromString("<img>", "text/html").querySelector("img")!; // inert, so it loads nothing by itself
+    img.setAttribute("src", src.split("/").map(encodeURIComponent).join("/"));
+    img.alt = src;
+    return image(img, baseDir);
+  });
   return el;
 }
 
