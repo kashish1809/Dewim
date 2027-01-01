@@ -1,15 +1,17 @@
 //! The command line, `dewim [folder|file[:line[:col]]]...`, and handing those
 //! files to a Dewim window that is already open.
 
-use crate::{Json, Res};
+use crate::{os, trust::key, Json, Res};
 use std::{
     env,
     ffi::OsString,
-    fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
+
+#[cfg(windows)]
+mod pipe;
 
 const HELP: &str = "\
 Dewim, an editor for code, LaTeX, notebooks and office documents
@@ -56,7 +58,10 @@ struct State {
     new_window: bool,
     /// Proof for Wayland that the user asked for the window, from the last start.
     token: Option<String>,
+    #[cfg(unix)]
     socket: Option<PathBuf>,
+    #[cfg(windows)]
+    pipe: Option<pipe::Listener>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -65,7 +70,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     closing: false,
     new_window: false,
     token: None,
+    #[cfg(unix)]
     socket: None,
+    #[cfg(windows)]
+    pipe: None,
 });
 
 fn state() -> MutexGuard<'static, State> {
@@ -123,6 +131,16 @@ pub fn start() -> Option<i32> {
             }
         }
     }
+    #[cfg(windows)]
+    if !args.new_window {
+        match pipe::name().and_then(|name| pipe::hand_over(&name, &args.open, |open| receive(open, None, |v| crate::emit("cli-open", v)))) {
+            Ok(None) => return Some(0),
+            Ok(listener) => state().pipe = listener,
+            Err(e) => {
+                let _ = writeln!(io::stderr(), "dewim: opening a separate window: {e}");
+            }
+        }
+    }
     let mut s = state();
     s.new_window = args.new_window;
     // Another start may have handed over files already.
@@ -140,8 +158,15 @@ pub fn take_token() -> Option<String> {
 pub fn shutdown() {
     let mut s = state();
     s.closing = true;
+    #[cfg(unix)]
     if let Some(path) = s.socket.take() {
-        let _ = fs::remove_file(path);
+        let _ = std::fs::remove_file(path);
+    }
+    #[cfg(windows)]
+    {
+        let pipe = s.pipe.take();
+        drop(s); // its thread may be waiting for this
+        drop(pipe);
     }
 }
 
@@ -151,7 +176,6 @@ fn add(to: &mut Open, more: Open) {
 }
 
 /// Files from another start. False when this window is closing.
-#[cfg(unix)]
 fn receive(open: Open, token: Option<String>, emit: impl Fn(&Json)) -> bool {
     let mut s = state();
     if s.closing {
@@ -203,9 +227,13 @@ fn parse(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Args, S
 
 /// Adds one folder or file to `open`. A file that doesn't exist is kept, so the window can say so.
 fn place(arg: &str, cwd: &Path, open: &mut Open) -> Result<(), String> {
+    // "C:\a b\" comes as C:\a b", because in Windows' command lines \" is a quote that belongs to the text.
+    let unquoted = arg.strip_suffix('"').filter(|_| cfg!(windows)).map(|start| format!("{start}\\"));
+    let arg = unquoted.as_deref().unwrap_or(arg);
     let name = match arg.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => url_path(rest).ok_or_else(|| format!("can't read the address {arg}"))?,
-        Some((scheme, _)) if scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !cwd.join(arg).exists() => {
+        // C://x is a path on a drive.
+        Some((scheme, _)) if !(cfg!(windows) && scheme.len() == 1) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !cwd.join(arg).exists() => {
             return Err(format!("{arg} is not a local file"));
         }
         _ => arg.to_owned(),
@@ -213,10 +241,13 @@ fn place(arg: &str, cwd: &Path, open: &mut Open) -> Result<(), String> {
     let (path, line, col) = split_position(&name, |p| cwd.join(p).exists());
     let path = absolute(path, cwd);
     let is_dir = path.is_dir();
-    let path = path.into_os_string().into_string().map_err(|p| format!("{} is not valid UTF-8", p.to_string_lossy()))?;
+    if path.to_str().is_none() {
+        return Err(format!("{} is not valid UTF-8", path.to_string_lossy()));
+    }
+    let path = os::path_text(&path);
     if !is_dir {
         open.files.push(obj! { "path" => path, "line" => line, "col" => col });
-    } else if open.folder.as_ref().is_some_and(|f| *f != path) {
+    } else if open.folder.as_ref().is_some_and(|f| key(Path::new(f)) != key(Path::new(&path))) {
         return Err("only one folder can be opened at a time".into());
     } else {
         open.folder = Some(path);
@@ -243,6 +274,7 @@ fn split_position(text: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<i6
 }
 
 /// An absolute path without "." and "..". Links stay as typed unless ".." has to look through them.
+#[cfg(not(windows))]
 fn absolute(path: &str, cwd: &Path) -> PathBuf {
     let full: PathBuf = cwd.join(path).components().collect();
     if !full.components().any(|c| c == Component::ParentDir) {
@@ -253,6 +285,62 @@ fn absolute(path: &str, cwd: &Path) -> PathBuf {
         _ => full.canonicalize(),
     };
     resolved.unwrap_or(full)
+}
+
+/// An absolute path without "." and "..", and with the names that the disk has, as the page compares it
+/// with those of the file tree. Windows itself leaves out ".." with the name before it, be that a link or not.
+#[cfg(windows)]
+fn absolute(path: &str, cwd: &Path) -> PathBuf {
+    let typed = cwd.join(path);
+    let mut text = os::path_text(&std::path::absolute(&typed).unwrap_or(typed));
+    if text.get(1..2) == Some(":") {
+        text[..1].make_ascii_uppercase();
+    }
+    let full = Path::new(&text);
+    let top: PathBuf = full.components().take_while(|c| !matches!(c, Component::Normal(_))).collect();
+    on_disk(&top, full.strip_prefix(&top).unwrap_or(full))
+}
+
+/// `names` in a folder, written as the disk has them. Windows also finds a file by its name in other
+/// letters, and by the short form that it makes of long names, such as PROGRA~1. A link stays a link.
+#[cfg(windows)]
+pub(crate) fn on_disk(folder: &Path, names: &Path) -> PathBuf {
+    use std::{ffi::OsString, os::windows::ffi::{OsStrExt, OsStringExt}};
+    /// WIN32_FIND_DATAW
+    #[repr(C)]
+    struct Found {
+        attributes: u32,
+        created_accessed_written: [u32; 6],
+        size: [u32; 2],
+        reserved: [u32; 2],
+        name: [u16; 260],
+        short_name: [u16; 14],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstFileW(path: *const u16, found: *mut Found) -> *mut std::ffi::c_void;
+        fn FindClose(search: *mut std::ffi::c_void) -> i32;
+    }
+    let mut out = folder.to_owned();
+    for name in names {
+        out.push(name);
+        // These two would find any file.
+        if name.as_encoded_bytes().iter().any(|b| b"*?".contains(b)) {
+            continue;
+        }
+        let path: Vec<u16> = out.as_os_str().encode_wide().chain([0]).collect();
+        let mut found = Found { attributes: 0, created_accessed_written: [0; 6], size: [0; 2], reserved: [0; 2], name: [0; 260], short_name: [0; 14] };
+        // SAFETY: the path ends with a zero, `found` has the layout of WIN32_FIND_DATAW, and the search is closed once.
+        let there = unsafe {
+            let search = FindFirstFileW(path.as_ptr(), &mut found);
+            search as isize != -1 && FindClose(search) != 0
+        };
+        let end = found.name.iter().position(|c| *c == 0).unwrap_or(0);
+        if there && end > 0 {
+            out.set_file_name(OsString::from_wide(&found.name[..end]));
+        }
+    }
+    out
 }
 
 /// The path in "file://<host>/<path>", given what follows "file://".
@@ -274,7 +362,12 @@ fn url_path(rest: &str) -> Option<String> {
         }
         out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
     }
-    String::from_utf8(out).ok().filter(|p| !p.contains('\0'))
+    let path = String::from_utf8(out).ok().filter(|p| !p.contains('\0'))?;
+    // On Windows a drive comes after the slash: file:///C:/a
+    Some(match path.get(1..) {
+        Some(rest) if cfg!(windows) && rest.get(1..2) == Some(":") => rest.to_owned(),
+        _ => path,
+    })
 }
 
 // ---------- One window ----------
@@ -385,23 +478,24 @@ mod socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs, sync::mpsc};
 
     fn temp(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("dewim-cli-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap()
+        os::canonicalize(dir).unwrap()
     }
 
     fn file(path: impl AsRef<Path>, line: Option<i64>, col: Option<i64>) -> Json {
-        obj! { "path" => path.as_ref().to_str().unwrap(), "line" => line, "col" => col }
+        obj! { "path" => os::path_text(path.as_ref()), "line" => line, "col" => col }
     }
 
     #[test]
     fn reads_files_folders_and_positions() {
         let dir = temp("args");
         fs::create_dir_all(dir.join("sub/deep")).unwrap();
-        for name in ["a.py", "odd:12", "sub/b é#1.txt", "-x"] {
+        for name in ["a.py", "sub/b é#1.txt", "-x"] {
             fs::write(dir.join(name), "").unwrap();
         }
         let run = |args: &[&str]| parse(args.iter().map(OsString::from), &dir).map(|a| a.open);
@@ -413,13 +507,18 @@ mod tests {
         assert_eq!(one("a.py:3:7"), file(dir.join("a.py"), Some(3), Some(7)));
         assert_eq!(one("a.py:3:7:"), file(dir.join("a.py"), Some(3), Some(7)));
         assert_eq!(one("a.py:0"), file(dir.join("a.py"), Some(1), None));
-        assert_eq!(one("odd:12"), file(dir.join("odd:12"), None, None));
-        assert_eq!(one("odd:12:4"), file(dir.join("odd:12"), Some(4), None));
+        #[cfg(unix)]
+        {
+            fs::write(dir.join("odd:12"), "").unwrap();
+            assert_eq!(one("odd:12"), file(dir.join("odd:12"), None, None));
+            assert_eq!(one("odd:12:4"), file(dir.join("odd:12"), Some(4), None));
+            assert_eq!(one("/etc/passwd:2"), file("/etc/passwd", Some(2), None));
+        }
         assert_eq!(one("sub/../a.py"), file(dir.join("a.py"), None, None));
         assert_eq!(one("new.txt"), file(dir.join("new.txt"), None, None));
-        assert_eq!(one("/etc/passwd:2"), file("/etc/passwd", Some(2), None));
 
-        let url = format!("file://{}/sub/b%20%C3%A9%231.txt", dir.display());
+        // A path on Windows has no slash before its drive, so there is one more in its address.
+        let url = format!("file://{}{}/sub/b%20%C3%A9%231.txt", if cfg!(windows) { "/" } else { "" }, os::path_text(&dir));
         assert_eq!(one(&url), file(dir.join("sub/b é#1.txt"), None, None));
         assert_eq!(one(&url.replace("file://", "file://localhost")), one(&url));
         for bad in ["file://server/x", "file:///%zz", "file:///%+1", "file:///%00", "file:///a%2", "sftp://host/x"] {
@@ -427,22 +526,228 @@ mod tests {
         }
 
         let both = run(&["sub", "a.py", "sub/"]).unwrap();
-        assert_eq!(both.folder.as_deref(), dir.join("sub").to_str());
+        let folder = |args: &[&str]| run(args).unwrap().folder.unwrap();
+        let sub = os::path_text(&dir.join("sub"));
+        assert_eq!(both.folder.as_ref(), Some(&sub));
         assert_eq!(both.files.len(), 1);
-        assert_eq!(run(&["."]).unwrap().folder.as_deref(), dir.to_str());
-        assert_eq!(run(&["sub/deep/.."]).unwrap().folder.as_deref(), dir.join("sub").to_str());
+        assert_eq!(folder(&["."]), os::path_text(&dir));
+        assert_eq!(folder(&["sub/deep/.."]), sub);
         assert!(run(&["sub", "."]).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
+    #[cfg(windows)]
+    fn reads_paths_as_windows_writes_them() {
+        let dir = temp("drives");
+        fs::create_dir_all(dir.join("Some Folder/deep")).unwrap();
+        fs::write(dir.join("Some Folder/A long name.txt"), "").unwrap();
+        let run = |args: &[&str]| parse(args.iter().map(OsString::from), &dir).map(|a| a.open);
+        let one = |arg: &str| run(&[arg]).unwrap().files.remove(0);
+        let text = os::path_text(&dir);
+        assert!(text[1..].starts_with(":/") && text[..1] == text[..1].to_uppercase(), "{text}");
+        let wanted = |line, col| file(dir.join("Some Folder/A long name.txt"), line, col);
+
+        // With a drive, either slash, other letters and a position.
+        let back = format!(r"{}\Some Folder\A long name.txt", text.replace('/', r"\"));
+        for path in [back.clone(), back.replace('\\', "/"), back.to_lowercase(), back.to_uppercase()] {
+            assert_eq!(one(&path), wanted(None, None), "{path}");
+            assert_eq!(one(&format!("{path}:12")), wanted(Some(12), None));
+            assert_eq!(one(&format!("{path}:12:3")), wanted(Some(12), Some(3)));
+            assert_eq!(one(&format!("{path}:12:3:")), wanted(Some(12), Some(3)));
+        }
+        // Without one, and on the drive of the current folder.
+        assert_eq!(one(r"some folder\a LONG name.txt:7"), wanted(Some(7), None));
+        assert_eq!(one(r".\some folder\deep\..\a long name.txt"), wanted(None, None));
+        assert_eq!(one(&back[2..]), wanted(None, None));
+        assert_eq!(one(&format!("{}/new.txt", text.replacen(":/", "://", 1).replace("dewim-cli", "DEWIM-cli"))), file(dir.join("new.txt"), None, None));
+
+        // A file that isn't there keeps its own letters, in the folder that is.
+        assert_eq!(one(r"SOME folder\New.TXT:2"), file(dir.join("Some Folder/New.TXT"), Some(2), None));
+        assert_eq!(one(r"SOME folder\*.txt"), file(dir.join("Some Folder/*.txt"), None, None));
+        // On another computer, whose name and share stay as typed.
+        assert_eq!(one(r"\\127.0.0.1\no-such-share\x.txt:4"), file("//127.0.0.1/no-such-share/x.txt", Some(4), None));
+
+        // One folder, written in several ways. The last one is what "…\Some Folder\" in quotes becomes.
+        let quoted = format!("{}\"", back.rsplit_once('\\').unwrap().0);
+        let both = run(&["some folder", r"SOME FOLDER\", &quoted]).unwrap();
+        assert_eq!(both.folder, Some(os::path_text(&dir.join("Some Folder"))));
+        // The short form of a name, on drives that have them.
+        let short = dir.join("SOMEFO~1");
+        if short.exists() {
+            assert_eq!(run(&[short.to_str().unwrap()]).unwrap().folder, both.folder);
+        }
+        // A link keeps its own name, in the letters it has.
+        crate::files::link(dir.join("Some Folder"), dir.join("Link"));
+        assert_eq!(run(&["link"]).unwrap().folder, Some(os::path_text(&dir.join("Link"))));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn reads_options() {
-        let run = |args: &[&str]| parse(args.iter().map(OsString::from), Path::new("/"));
+        let top = Path::new(if cfg!(windows) { "C:/" } else { "/" });
+        let run = |args: &[&str]| parse(args.iter().map(OsString::from), top);
         assert!(run(&["--help"]).unwrap().print.unwrap().contains("Usage"));
         assert_eq!(run(&["-V"]).unwrap().print.unwrap(), concat!("dewim ", env!("CARGO_PKG_VERSION"), "\n"));
         assert!(run(&["-n"]).unwrap().new_window);
         assert!(run(&["--nope"]).is_err());
-        assert_eq!(run(&["--", "--nope"]).unwrap().open.files, [file("/--nope", None, None)]);
+        assert_eq!(run(&["--", "--nope"]).unwrap().open.files, [file(top.join("--nope"), None, None)]);
+    }
+
+    fn wanted(name: &str) -> Open {
+        Open { folder: Some("/tmp".into()), files: vec![file(name, Some(3), None)] }
+    }
+
+    /// The only test that touches the shared state, so it runs as one piece.
+    #[test]
+    fn files_wait_for_the_page_and_then_arrive_as_events() {
+        let (tx, rx) = mpsc::channel();
+        let give = |name, token| receive(wanted(name), token, |v| tx.send(v.clone()).unwrap());
+        assert!(give("/early", None));
+        assert!(rx.try_recv().is_err());
+        let first = handle("args", &Json::Null).unwrap();
+        assert_eq!(first.get("files"), &Json::from(wanted("/early").files));
+        assert_eq!(first.get("folder").as_str(), Some("/tmp"));
+        assert_eq!(first.get("newWindow"), &Json::Bool(false));
+        let again = handle("args", &Json::Null).unwrap();
+        assert_eq!((again.get("files"), again.get("folder")), (&Json::Arr(vec![]), &Json::Null));
+
+        assert!(give("/late", Some("t".into())));
+        assert_eq!(rx.try_recv().unwrap(), wanted("/late").json());
+        assert_eq!(take_token().as_deref(), Some("t"));
+        assert_eq!(take_token(), None);
+
+        shutdown();
+        assert!(!give("/x", None));
+    }
+
+    #[cfg(windows)]
+    mod one_window {
+        use super::*;
+        use std::{
+            fs::File,
+            process::{Child, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        const WAIT: Duration = Duration::from_secs(10);
+
+        fn name(test: &str) -> String {
+            format!("{}-{test}-{}", pipe::name().unwrap(), std::process::id())
+        }
+
+        fn connect(name: &str) -> io::Result<File> {
+            File::options().read(true).write(true).open(name)
+        }
+
+        /// Not a test by itself: the second process of the tests below.
+        #[test]
+        fn helper() {
+            let (Some(dir), Ok(name)) = (env::var_os("DEWIM_TEST_DIR").map(PathBuf::from), env::var("DEWIM_TEST_PIPE")) else { return };
+            let listener = pipe::hand_over(&name, &wanted("C:/from child é.txt"), |_| true).unwrap();
+            fs::write(dir.join("result"), if listener.is_some() { "listening" } else { "sent" }).unwrap();
+            if listener.is_some() {
+                thread::sleep(WAIT * 3); // until the test kills it
+            }
+        }
+
+        fn spawn(dir: &Path, name: &str) -> Child {
+            os::command(env::current_exe().unwrap())
+                .args(["--exact", "cli::tests::one_window::helper"])
+                .env("DEWIM_TEST_DIR", dir)
+                .env("DEWIM_TEST_PIPE", name)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+
+        #[test]
+        fn a_second_process_hands_its_files_over() {
+            let (dir, name) = (temp("two"), name("two"));
+            let (tx, rx) = mpsc::channel();
+            let listener = pipe::hand_over(&name, &Open::default(), move |open| tx.send(open).is_ok()).unwrap();
+            assert!(listener.is_some());
+
+            // Someone who connects and says nothing useful must not break it.
+            for text in ["", "[1]\n", "no end"] {
+                let end = Instant::now() + WAIT;
+                let mut pipe = loop {
+                    match connect(&name) {
+                        Ok(pipe) => break pipe,
+                        Err(e) => assert!(Instant::now() < end, "{e}"),
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                };
+                pipe.write_all(text.as_bytes()).unwrap();
+            }
+
+            assert!(spawn(&dir, &name).wait().unwrap().success());
+            assert_eq!(fs::read_to_string(dir.join("result")).unwrap(), "sent");
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), wanted("C:/from child é.txt"));
+            // Much more than the pipe holds at a time.
+            let many = Open { folder: None, files: (0..5000).map(|n| file(format!("C:/a folder/file {n}"), Some(n), None)).collect() };
+            assert!(pipe::hand_over(&name, &many, |_| true).unwrap().is_none());
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), many);
+
+            // The name is free as soon as the window closes, and the next one takes it.
+            drop(listener);
+            assert!(connect(&name).is_err());
+            assert!(pipe::hand_over(&name, &Open::default(), |_| true).unwrap().is_some());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn a_killed_window_leaves_no_trouble() {
+            let (dir, name) = (temp("killed"), name("killed"));
+            let mut child = spawn(&dir, &name);
+            let start = Instant::now();
+            while !fs::read_to_string(dir.join("result")).is_ok_and(|r| r == "listening") {
+                assert!(start.elapsed() < WAIT, "timed out");
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(pipe::hand_over(&name, &wanted("C:/x"), |_| true).unwrap().is_none());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(pipe::hand_over(&name, &wanted("C:/x"), |_| true).unwrap().is_some());
+            fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn many_starts_at_once_give_one_window() {
+            let name = name("race");
+            let starts: Vec<_> = (0..12)
+                .map(|_| {
+                    let name = name.clone();
+                    thread::spawn(move || pipe::hand_over(&name, &wanted("C:/z"), |_| true).unwrap())
+                })
+                .collect();
+            // All of them are kept until the end, so the one window stays open.
+            let all: Vec<_> = starts.into_iter().map(|t| t.join().unwrap()).collect();
+            assert_eq!(all.iter().filter(|listener| listener.is_some()).count(), 1);
+        }
+
+        #[test]
+        fn a_window_that_refuses_or_hangs_or_is_not_ours_is_an_error() {
+            let busy = name("refuse");
+            let listener = pipe::hand_over(&busy, &Open::default(), |_| false).unwrap();
+            assert!(listener.is_some() && pipe::hand_over(&busy, &wanted("C:/x"), |_| true).is_err());
+
+            // It takes the message and never answers: the second start gives up after 3 seconds.
+            let hangs = name("hang");
+            let (tx, rx) = mpsc::channel::<()>();
+            let listener = pipe::hand_over(&hangs, &Open::default(), move |_| rx.recv_timeout(WAIT).is_ok()).unwrap();
+            let start = Instant::now();
+            assert!(listener.is_some() && pipe::hand_over(&hangs, &wanted("C:/x"), |_| true).is_err());
+            assert!(start.elapsed() >= Duration::from_secs(2) && start.elapsed() < WAIT);
+            drop(tx);
+
+            // A pipe with the right name that belongs to someone else, as far as this user may make one.
+            let other = name("other");
+            if pipe::owned_by_administrators(&other, || assert!(pipe::hand_over(&other, &wanted("C:/x"), |_| true).is_err())).is_err() {
+                println!("this user is no administrator, so the owner isn't tested");
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -451,7 +756,6 @@ mod tests {
         use std::{
             os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}},
             process::{Child, Stdio},
-            sync::mpsc,
             thread,
             time::{Duration, Instant},
         };
@@ -462,10 +766,6 @@ mod tests {
             let dir = temp(name);
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
             dir
-        }
-
-        fn wanted(name: &str) -> Open {
-            Open { folder: Some("/tmp".into()), files: vec![file(name, Some(3), None)] }
         }
 
         /// Not a test by itself: the second process of the tests below.
@@ -561,29 +861,6 @@ mod tests {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
             assert!(socket::hand_over(&dir, &wanted("/x"), None, |_, _| true).is_err());
             fs::remove_dir_all(&dir).unwrap();
-        }
-
-        /// The only test that touches the shared state, so it runs as one piece.
-        #[test]
-        fn files_wait_for_the_page_and_then_arrive_as_events() {
-            let (tx, rx) = mpsc::channel();
-            let give = |name, token| receive(wanted(name), token, |v| tx.send(v.clone()).unwrap());
-            assert!(give("/early", None));
-            assert!(rx.try_recv().is_err());
-            let first = handle("args", &Json::Null).unwrap();
-            assert_eq!(first.get("files"), &Json::from(wanted("/early").files));
-            assert_eq!(first.get("folder").as_str(), Some("/tmp"));
-            assert_eq!(first.get("newWindow"), &Json::Bool(false));
-            let again = handle("args", &Json::Null).unwrap();
-            assert_eq!((again.get("files"), again.get("folder")), (&Json::Arr(vec![]), &Json::Null));
-
-            assert!(give("/late", Some("t".into())));
-            assert_eq!(rx.try_recv().unwrap(), wanted("/late").json());
-            assert_eq!(take_token().as_deref(), Some("t"));
-            assert_eq!(take_token(), None);
-
-            shutdown();
-            assert!(!give("/x", None));
         }
     }
 }
