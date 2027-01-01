@@ -259,6 +259,25 @@ if (id) {
     await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true }))");
     await until("the preview", "return !!document.querySelector('#preview .katex')");
   });
+  await check("The terminal runs a command", async () => {
+    const toggle = () => js("window.dispatchEvent(new KeyboardEvent('keydown', { key: '`', code: 'Backquote', ctrlKey: true, bubbles: true }))");
+    const rows = "(document.querySelector('.xterm-rows')?.innerText ?? '')";
+    await toggle();
+    await until("a prompt", `return !!${rows}.trim()`);
+    const el = await js("return document.querySelector('.xterm-helper-textarea')");
+    await send("POST", `/${id}/element/${Object.values(el)[0]}/value`, { text: "git --version\uE007" });
+    await until("its output", `return /git version \\d/.test(${rows})`);
+    if (windows && process.env.SHOTS) {
+      mkdirSync(process.env.SHOTS, { recursive: true });
+      const file = join(resolve(process.env.SHOTS), "terminal.png").replaceAll("'", "''");
+      desktop(`[Win.Api]::MoveWindow($w, 0, 0, 1024, 720, $true) | Out-Null; Start-Sleep 2
+        Add-Type -AssemblyName System.Drawing
+        $picture = New-Object System.Drawing.Bitmap 1024, 720
+        [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+        $picture.Save('${file}')`);
+    }
+    await toggle();
+  });
   await check("A plugin runs once it is allowed, and finds no way out", async () => {
     await js("window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true }))");
     const press = async (what, find) => {
