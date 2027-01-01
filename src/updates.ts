@@ -2,16 +2,18 @@
 // automatically" on, Dewim looks soon after it starts and then once a day, downloads a newer
 // version in the background, and offers it in the status bar. Installing the Arch or Debian
 // package asks for the password; a new AppImage replaces the old one. Either takes effect
-// when Dewim starts again.
+// when Dewim starts again. On Windows, Dewim has to close before its installer can work, so
+// "Install" first asks what quitting asks; the installer then starts the new version.
 
 import "./updates.css";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { inTauri, on } from "./api";
+import { keepAgain } from "./recovery";
 import { generalRows, getSetting, onSetting } from "./settings";
 import { h, type App } from "./types";
 
-interface Support { kind: "pacman" | "deb" | "appimage" | "other"; canInstall: boolean; asksPassword: boolean }
+interface Support { kind: "pacman" | "deb" | "appimage" | "nsis" | "other"; canInstall: boolean; asksPassword: boolean }
 interface Found { version: string; notes: string | null; ready: boolean }
 
 type State =
@@ -35,6 +37,8 @@ let app: App;
 let state: State = { is: "idle" };
 let running = "";
 let support: Promise<Support>;
+/** Installing ends Dewim, as on Windows. */
+let closes = false;
 /** The check that is running, which a check asked for meanwhile waits for. */
 let pending: Promise<void> | null = null;
 const shown = new Set<() => void>();
@@ -46,7 +50,7 @@ function set(next: State) {
   state = next;
   button.hidden = state.is !== "ready" && state.is !== "installed";
   button.textContent = state.is === "ready" ? `Update to ${state.version}` : state.is === "installed" ? "Restart to update" : "";
-  button.title = state.is === "ready" ? "Install the new version of Dewim" : "Start Dewim again to use the new version";
+  button.title = state.is === "ready" ? `Install the new version of Dewim${closes ? ". Dewim closes for it and opens again" : ""}` : "Start Dewim again to use the new version";
   for (const draw of shown) draw();
 }
 
@@ -90,16 +94,25 @@ async function look(asked: boolean): Promise<void> {
 async function install(): Promise<void> {
   if (state.is !== "ready") return;
   const { version } = state;
+  // Two clicks would ask twice.
+  if (closes && (asking || !(await quitFirst()) || state.is !== "ready")) return;
   set({ is: "installing", version });
   try {
-    await invoke("update_install");
+    await invoke("update_install"); // on Windows it doesn't come back
     set({ is: "installed", version });
     app.toast(`Dewim ${version} is installed. Restart to use it.`);
   } catch (err) {
     set({ is: "ready", version });
     app.toast(message(err), "error");
+    if (closes) keepAgain();
   }
 }
+
+let asking = false;
+const quitFirst = () => {
+  asking = true;
+  return app.mayQuit(install).finally(() => (asking = false));
+};
 
 /** Quits as closing the window does, which asks about unsaved files, then starts again. */
 async function restart(): Promise<void> {
@@ -151,7 +164,7 @@ function row(): HTMLElement {
       : state.is === "available" ? ["Releases", releases, false]
       : ["Check now", () => check(true), ["checking", "downloading", "installing"].includes(state.is)];
     action.textContent = title;
-    action.title = state.is === "ready" && asksPassword ? "Installing asks for your password" : "";
+    action.title = state.is !== "ready" ? "" : asksPassword ? "Installing asks for your password" : closes ? "Dewim closes for this and opens again" : "";
     action.disabled = busy;
     action.onclick = () => void run();
   };
@@ -181,6 +194,10 @@ export function init(a: App): void {
   if (!inTauri) return;
   app = a;
   support = invoke<Support>("update_support");
+  support.then((s) => {
+    closes = s.kind === "nsis";
+    set(state);
+  }, () => {});
   getVersion().then((v) => {
     running = v;
     set(state);
