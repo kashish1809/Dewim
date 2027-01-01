@@ -3,6 +3,7 @@
 // Without a detail, anything may have changed.
 
 import { call, on } from "./api";
+import { inside, key } from "./paths";
 import type { App } from "./types";
 
 export interface Changes {
@@ -30,7 +31,7 @@ export function whenChanged(path: string, check: () => void): () => void {
   const follower: Follower = { path, check };
   const changed = (e: Event) => {
     const c = (e as CustomEvent<Changes | undefined>).detail;
-    if (!c || c.all || c.paths.some((p) => path === p || path.startsWith(`${p}/`))) check();
+    if (!c || c.all || c.paths.some((p) => inside(p, path))) check();
   };
   window.addEventListener("files-changed", changed);
   window.addEventListener("focus", check);
@@ -90,11 +91,11 @@ export function init(application: App): void {
   const mtime = (path: string) => call<number | null>("files.mtime", { path }).catch(() => null);
   const saved = new Map<string, number | null>();
   app.on("save", async (path) => {
-    if (path) saved.set(path, await mtime(path));
+    if (path) saved.set(key(path), await mtime(path));
   });
   on<Changes>("files-watch", async ({ paths, git, all }) => {
     // What Dewim saved itself is no news.
-    const own = await Promise.all(paths.map(async (p) => saved.has(p) && (await mtime(p)) === saved.get(p)));
+    const own = await Promise.all(paths.map(async (p) => saved.has(key(p)) && (await mtime(p)) === saved.get(key(p))));
     const detail: Changes = { paths: paths.filter((_, i) => !own[i]), git, all };
     if (detail.paths.length || git || all) window.dispatchEvent(new CustomEvent("files-changed", { detail }));
   });

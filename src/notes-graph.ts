@@ -4,6 +4,7 @@
 import "./notes-graph.css";
 import { call, on } from "./api";
 import { iconButton } from "./icons";
+import { basename, same } from "./paths";
 import { h, type App, type View } from "./types";
 
 interface Node { id: string; title: string; tags: string[]; folder: string; exists: boolean }
@@ -18,7 +19,7 @@ interface Dot extends Node {
 }
 
 const isNote = (path: string | null): path is string => !!path && /\.md$/i.test(path);
-const stem = (path: string) => path.split(/[\\/]/).pop()!.replace(/\.md$/i, "");
+const stem = (path: string) => basename(path).replace(/\.md$/i, "");
 
 /** Repulsion only reaches the dots in the cells around a dot, so thousands stay smooth. */
 const CELL = 90;
@@ -320,7 +321,7 @@ function graphView(app: App, start: string | null): View {
         c.strokeStyle = bright ? accent : muted;
         c.stroke();
       }
-      if (d.id === active) {
+      if (same(d.id, active)) {
         c.globalAlpha = 1;
         c.lineWidth = 2 / k;
         c.strokeStyle = accent;
@@ -339,7 +340,7 @@ function graphView(app: App, start: string | null): View {
     const labelAll = k >= 1.3;
     for (const d of shown) {
       if (d === hover) continue;
-      if (!labelAll && !(lit?.has(d) && k >= 0.7) && d.id !== active) continue;
+      if (!labelAll && !(lit?.has(d) && k >= 0.7) && !same(d.id, active)) continue;
       const sx = d.x * k + tx, sy = d.y * k + ty + d.r * k + 3;
       if (sx < -100 || sy < -20 || sx > width + 100 || sy > height + 20) continue;
       c.globalAlpha = dim(d) ? 0.3 : d.exists ? 0.9 : 0.6;

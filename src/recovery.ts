@@ -3,6 +3,7 @@
 
 import { call } from "./api";
 import { askWhich } from "./dialog";
+import { basename, same } from "./paths";
 import { shownPath } from "./remote";
 import type { App } from "./types";
 
@@ -37,7 +38,6 @@ const told = new Set<string>();
 /** Backups that failed are reported once, until one works again. */
 let failing = false;
 
-const name = (path: string) => path.split("/").pop() || path;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Names this page. It stays the same when the page reloads. */
@@ -69,7 +69,7 @@ function changed(path: string) {
     const text = file.text();
     if (text.length > MAX_LENGTH) {
       backup.tooBig = true;
-      return app.toast(`${name(path)} is too big for crash recovery. Save it often.`);
+      return app.toast(`${basename(path)} is too big for crash recovery. Save it often.`);
     }
     const { kind } = file;
     const mtime = file.mtime();
@@ -101,6 +101,9 @@ export async function discardAll(): Promise<void> {
   await Promise.all([...backups.keys()].map(drop));
 }
 
+/** Dewim goes on after all, such as when an update couldn't be installed: keep what is unsaved again. */
+export const keepAgain = () => app.openFiles().filter((f) => f.dirty).forEach((f) => changed(f.path));
+
 let running: Promise<void> = Promise.resolve();
 
 /** Bring back unsaved work that belongs to the open folder. One call at a time, as it may ask something. */
@@ -115,9 +118,9 @@ async function find() {
   const back: string[] = [];
   for (const f of found.files) {
     try {
-      if (await bringBack(f)) back.push(name(f.path));
+      if (await bringBack(f)) back.push(basename(f.path));
     } catch (err) {
-      app.toast(`Couldn't bring back your unsaved changes in ${name(f.path)}: ${message(err)} Dewim keeps them and tries again at the next start.`, "error");
+      app.toast(`Couldn't bring back your unsaved changes in ${basename(f.path)}: ${message(err)} Dewim keeps them and tries again at the next start.`, "error");
     }
   }
   if (back.length) {
@@ -134,12 +137,12 @@ async function find() {
 
 /** True when the text is back in an unsaved tab. */
 async function bringBack({ id, path, kind, text, state }: Found["files"][number]): Promise<boolean> {
-  const open = app.openFiles().find((f) => f.path === path && f.dirty);
+  const open = app.openFiles().find((f) => same(f.path, path) && f.dirty);
   if (open?.text() === text) return remove(id).then(() => false);
   if (open || state === "changed") {
     const [why, disk, mine] = open
-      ? [`${name(path)} has unsaved changes here, and other unsaved text from before Dewim stopped.`, "This one", "Earlier one"]
-      : [`${name(path)} changed on disk after your last unsaved edits.`, "File on disk", "My text"];
+      ? [`${basename(path)} has unsaved changes here, and other unsaved text from before Dewim stopped.`, "This one", "Earlier one"]
+      : [`${basename(path)} changed on disk after your last unsaved edits.`, "File on disk", "My text"];
     const answer = await askWhich(`${why} Which one do you want to keep? Keeping both puts the unsaved text from before in a file beside it.`,
       [["disk", disk], ["mine", mine], ["both", "Both"]], "Decide later");
     if (!answer) return false;

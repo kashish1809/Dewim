@@ -6,9 +6,9 @@ import { M, monacoLoaded, whenMonaco } from "./monaco";
 import "./palette.css"; // the symbol search looks like the command palette
 import "./lsp.css";
 import { call, on } from "./api";
-import { basename } from "./files";
 import { askAgent, linesAround } from "./ask";
 import { fileIcon, icon, iconButton } from "./icons";
+import { address, basename, inside, isAbsolute, join, native, onWindows, pathOf, relative, same, slashes } from "./paths";
 import { remoteOf } from "./remote";
 import { h, type App } from "./types";
 
@@ -97,6 +97,12 @@ export const fromRange = (r: monaco.IRange): LspRange => ({
   start: { line: r.startLineNumber - 1, character: r.startColumn - 1 },
   end: { line: r.endLineNumber - 1, character: r.endColumn - 1 },
 });
+/** A file's address from a server. An open file keeps the one it has here: on Windows, a server may write its name in other letters. */
+function toUri(text: string): monaco.Uri {
+  const uri = M.Uri.parse(text);
+  if (!onWindows || uri.scheme !== "file" || M.editor.getModel(uri)) return uri;
+  return M.editor.getModels().find((m) => m.uri.scheme === "file" && same(pathOf(m.uri), pathOf(uri)))?.uri ?? uri;
+}
 const fromPos = (p: monaco.IPosition): LspPos => ({ line: p.lineNumber - 1, character: p.column - 1 });
 
 /** Apply edits to plain text. Positions count UTF-16 units, as strings do here. */
@@ -178,7 +184,7 @@ function toMarker(d: Diagnostic): monaco.editor.IMarkerData {
     code: code && d.codeDescription ? { value: code, target: M.Uri.parse(d.codeDescription.href) } : code,
     tags: d.tags as monaco.MarkerTag[] | undefined, // same numbers in both
     relatedInformation: d.relatedInformation?.map((r) => ({
-      resource: M.Uri.parse(r.location.uri),
+      resource: toUri(r.location.uri),
       message: r.message,
       ...toRange(r.location.range),
     })),
@@ -203,12 +209,12 @@ function toLinks(result: any): monaco.languages.LocationLink[] {
   return (Array.isArray(result) ? result : result ? [result] : []).map((l: any) =>
     l.targetUri
       ? {
-          uri: M.Uri.parse(l.targetUri),
+          uri: toUri(l.targetUri),
           range: toRange(l.targetRange),
           targetSelectionRange: toRange(l.targetSelectionRange),
           originSelectionRange: l.originSelectionRange && toRange(l.originSelectionRange),
         }
-      : { uri: M.Uri.parse(l.uri), range: toRange(l.range) },
+      : { uri: toUri(l.uri), range: toRange(l.range) },
   );
 }
 
@@ -217,7 +223,7 @@ export function toHint(i: any, server: string): monaco.languages.InlayHint {
     label: typeof i.label === "string" ? i.label : i.label.map((p: any) => ({
       label: p.value,
       tooltip: toDoc(p.tooltip),
-      location: p.location && { uri: M.Uri.parse(p.location.uri), range: toRange(p.location.range) },
+      location: p.location && { uri: toUri(p.location.uri), range: toRange(p.location.range) },
       command: p.command && { id: RUN, title: p.command.title ?? "", arguments: [server, p.command] },
     })),
     position: { lineNumber: i.position.line + 1, column: i.position.character + 1 },
@@ -258,7 +264,7 @@ export function globToRegExp(glob: string, folder = ""): RegExp {
     else if (c === "?") out += "[^/]";
     else out += escapeRegExp(c);
   }
-  return new RegExp(`^${out}${")".repeat(open)}$`);
+  return new RegExp(`^${out}${")".repeat(open)}$`, onWindows ? "i" : "");
 }
 
 const overlaps = (a: LspRange, b: LspRange) => {
@@ -293,7 +299,7 @@ const hinted = new Set<string>();
 const infoOf = (path: string): [string, string] | undefined => FILES[/\.([^./]+)$/.exec(path)?.[1].toLowerCase() ?? ""];
 const fileInfo = (m: Model) => (m.uri.scheme === "file" ? infoOf(m.uri.path) : undefined);
 const inFolder = (path: string, root: string | null) =>
-  root !== null && path.startsWith(root.replace(/\/*$/, "/")) && !path.includes("/../");
+  root !== null && inside(root, path) && !same(root, path) && !path.includes("/../");
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // ---------- Workspace edits ----------
@@ -303,21 +309,21 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
   const steps: any[] =
     edit?.documentChanges ??
     Object.entries(edit?.changes ?? {}).map(([uri, edits]) => ({ textDocument: { uri }, edits }));
-  const pathOf = (uri: string) => {
-    const path = M.Uri.parse(uri).fsPath;
+  const fileOf = (uri: string) => {
+    const path = pathOf(toUri(uri));
     if (!inFolder(path, root)) throw new Error(`Not changing ${path}: it is outside the open folder.`);
     return path;
   };
-  const under = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
+  const under = (path: string, folder: string) => inside(folder, path);
 
   // An open file that gets a new path is closed and opened again, so it changes
   // on disk like files that aren't open. That needs its text to be saved.
-  const moving = steps.filter((s) => s.kind === "rename").map((s) => pathOf(s.oldUri));
+  const moving = steps.filter((s) => s.kind === "rename").map((s) => fileOf(s.oldUri));
   const moves = (path: string) => moving.some((from) => under(path, from));
   for (const m of M.editor.getModels()) {
-    if (m.uri.scheme !== "file" || !moves(m.uri.fsPath)) continue;
-    if (m.getValue() !== (await call<string>("files.read", { path: m.uri.fsPath }))) {
-      throw new Error(`Save ${basename(m.uri.fsPath)} first: this also gives it a new name.`);
+    if (m.uri.scheme !== "file" || !moves(pathOf(m.uri))) continue;
+    if (m.getValue() !== (await call<string>("files.read", { path: pathOf(m.uri) }))) {
+      throw new Error(`Save ${basename(pathOf(m.uri))} first: this also gives it a new name.`);
     }
   }
 
@@ -336,11 +342,11 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
     return call<string>("files.read", { path });
   };
   for (const s of steps) {
-    const uri = M.Uri.parse(s.textDocument?.uri ?? s.uri ?? s.oldUri);
-    const model = s.kind || moves(uri.fsPath) ? null : M.editor.getModel(uri);
+    const uri = toUri(s.textDocument?.uri ?? s.uri ?? s.oldUri);
+    const model = s.kind || moves(pathOf(uri)) ? null : M.editor.getModel(uri);
     if (!model) onDisk = true;
     if (s.kind === "create") {
-      const path = pathOf(s.uri);
+      const path = fileOf(s.uri);
       // An existing file stays as it is, and later edits apply to its text.
       if (s.options?.ignoreIfExists && (await call("files.mtime", { path })) !== null) continue;
       texts.set(path, "");
@@ -350,7 +356,7 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
         }),
       );
     } else if (s.kind === "rename") {
-      const [from, to] = [pathOf(s.oldUri), pathOf(s.newUri)];
+      const [from, to] = [fileOf(s.oldUri), fileOf(s.newUri)];
       if ((await call("files.mtime", { path: to })) !== null) {
         if (s.options?.ignoreIfExists) continue;
         throw new Error(`${basename(to)} already exists.`);
@@ -381,7 +387,7 @@ export async function applyWorkspaceEdit(edit: any, root: string | null, client?
           model.pushStackElement();
         });
       } else {
-        const path = pathOf(s.textDocument.uri);
+        const path = fileOf(s.textDocument.uri);
         const text = applyTextEdits(await read(path), s.edits);
         texts.set(path, text);
         work.push(async () => {
@@ -430,7 +436,7 @@ class Doc {
     });
   }
   get uri() {
-    return this.model.uri.toString();
+    return address(this.model.uri);
   }
   dirty() {
     return this.full || this.changes.length > 0;
@@ -582,13 +588,13 @@ export class Client {
     }
     this.id = r.id;
     if (this.closing) return this.stop();
-    const rootUri = M.Uri.file(this.root).toString();
+    const rootUri = address(M.Uri.file(this.root));
     const init = await this.request("initialize", {
       processId: r.pid,
       clientInfo: { name: "Dewim" },
-      rootPath: this.root,
+      rootPath: native(this.root),
       rootUri,
-      workspaceFolders: [{ uri: rootUri, name: this.root.split("/").pop() || this.root }],
+      workspaceFolders: [{ uri: rootUri, name: basename(this.root) }],
       capabilities: CAPABILITIES,
     });
     if (this.closing) return;
@@ -688,7 +694,7 @@ export class Client {
 
   private notified(method: string, p: any) {
     if (method === "textDocument/publishDiagnostics") {
-      const uri = M.Uri.parse(p.uri);
+      const uri = toUri(p.uri);
       if (p.diagnostics.length) this.diagnostics.set(uri.toString(), p.diagnostics);
       else this.diagnostics.delete(uri.toString());
       this.mark(uri);
@@ -715,7 +721,7 @@ export class Client {
           (i.section ? i.section.split(".") : []).reduce((o: any, k) => o?.[k], SETTINGS[this.server]) ?? null,
         );
       case "workspace/workspaceFolders":
-        return [{ uri: M.Uri.file(this.root).toString(), name: this.root.split("/").pop() }];
+        return [{ uri: address(M.Uri.file(this.root)), name: basename(this.root) }];
       case "workspace/applyEdit":
         try {
           await applyWorkspaceEdit(p.edit, this.root, this);
@@ -742,9 +748,9 @@ export class Client {
         app.toast(`${this.server}: ${p.message}`, p.type === 1 ? "error" : "info");
         return null;
       case "window/showDocument": {
-        const uri = M.Uri.parse(p.uri);
+        const uri = toUri(p.uri);
         if (p.external || uri.scheme !== "file") return { success: false };
-        await app.openFile(uri.fsPath, (p.selection?.start.line ?? 0) + 1, (p.selection?.start.character ?? 0) + 1);
+        await app.openFile(pathOf(uri), (p.selection?.start.line ?? 0) + 1, (p.selection?.start.character ?? 0) + 1);
         return { success: true };
       }
       case "window/workDoneProgress/create":
@@ -764,8 +770,9 @@ export class Client {
 
   private watch(id: string, watchers: { globPattern: any; kind?: number }[]) {
     const list = watchers.map(({ globPattern: g, kind }) => {
-      const folder = typeof g === "string" ? (/^(\/|\*\*)/.test(g) ? "" : this.root) : M.Uri.parse(g.baseUri.uri ?? g.baseUri).fsPath;
-      return { pattern: globToRegExp(typeof g === "string" ? g : g.pattern, folder), kind: kind ?? 7 };
+      const glob = slashes(typeof g === "string" ? g : g.pattern);
+      const folder = typeof g !== "string" ? pathOf(M.Uri.parse(g.baseUri.uri ?? g.baseUri)) : isAbsolute(glob) || glob.startsWith("**") ? "" : this.root;
+      return { pattern: globToRegExp(glob, folder), kind: kind ?? 7 };
     });
     this.watchers.set(id, list);
     lookForChanges([]); // the first look only takes stock
@@ -777,7 +784,7 @@ export class Client {
     const all = [...this.watchers.values()].flat();
     const changes = list
       .filter((c) => all.some((w) => w.kind & (1 << (c.type - 1)) && w.pattern.test(c.path)))
-      .map((c) => ({ uri: M.Uri.file(c.path).toString(), type: c.type }));
+      .map((c) => ({ uri: address(M.Uri.file(c.path)), type: c.type }));
     if (changes.length) this.notify("workspace/didChangeWatchedFiles", { changes });
   }
 
@@ -801,7 +808,7 @@ export class Client {
     if (!doc) return;
     doc.detach();
     this.docs.delete(uri);
-    this.notify("textDocument/didClose", { textDocument: { uri } });
+    this.notify("textDocument/didClose", { textDocument: { uri: address(m.uri) } });
   }
   /**
    * We changed a file that isn't open on disk, such as in a rename. A server
@@ -809,9 +816,10 @@ export class Client {
    */
   wroteOnDisk(path: string, text: string) {
     const info = infoOf(path);
-    const uri = M.Uri.file(path).toString();
+    const file = toUri(M.Uri.file(path).toString());
+    const uri = address(file);
     const watched = [...this.watchers.values()].flat().some((w) => w.pattern.test(path));
-    if (!this.ready || info?.[0] !== this.server || this.docs.has(uri) || watched) return;
+    if (!this.ready || info?.[0] !== this.server || this.docs.has(file.toString()) || watched) return;
     this.notify("textDocument/didOpen", { textDocument: { uri, languageId: info[1], version: 1, text } });
     this.notify("textDocument/didClose", { textDocument: { uri } });
   }
@@ -857,7 +865,7 @@ export class Client {
     const c = this.caps;
     const exts = Object.keys(FILES).filter((e) => FILES[e][0] === this.server);
     const files = exts.map((e) => ({ scheme: "file", pattern: `**/*.${e}` }));
-    const doc = (m: Model) => ({ textDocument: { uri: m.uri.toString() } });
+    const doc = (m: Model) => ({ textDocument: { uri: address(m.uri) } });
     const at = (m: Model, p: monaco.IPosition) => ({ ...doc(m), position: fromPos(p) });
     const list: (monaco.IDisposable | false | undefined)[] = [];
     const raw = new WeakMap<object, any>();
@@ -1032,7 +1040,7 @@ export class Client {
       onDidChange: this.tokensChanged.event,
       getLegend: () => legend,
       provideDocumentSemanticTokens: async (m, previousResultId, token) => {
-        const textDocument = { uri: m.uri.toString() };
+        const textDocument = { uri: address(m.uri) };
         const r = previousResultId && c.full.delta
           ? await this.ask("textDocument/semanticTokens/full/delta", { textDocument, previousResultId }, token)
           : await this.ask("textDocument/semanticTokens/full", { textDocument }, token);
@@ -1119,7 +1127,7 @@ const LEVELS = ["Error", "Warning", "Info"];
 const levelOf = (d: Diagnostic) => (d.severity ?? 1) - 1;
 const shortPath = (path: string) => {
   const root = app.root();
-  return inFolder(path, root) ? path.slice(root!.replace(/\/*$/, "/").length) : path;
+  return inFolder(path, root) ? relative(root!, path) : path;
 };
 
 const problems = h("div", { class: "lsp-problems" });
@@ -1136,7 +1144,7 @@ function showProblems() {
   const byFile = new Map<string, Diagnostic[]>();
   for (const c of clients.values()) {
     for (const [uri, list] of c.diagnostics) {
-      const path = M.Uri.parse(uri).fsPath;
+      const path = pathOf(M.Uri.parse(uri));
       const shown = list.filter((d) => levelOf(d) < LEVELS.length); // hints only fade code out
       if (shown.length) byFile.set(path, [...(byFile.get(path) ?? []), ...shown]);
     }
@@ -1227,7 +1235,7 @@ function findSymbols() {
       // Some servers leave the place out until it is needed.
       const s = symbol.location.range ? symbol : (await client.request("workspaceSymbol/resolve", symbol)) ?? symbol;
       const start = s.location.range?.start;
-      await app.openFile(M.Uri.parse(s.location.uri).fsPath, start && start.line + 1, start && start.character + 1);
+      await app.openFile(pathOf(toUri(s.location.uri)), start && start.line + 1, start && start.character + 1);
     } catch (e) {
       app.toast(message(e), "error");
     }
@@ -1263,10 +1271,10 @@ function findSymbols() {
     if (!found.length) return say(error || "No symbols found");
     list.replaceChildren(...found.map(({ symbol: s }, i) => {
       const line = s.location.range ? `:${s.location.range.start.line + 1}` : "";
-      const row = h("div", { class: "palette-item", id: `lsp-symbol-${i}`, role: "option", title: M.Uri.parse(s.location.uri).fsPath },
+      const row = h("div", { class: "palette-item", id: `lsp-symbol-${i}`, role: "option", title: pathOf(toUri(s.location.uri)) },
         h("span", { class: "palette-label" }, s.name,
           h("span", { class: "lsp-container" }, [M.languages.SymbolKind[s.kind - 1], s.containerName].filter(Boolean).join(" in "))),
-        h("kbd", {}, shortPath(M.Uri.parse(s.location.uri).fsPath) + line));
+        h("kbd", {}, shortPath(pathOf(toUri(s.location.uri))) + line));
       row.onmousedown = (e) => e.preventDefault(); // it would take the focus from the input
       row.onclick = () => choose(i);
       return row;
@@ -1304,8 +1312,11 @@ function findSymbols() {
 export const activeEditor = () => {
   if (!monacoLoaded()) return null;
   // One file can be open on both sides of a split.
-  const same = M.editor.getEditors().filter((e) => e.getModel()?.uri.fsPath === app.activePath());
-  return same.find((e) => e.hasTextFocus()) ?? same[0] ?? null;
+  const showing = M.editor.getEditors().filter((e) => {
+    const uri = e.getModel()?.uri;
+    return !!uri && same(pathOf(uri), app.activePath());
+  });
+  return showing.find((e) => e.hasTextFocus()) ?? showing[0] ?? null;
 };
 
 /** Whether a language server offers completions for this file. */
@@ -1341,7 +1352,7 @@ async function consider(m: Model) {
   if (client) return client.open(m);
   const root = app.root();
   // Servers can run a project's own code, such as build scripts.
-  if (!inFolder(m.uri.fsPath, root) || !app.trusted() || remoteOf(root)) return;
+  if (!inFolder(pathOf(m.uri), root) || !app.trusted() || remoteOf(root)) return;
   const info = (await servers).find((s) => s.server === server);
   if (m.isDisposed() || app.root() !== root || clients.has(server) || !app.trusted()) return;
   if (info?.installed) await launch(server, root!);
@@ -1466,7 +1477,7 @@ export function init(a: App): void {
         if (uri.scheme !== "file") return false;
         const line = where && ("startLineNumber" in where ? where.startLineNumber : where.lineNumber);
         const col = where && ("startColumn" in where ? where.startColumn : where.column);
-        await app.openFile(uri.fsPath, line, col);
+        await app.openFile(pathOf(uri), line, col);
         return true;
       },
     });
@@ -1484,8 +1495,8 @@ export function init(a: App): void {
   app.on("trust", () => monacoLoaded() && M.editor.getModels().forEach(consider));
   window.addEventListener("files-changed", (e) => {
     const { paths, all } = (e as CustomEvent<{ paths?: string[]; all?: boolean } | null>).detail ?? {};
-    const root = app.root();
-    lookSoon(paths && !all ? paths.map((p) => (p.startsWith("/") ? p : `${root}/${p}`)) : null);
+    const root = app.root() ?? "";
+    lookSoon(paths && !all ? paths.map((p) => (isAbsolute(p) ? p : join(root, p))) : null);
   });
 
   app.addCommand({ id: "lsp.restart", title: "Restart language servers", run: restartAll });

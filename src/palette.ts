@@ -3,6 +3,7 @@
 import "./palette.css";
 import { call } from "./api";
 import { icon } from "./icons";
+import { join, slashes } from "./paths";
 import { h, type App } from "./types";
 
 export interface Item {
@@ -59,8 +60,8 @@ function highlighted(text: string, at: number[]): HTMLElement {
   return el;
 }
 
-/** Choose from a list, which is filtered here, or found by `source` itself. */
-export function pick(label: string, empty: string, source: Item[] | Promise<Item[]> | Search) {
+/** Choose from a list, which is filtered here, or found by `source` itself. `typed` changes what was typed before it is looked for. */
+export function pick(label: string, empty: string, source: Item[] | Promise<Item[]> | Search, typed = (text: string) => text) {
   close?.();
   const before = document.activeElement as HTMLElement | null;
   const input = h("input", { type: "text", spellcheck: false, placeholder: label });
@@ -104,7 +105,7 @@ export function pick(label: string, empty: string, source: Item[] | Promise<Item
   const render = () => {
     if (!all) return list.replaceChildren(h("div", { class: "palette-empty" }, "Loading…"));
     const found = all
-      .map((item) => ({ item, m: search ? { score: 0, at: [] } : fuzzy(input.value, item.label) }))
+      .map((item) => ({ item, m: search ? { score: 0, at: [] } : fuzzy(typed(input.value), item.label) }))
       .filter((r) => r.m !== null);
     if (!search && input.value.trim()) found.sort((a, b) => b.m!.score - a.m!.score);
     shown = found.slice(0, MAX_SHOWN).map((r) => r.item);
@@ -179,7 +180,7 @@ export function init(app: App): void {
       const root = app.root();
       if (!root) return app.toast("Open a folder first.");
       pick("Search files by name", "No files in this folder", call<string[]>("search.files", { root }).then((files) =>
-        files.map((f) => ({ label: f, run: () => app.openFile(`${root.replace(/\/$/, "")}/${f}`) }))));
+        files.map((f) => ({ label: f, run: () => app.openFile(join(root, f)) }))), slashes);
     },
   });
 }

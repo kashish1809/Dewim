@@ -8,6 +8,7 @@ import { activeFile, insertLines, openTexts, type Edit } from "./edit";
 import { iconButton } from "./icons";
 import { notebookText, runNotebook } from "./notebook";
 import { pick } from "./palette";
+import { basename, relative } from "./paths";
 import { RUNNABLE } from "./run";
 import { runInTerminal } from "./terminal";
 import { h, type App } from "./types";
@@ -37,7 +38,6 @@ export type Entries = Record<string, Result>;
 
 const isTex = (path: string) => /\.(tex|ltx)$/i.test(path);
 const REPORT = /\.(tex|ltx|md|markdown|mdown|mkd)$/i;
-const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The results that a report can use, or null when its project has none. */
@@ -141,7 +141,7 @@ export function init(app: App): void {
       : r.stale ? h("span", { class: "pill results-stale", title: r.stale }, "Out of date") : null;
     const from = r.from ? `${r.from}${r.time ? `, ${ago(r.time)}` : ""}` : "";
     const use = (u: Row["uses"][number]) =>
-      h("button", { class: "flat", title: u.file.slice(root.length + 1), onclick: () => app.openFile(u.file, u.line) }, `${basename(u.file)}:${u.line}`);
+      h("button", { class: "flat", title: relative(root, u.file), onclick: () => app.openFile(u.file, u.line) }, `${basename(u.file)}:${u.line}`);
     const more = r.uses.length - 3;
     const run = r.run;
     const again = run && (RUNNABLE.test(run) || /\.ipynb$/i.test(run)) ? iconButton("play", `Run ${r.from} again`, () => rerun(run)) : null;

@@ -7,7 +7,7 @@ import { h } from "./types";
 
 const FONT_SIZE = 14;
 // A Nerd Font shows the icons LazyVim and other plugins use.
-const FONT_FAMILY = '"JetBrainsMono Nerd Font", "JetBrains Mono", "Symbols Nerd Font", monospace';
+const FONT_FAMILY = '"JetBrainsMono Nerd Font", "JetBrains Mono", "Symbols Nerd Font", "Cascadia Mono", Consolas, monospace';
 
 interface Hl {
   foreground?: number;
@@ -179,7 +179,7 @@ export class NvimView {
     this.keys.addEventListener("keydown", (e) => {
       if (!this.running || e.isComposing || e.defaultPrevented) return;
       // Ctrl+` switches to the terminal. The other two cause a paste event.
-      if (e.ctrlKey && e.code === "Backquote") return;
+      if (e.ctrlKey && e.code === "Backquote" && !e.getModifierState("AltGraph")) return;
       if ((e.ctrlKey && e.shiftKey && e.code === "KeyV") || (e.shiftKey && !e.ctrlKey && e.key === "Insert")) return;
       const keys = toNvimKey(e);
       if (!keys) return;

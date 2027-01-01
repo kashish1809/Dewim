@@ -6,6 +6,7 @@ import { call, on } from "./api";
 import { ask, askForm, field } from "./dialog";
 import { icon } from "./icons";
 import { showMenu, type MenuItem } from "./menu";
+import { basename, onWindows } from "./paths";
 import { runProgram } from "./terminal";
 import { h, type App } from "./types";
 
@@ -19,7 +20,7 @@ const MOUNT = /^\/.*?\/dewim\/ssh\/([^/]+)\/fs(\/.*)?$/;
 
 /** The computer a path is on and its path there; null for files of this computer. */
 export function remoteOf(path: string | null): { host: string; path: string } | null {
-  const m = path === null ? null : MOUNT.exec(path);
+  const m = path === null || onWindows ? null : MOUNT.exec(path);
   return m && { host: m[1], path: m[2] || "/" };
 }
 
@@ -30,7 +31,7 @@ export function shownPath(path: string): string {
 }
 
 /** The last part of a folder's path. */
-export const folderName = (path: string) => remoteOf(path)?.path === "/" ? remoteOf(path)!.host : path.replace(/\/$/, "").split("/").pop() || path;
+export const folderName = (path: string) => remoteOf(path)?.path === "/" ? remoteOf(path)!.host : basename(path);
 
 let app: App;
 const states = new Map<string, State>();
@@ -113,7 +114,7 @@ async function again(host: string) {
 }
 
 async function disconnect(host: string) {
-  const unsaved = app.openFiles().filter((f) => f.dirty && remoteOf(f.path)?.host === host).map((f) => f.path.split("/").pop());
+  const unsaved = app.openFiles().filter((f) => f.dirty && remoteOf(f.path)?.host === host).map((f) => basename(f.path));
   if (unsaved.length && !(await ask(`These files have unsaved changes: ${unsaved.join(", ")}. They stay open, but can only be saved after you reconnect.`, "Disconnect"))) return;
   await call("ssh.disconnect", { host });
 }
@@ -199,6 +200,8 @@ async function chooseFolder(host: string) {
 
 export function init(a: App): void {
   app = a;
+  // The files are mounted with sshfs, which Windows doesn't have.
+  if (onWindows) return;
   button().onclick = menu;
   void call("ssh.clean").catch(() => {});
   app.addCommand({ id: "ssh.open", title: "Open folder over SSH…", run: openDialog });

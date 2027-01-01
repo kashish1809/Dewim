@@ -4,6 +4,7 @@ import "./search.css";
 import { call } from "./api";
 import { ask } from "./dialog";
 import { fileIcon, icon, iconButton } from "./icons";
+import { basename, inside, join, key, relative, trim } from "./paths";
 import { h, type App } from "./types";
 
 /** `col` and `endCol` count from 1 in the line, `start` and `end` from 0 in `text`, the part of the line to show. */
@@ -93,7 +94,7 @@ export function init(app: App): void {
 
   let timer = 0;
   let turn = 0; // only the newest search may show its results
-  /** The results on screen, or null while they no longer fit the fields. `texts` are the unsaved texts that were searched. */
+  /** The results on screen, or null while they no longer fit the fields. `texts` are the unsaved texts that were searched, by the key of their path. */
   let shown: { root: string; result: Result; texts: Map<string, string> } | null = null;
   let busy = false;
   /** Unticked matches, and what was replaced already, by path and line. */
@@ -114,21 +115,22 @@ export function init(app: App): void {
   async function run(keepPlace = false) {
     clearTimeout(timer);
     const mine = ++turn;
-    const root = app.root()?.replace(/\/$/, "");
+    const folder = app.root();
     const query = input.value;
     shown = null;
     allButton.hidden = true;
-    if (root === undefined || !query) {
+    if (!folder || !query) {
       results.replaceChildren();
-      summary.textContent = root !== undefined ? "" : "Open a folder to search in it.";
+      summary.textContent = folder ? "" : "Open a folder to search in it.";
       call("search.cancel").catch(() => {});
       return;
     }
     summary.textContent = "Searching…";
-    const texts = new Map(app.openFiles().filter((f) => f.dirty && f.path.startsWith(`${root}/`)).map((f) => [f.path, f.text()]));
-    const open = [...texts].map(([path, text]) => ({ path, text }));
+    const root = trim(folder);
+    const open = app.openFiles().filter((f) => f.dirty && inside(root, f.path)).map((f) => ({ path: f.path, text: f.text() }));
+    const texts = new Map(open.map((f) => [key(f.path), f.text]));
     try {
-      const result = await call<Result>("search.text", { root: root || "/", query, ...flags, open, replace: replacing() ? withInput.value : null });
+      const result = await call<Result>("search.text", { root, query, ...flags, open, replace: replacing() ? withInput.value : null });
       if (mine !== turn || result.cancelled) return;
       shown = { root, result, texts };
       const top = results.scrollTop;
@@ -187,7 +189,7 @@ export function init(app: App): void {
     let seen = 0;
     results.replaceChildren(...r.files.map((f) => {
       const slash = f.path.lastIndexOf("/");
-      const name = f.path.slice(slash + 1);
+      const name = basename(f.path);
       const group = h("details", { class: "turns", open: !folded.has(f.path) && seen < UNFOLDED });
       seen += f.matches.length;
       const only = replacing() && !f.locked && !r.truncated
@@ -223,7 +225,7 @@ export function init(app: App): void {
       change && before.length > LEAD + 2 ? `…${before.slice(-LEAD)}` : before,
       ...(change ? [old ? h("del", {}, old) : null, m.new ? h("ins", {}, m.new.length > LONG ? `${m.new.slice(0, LONG)}…` : m.new) : null] : [h("mark", {}, old)]),
       m.text.slice(m.end));
-    row.onclick = () => app.openFile(`${root}/${f.path}`, m.line, m.col);
+    row.onclick = () => app.openFile(join(root, f.path), m.line, m.col);
     if (!change) return row;
     const box = h("input", { type: "checkbox", checked: picked(f, m), title: "Include in Replace all" });
     box.setAttribute("aria-label", `Include line ${m.line} in Replace all`);
@@ -251,7 +253,7 @@ export function init(app: App): void {
     const from = shown;
     const { root, result, texts } = from;
     const todo = (file ? [file] : result.files)
-      .map((f) => ({ f, full: `${root}/${f.path}`, picks: match ? [f.matches.indexOf(match)] : f.matches.flatMap((m, i) => (picked(f, m) ? [i] : [])) }))
+      .map((f) => ({ f, full: join(root, f.path), picks: match ? [f.matches.indexOf(match)] : f.matches.flatMap((m, i) => (picked(f, m) ? [i] : [])) }))
       .filter(({ f, picks }) => !f.locked && picks.length);
     const total = todo.reduce((n, t) => n + t.picks.length, 0);
     if (!total) return;
@@ -261,10 +263,10 @@ export function init(app: App): void {
     allButton.disabled = done.hidden = true;
     try {
       const skipped: Skipped[] = [];
-      const inNeovim = await call<string[] | null>("nvim.unsaved").catch(() => null) ?? [];
-      const dirty = new Set(app.openFiles().filter((f) => f.dirty).map((f) => f.path));
+      const inNeovim = (await call<string[] | null>("nvim.unsaved").catch(() => null) ?? []).map(key);
+      const dirty = new Set(app.openFiles().filter((f) => f.dirty).map((f) => key(f.path)));
       const onDisk = todo.filter(({ f, full }) => {
-        const why = f.open ? "" : dirty.has(full) ? "it was edited after the search" : inNeovim.includes(full) ? "it has unsaved changes in Neovim" : null;
+        const why = f.open ? "" : dirty.has(key(full)) ? "it was edited after the search" : inNeovim.includes(key(full)) ? "it has unsaved changes in Neovim" : null;
         if (why) skipped.push({ path: f.path, why });
         return why === null;
       });
@@ -278,19 +280,19 @@ export function init(app: App): void {
       // Unsaved files change in their editor, and stay unsaved.
       for (const { f, full, picks } of todo) {
         if (!f.open) continue;
-        const open = app.openFiles().find((o) => o.path === full);
-        const before = texts.get(full)!;
+        const open = app.openFiles().find((o) => key(o.path) === key(full));
+        const before = texts.get(key(full))!;
         try {
           if (open?.text() !== before) throw new Error("it was edited after the search");
           open.restore(change(before, picks.map((i) => f.matches[i])));
-          undo.editors.push({ path: full, before, after: open.text() });
+          undo.editors.push({ path: open.path, before, after: open.text() });
           changed.add(f.path);
           count += picks.length;
         } catch (err) {
           skipped.push({ path: f.path, why: message(err) });
         }
       }
-      noticeChanges(answer.files.map((p) => `${root}/${p}`));
+      noticeChanges(answer.files.map((p) => join(root, p)));
       if (!count) undo = null;
       const unsaved = undo?.editors.length ?? 0;
       report(`${count ? `Replaced ${many(count, "result")} in ${many(changed.size, "file")}.` : "Nothing was replaced."}${unsaved ? ` ${many(unsaved, "file")} with unsaved changes changed in the editor only.` : ""}`, skipped);
@@ -317,7 +319,7 @@ export function init(app: App): void {
     busy = done.hidden = true;
     const { disk, editors } = undo;
     undo = null;
-    const root = app.root()?.replace(/\/$/, "") ?? "";
+    const root = app.root() ?? "";
     const skipped: Skipped[] = [];
     let files = 0;
     try {
@@ -325,14 +327,14 @@ export function init(app: App): void {
         const answer = await call<Answer>("search.undo_replace");
         files += answer.files.length;
         skipped.push(...answer.skipped);
-        noticeChanges(answer.files.map((p) => `${root}/${p}`));
+        noticeChanges(answer.files.map((p) => join(root, p)));
       }
       for (const { path, before, after } of editors) {
         const open = app.openFiles().find((o) => o.path === path);
         if (open?.text() === after) {
           open.restore(before);
           files++;
-        } else skipped.push({ path: path.slice(root.length + 1), why: "it was edited after the replace" });
+        } else skipped.push({ path: relative(root, path), why: "it was edited after the replace" });
       }
       report(files ? `Undone in ${many(files, "file")}.` : "Nothing was undone.", skipped);
     } catch (err) {

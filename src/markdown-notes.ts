@@ -6,6 +6,7 @@
 import type { Token, TokenizerAndRendererExtension } from "marked";
 import { call } from "./api";
 import { createNote, createPath } from "./notes-editor";
+import { dirname, same } from "./paths";
 import { h, type App } from "./types";
 
 /** Where a text being rendered sits among the notes. */
@@ -170,7 +171,6 @@ export function footnoteHtml(inline: (text: string) => string): string {
 
 // ---------- Elements ----------
 
-const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 
 type Resolved = { path: string | null; line: number | null };
@@ -216,7 +216,7 @@ export function finish(
         const target = it.link.split("|")[0].split("#")[0].trim();
         if (!target || !ctx.root) return;
         cache.delete(it.link.split("|")[0]);
-        await createNote(createPath(ctx.root, ctx.from ?? `${typeof baseDir === "string" ? baseDir : ctx.root}/`, target));
+        await createNote(createPath(ctx.root, ctx.from ? dirname(ctx.from) : typeof baseDir === "string" ? baseDir : ctx.root, target));
       };
       const run = (e: Event) => {
         e.preventDefault();
@@ -305,7 +305,7 @@ async function embed(
   const r = await resolve(target);
   if (!r.path) return void box.append(h("p", { class: "embed-missing" }, "Not found"));
   const chain = [...ctx.chain, ctx.from ?? ""];
-  if (ctx.chain.length >= 3 || chain.includes(r.path)) return void box.append(h("p", { class: "embed-missing" }, "Embedded too deep"));
+  if (ctx.chain.length >= 3 || chain.some((p) => same(p, r.path))) return void box.append(h("p", { class: "embed-missing" }, "Embedded too deep"));
   const all = (await call<string>("files.read", { path: r.path })).split("\n");
   // The line from resolve counts the frontmatter, which is not shown.
   const skip = all[0] === "---" ? all.indexOf("---", 1) + 1 : 0;
@@ -344,7 +344,7 @@ function taskLines(lines: string[]): number[] {
 /** Let the boxes of a note's tasks tick its text. */
 function tasks(el: HTMLElement, app: App, path: string) {
   const boxes = [...el.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((b) => !b.closest(".embed, .footnotes"));
-  const source = app.openFiles().find((f) => f.path === path)?.text() ?? app.activeText();
+  const source = app.openFiles().find((f) => same(f.path, path))?.text() ?? app.activeText();
   if (!boxes.length || source === null || taskLines(source.split("\n")).length !== boxes.length) return;
   boxes.forEach((box, i) => {
     box.disabled = false;
@@ -367,7 +367,7 @@ async function toggle(app: App, path: string, index: number, done: boolean) {
     lines[at] = lines[at].replace(TASK, (_, a, _b, c) => `${a}${done ? "x" : " "}${c}`);
     return lines.join(end);
   };
-  const open = app.openFiles().find((f) => f.path === path);
+  const open = app.openFiles().find((f) => same(f.path, path));
   if (open) return open.restore(flip(open.text()));
   const mtime = await call<number | null>("files.mtime", { path });
   const text = await call<string>("files.read", { path });

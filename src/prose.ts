@@ -2,6 +2,8 @@
 // maths, commands, links and names. It reads one line at a time and carries a state
 // from line to line, so after an edit only the lines that changed are read again.
 
+import { basename } from "./paths";
+
 export interface Word {
   text: string;
   /** Places in the line, starting at 0. */
@@ -322,7 +324,7 @@ export function scannerFor(language: string, path: string, comments: boolean): {
 }
 
 function find(language: string, path: string, comments: boolean): { scan: Scanner; start: string } | null {
-  const name = path.slice(path.lastIndexOf("/") + 1);
+  const name = basename(path);
   if (language === "markdown") return { scan: markdown(), start: /\.ipynb$/i.test(path) ? "blank" : "start" };
   if (language === "latex" && !/\.(sty|cls|code\.tex)$/i.test(name)) return { scan: latex(comments), start: "" };
   if (language === "bibtex") return { scan: bibtex(), start: "" };

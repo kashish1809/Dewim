@@ -3,6 +3,7 @@
 import type * as monaco from "monaco-editor";
 import { loadMonaco, M } from "./monaco";
 import { call } from "./api";
+import { basename } from "./paths";
 import { saveFile } from "./save";
 
 export interface Doc {
@@ -14,7 +15,6 @@ export interface Doc {
 }
 
 const docs = new Map<string, Doc>();
-const name = (path: string) => path.split("/").pop() || path;
 
 export const isDirty = (doc: Doc) => doc.model.getAlternativeVersionId() !== doc.savedVersion;
 
@@ -24,7 +24,7 @@ export function languageName(doc: Doc): string {
 }
 
 function languageFor(path: string): string | undefined {
-  const file = name(path).toLowerCase();
+  const file = basename(path).toLowerCase();
   // The longest matching extension wins, so "x.d.ts" beats ".ts".
   let best: [number, string | undefined] = [0, undefined];
   for (const l of M.languages.getLanguages()) {

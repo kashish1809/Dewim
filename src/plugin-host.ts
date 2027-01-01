@@ -9,6 +9,7 @@ import { openDocs, setText, type Doc } from "./docs";
 import { normal } from "./keys";
 import { activeEditor } from "./lsp";
 import { M, whenMonaco } from "./monaco";
+import { basename, inside, join, relative, same, slashes } from "./paths";
 import { drawPanel } from "./plugin-panel";
 import { workerScript } from "./plugin-runtime";
 import { remoteOf } from "./remote";
@@ -103,12 +104,12 @@ const list = (value: unknown, what: string) => (value === undefined ? undefined 
 const docOf = (model: monaco.editor.ITextModel | null | undefined): Doc | undefined => (model ? openDocs().find((d) => d.model === model) : undefined);
 const version = (model: monaco.editor.ITextModel) => `${model.id}:${model.getVersionId()}`;
 const inFolder = (path: string) => {
-  const root = app.root()?.replace(/\/$/, "");
-  return root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : null;
+  const root = app.root();
+  return root && inside(root, path) && !same(root, path) ? relative(root, path) : null;
 };
 const fileInfo = (path: string | null) => path && {
   path: inFolder(path),
-  name: path.split("/").pop()!,
+  name: basename(path),
   language: openDocs().find((d) => d.path === path)?.model.getLanguageId() ?? null,
 };
 
@@ -136,7 +137,7 @@ function unchanged(since: unknown) {
   return at;
 }
 function writable(doc: Doc) {
-  if (doc.path.startsWith(`${ownFolder.path}/`)) throw new Error("A plugin can't change Dewim's own files.");
+  if (!ownFolder.path || inside(ownFolder.path, doc.path)) throw new Error("A plugin can't change Dewim's own files.");
 }
 
 // ---------- What a plugin can ask for ----------
@@ -371,8 +372,8 @@ method("files.open", async (p, path, line, col) => {
   const name = text(path, "The path", 4000);
   await backend(p, "path", { root: folder, path: name }); // fails outside the folder
   // Written in the usual way, or a file that is open already would open again.
-  const usual = name.split("/").filter((part) => part && part !== ".").join("/");
-  if (p.live) await app.openFile(`${folder.replace(/\/$/, "")}/${usual}`, line === undefined ? undefined : whole(line, "line"), col === undefined ? undefined : whole(col, "col"));
+  const usual = slashes(name).split("/").filter((part) => part && part !== ".").join("/");
+  if (p.live) await app.openFile(join(folder, usual), line === undefined ? undefined : whole(line, "line"), col === undefined ? undefined : whole(col, "col"));
 }, "files:read");
 
 method("run", async (p, program, args, options) => {

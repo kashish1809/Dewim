@@ -7,6 +7,7 @@ import { ask, askForm, askText } from "./dialog";
 import { ago, count, fileButton, openDiff, type ChangedFile, type CommitInfo } from "./git";
 import { icon, iconButton } from "./icons";
 import { showMenu, type MenuItem } from "./menu";
+import { basename } from "./paths";
 import { h, type App, type View } from "./types";
 
 /** A column and a colour. */
@@ -203,7 +204,7 @@ function graphView(app: App, onClose: () => void): GraphView {
       more = inGraph() && page.more;
       const n = commits.length;
       const cut = page.more ? `The first ${count(n, "commit")}` : n ? count(n, "commit") : "No commits";
-      note.textContent = file ? `${cut} changed ${file.slice(file.lastIndexOf("/") + 1)}` : text ? `${cut} found` : n ? "" : "No commits yet";
+      note.textContent = file ? `${cut} changed ${basename(file)}` : text ? `${cut} found` : n ? "" : "No commits yet";
       if (chosen && !at.has(chosen)) choose(null);
       draw();
     } catch (err) {

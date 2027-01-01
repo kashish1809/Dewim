@@ -4,6 +4,7 @@ import "./viewers.css";
 import { call } from "./api";
 import { newRow, parseCsv, writeCsv, type Csv, type Row } from "./csv";
 import { iconButton, type IconName } from "./icons";
+import { basename } from "./paths";
 import { saveFile } from "./save";
 import { h, type App, type View } from "./types";
 
@@ -11,7 +12,6 @@ const MIME: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif",
   webp: "image/webp", bmp: "image/bmp", ico: "image/x-icon", avif: "image/avif",
 };
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const extension = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -114,7 +114,7 @@ function imagePane(name: string) {
 }
 
 async function createImageView(path: string): Promise<View> {
-  const pane = imagePane(baseName(path));
+  const pane = imagePane(basename(path));
   let mtime: number | null = null;
   const load = async () => {
     const now = await call<number | null>("files.mtime", { path });
@@ -156,9 +156,9 @@ function addSvgPreview(app: App) {
     run: () => {
       const path = app.activePath();
       if (!path || !/\.svg$/i.test(path) || app.activeText() === null) return app.toast("Open an .svg file first.");
-      const pane = imagePane(baseName(path));
+      const pane = imagePane(basename(path));
       const mine = { path, img: pane.img };
-      app.setPreview(baseName(path), pane.el, () => {
+      app.setPreview(basename(path), pane.el, () => {
         pane.dispose();
         URL.revokeObjectURL(pane.img.src);
         if (shown === mine) shown = null;
@@ -203,7 +203,7 @@ async function createTableView(path: string): Promise<View> {
 
   const head = h("div", { class: "viewers-head", role: "row" });
   const space = h("div", { class: "viewers-space", role: "presentation" }, head);
-  const grid = h("div", { class: "viewers-grid", tabIndex: 0, role: "grid", "aria-label": baseName(path) }, space);
+  const grid = h("div", { class: "viewers-grid", tabIndex: 0, role: "grid", "aria-label": basename(path) }, space);
   const info = h("span", { class: "viewers-info" });
   const value = (r: number, c: number) => csv.rows[r]?.cells[c] ?? "";
   const oneLine = (s: string) => s.slice(0, 500).replace(/\r\n|\r|\n/g, " ↵ ");
@@ -385,13 +385,14 @@ async function createTableView(path: string): Promise<View> {
   };
   grid.onkeydown = (e) => {
     const page = Math.max(1, Math.floor(grid.clientHeight / ROW) - 2);
-    const mod = e.ctrlKey || e.metaKey;
+    const typed = e.getModifierState("AltGraph"); // AltGr only picks a character, such as @
+    const mod = !typed && (e.ctrlKey || e.metaKey);
     const key = e.key.toLowerCase();
     if (mod && key === "z") e.shiftKey ? redo() : undo();
     else if (mod && key === "y") redo();
     else if (mod && key === "home") select(0, 0);
     else if (mod && key === "end") select(csv.rows.length - 1, cols - 1);
-    else if (mod || e.altKey || e.isComposing) return;
+    else if (mod || (e.altKey && !typed) || e.isComposing) return;
     else if (key === "arrowdown") select(row + 1, col);
     else if (key === "arrowup") select(row - 1, col);
     else if (key === "arrowright") select(row, col + 1);

@@ -50,6 +50,7 @@ import * as autosave from "./autosave";
 import * as recovery from "./recovery";
 import * as remote from "./remote";
 import { folderName, remoteOf, shownPath } from "./remote";
+import { basename, clean, dirname, inside, onWindows, same } from "./paths";
 import * as system from "./system";
 import * as updates from "./updates";
 import * as notes from "./notes";
@@ -62,7 +63,6 @@ import { RUNNABLE } from "./run";
 import { canBeShortcut, combo, normal } from "./keys";
 import { addEditorKeys, editorCombos, type EditorKey } from "./vscode-keys";
 
-const { basename } = files;
 const $ = (id: string) => document.getElementById(id)!;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -358,7 +358,7 @@ function showPosition() {
 /** Follow a rename, or a move to the trash (to is null). Tabs with edits stay as they are. */
 async function followMove(from: string, to: string | null) {
   const wasActive = active;
-  for (const tab of tabs.filter((t) => t.path === from || t.path?.startsWith(`${from}/`))) {
+  for (const tab of tabs.filter((t) => t.path && inside(from, t.path))) {
     if (isDirty(tab)) {
       app.toast(`${tab.title} was moved. Its unsaved changes are still open here.`);
       continue;
@@ -374,8 +374,9 @@ async function followMove(from: string, to: string | null) {
 let useNvim = false;
 let nvimPath: string | null = null;
 let nvimTab: (Tab & { nvim: NvimView }) | null = null;
-/** When the user last tried to quit Dewim: if Neovim exits soon after, finish quitting. */
+/** When the user last tried to quit Dewim, and how: if Neovim exits soon after, that goes on. */
 let quitAt = -Infinity;
+let goOn: () => unknown = () => {};
 
 async function openNvim(): Promise<NvimView | null> {
   if (nvimTab) {
@@ -399,7 +400,7 @@ async function openNvim(): Promise<NvimView | null> {
   };
   nvim.onExit = () => {
     if (nvimTab === tab) closeTab(tab);
-    if (performance.now() - quitAt < 60_000) getCurrentWindow().close();
+    if (performance.now() - quitAt < 60_000) goOn();
   };
   nvimTab = tab;
   addTab(tab);
@@ -431,8 +432,12 @@ const opening = new Map<string, Promise<void>>();
 
 let lastOpen = 0;
 
+/** A path as the open tab of its file has it, because Windows takes capital and small letters alike. */
+const known = (path: string) => tabs.find((t) => same(t.path, path))?.path ?? clean(path);
+
 async function open(path: string, line?: number, col?: number, side?: Group) {
   const mine = ++lastOpen;
+  path = known(path);
   const g = side ?? group;
   // In Neovim mode, text files go to Neovim even if Monaco has them open, unless they have edits there.
   const shown = tabs.filter((t) => t.path === path && !(useNvim && t.doc && !isDirty(t)));
@@ -493,6 +498,7 @@ async function saveTab(tab: Tab, auto = false) {
 const fileTabs = () => [...new Map(tabs.filter((t) => t.path && t.view.file).map((t) => [t.path!, t])).values()];
 
 async function openUnsaved(path: string, text: string, kind: string) {
+  path = known(path);
   await opening.get(path);
   let tab = fileTabs().find((t) => t.path === path);
   // A half-edited notebook or table may only be readable as the text it was.
@@ -541,6 +547,7 @@ const app: App = {
   openFolder,
 
   async openFile(path, line, col) {
+    path = known(path);
     // Two quick clicks must not open the same file twice.
     const busy = opening.get(path);
     if (busy) return busy;
@@ -582,6 +589,7 @@ const app: App = {
     ...t.view.file!, path: t.path!, kind: t.doc ? "text" : t.view.kind, dirty: isDirty(t), autoSave: () => saveTab(t, true),
   })),
   openUnsaved,
+  mayQuit,
 
   toast(text, kind = "info") {
     const el = h("div", { class: `toast ${kind}`, title: "Click to dismiss", onclick: () => el.remove() }, text);
@@ -678,6 +686,7 @@ let lastFolder = 0;
 
 async function openFolder(path: string) {
   const mine = ++lastFolder;
+  path = clean(path);
   const there = remoteOf(path);
   if (there && !(await remote.connect(there.host))) return;
   // Asked first, so nothing starts in the new folder before we know.
@@ -709,17 +718,17 @@ function recentFolders(): string[] {
 
 function addRecent(path: string) {
   try {
-    localStorage.recent = JSON.stringify([path, ...recentFolders().filter((p) => p !== path)].slice(0, 6));
+    localStorage.recent = JSON.stringify([path, ...recentFolders().filter((p) => !same(p, path))].slice(0, 6));
   } catch {} // storage is only a convenience
   showRecent();
 }
 
 function showRecent() {
-  const recent = recentFolders().filter((p) => p !== root);
+  const recent = recentFolders().filter((p) => !same(p, root));
   $("recent").replaceChildren(
     ...(recent.length ? [h("h2", {}, "Recent folders")] : []),
     ...recent.map((path) => h("button", { class: "row", title: shownPath(path), onclick: () => openFolder(path).catch((err) => app.toast(message(err), "error")) },
-      icon(remoteOf(path) ? "server" : "folder", 17), folderName(path), h("small", {}, shownPath(files.dirname(path))))),
+      icon(remoteOf(path) ? "server" : "folder", 17), folderName(path), h("small", {}, shownPath(dirname(path))))),
   );
 }
 
@@ -733,7 +742,7 @@ function askTrust(why?: string): Promise<boolean> {
   const folder = root;
   const there = remoteOf(folder);
   asking ??= trust.askTrust(there?.path ?? folder, why, there?.host).then(async (answer) => {
-    if (answer.trust && root === folder) await setTrust(true, answer.parent ? files.dirname(folder) : folder);
+    if (answer.trust && root === folder) await setTrust(true, answer.parent ? dirname(folder) : folder);
     return trusted && root === folder;
   }).finally(() => (asking = null));
   return asking;
@@ -776,7 +785,7 @@ async function restore(cli?: CliOpen | null) {
   const folder = cli?.folder;
   try {
     const s = JSON.parse(localStorage.session ?? "{}");
-    if (folder && folder !== s.root) return;
+    if (folder && !same(folder, s.root)) return;
     const exists = async (path: string) => (await call("files.mtime", { path })) !== null;
     const there = typeof s.root === "string" ? remoteOf(s.root) : null;
     if (there) {
@@ -808,7 +817,7 @@ interface CliOpen {
 }
 
 async function openFromCli(cli: CliOpen) {
-  if (cli.folder && cli.folder !== root) await openFolder(cli.folder);
+  if (cli.folder && !same(cli.folder, root)) await openFolder(cli.folder);
   for (const f of cli.files) await app.openFile(f.path, f.line ?? undefined, f.col ?? undefined);
 }
 
@@ -1062,7 +1071,7 @@ async function start() {
     ["file-plus", "New file from a template", "file.new_from_template"],
     ["command", "Find a command", "palette.commands"],
   ];
-  $("welcome-actions").append(...starts.map(([name, text, id]) => {
+  $("welcome-actions").append(...starts.filter(([, , id]) => commands.has(id)).map(([name, text, id]) => {
     const keys = commands.get(id)?.keys;
     return h("button", { class: "row", onclick: () => app.runCommand(id) }, icon(name, 17), h("span", {}, text), keys ? h("kbd", {}, keys.replaceAll("+", " ")) : null);
   }));
@@ -1086,6 +1095,23 @@ async function start() {
 }
 
 const unsaved = () => [...new Set(tabs.filter(isDirty).map((t) => t.title))];
+
+/** See App. Neovim asks about its own files, so Dewim waits until it has quit, and then `quit` comes again. */
+async function mayQuit(quit: () => unknown, cancelled = () => {}): Promise<boolean> {
+  await autosave.flush();
+  const names = unsaved();
+  if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return cancelled(), false;
+  if (performance.now() - quitAt > 60_000 && (await t3code.isRunning()) && !(await ask("T3 Code is running. Quitting stops it, and any agents still working in it.", "Quit"))) return cancelled(), false;
+  if (nvimTab?.nvim.running) {
+    quitAt = performance.now();
+    goOn = quit;
+    closeTab(nvimTab);
+    return false;
+  }
+  await recovery.discardAll();
+  return true;
+}
+
 if (inTauri) {
   // WebKit's own menu has a Reload entry, which would drop unsaved work.
   window.addEventListener("contextmenu", (e) => {
@@ -1093,20 +1119,14 @@ if (inTauri) {
   });
   getCurrentWindow().onCloseRequested(async (e) => {
     // Staying open after "Restart" (src/updates.ts) means the next quit is an ordinary one.
-    const cancel = () => {
-      void updates.restartCancelled();
-      e.preventDefault();
-    };
-    await autosave.flush();
-    const names = unsaved();
-    if (names.length && !(await ask(`These files have unsaved changes: ${names.join(", ")}. Quit anyway?`, "Quit without saving"))) return cancel();
-    if (performance.now() - quitAt > 60_000 && (await t3code.isRunning()) && !(await ask("T3 Code is running. Quitting stops it, and any agents still working in it.", "Quit"))) return cancel();
-    if (nvimTab?.nvim.running) {
-      e.preventDefault();
-      quitAt = performance.now();
-      closeTab(nvimTab);
-    } else await recovery.discardAll();
+    if (!(await mayQuit(() => getCurrentWindow().close(), () => void updates.restartCancelled()))) e.preventDefault();
   });
+  // Windows' web view would leave Dewim's page for a file that is dropped on it.
+  if (onWindows) {
+    for (const type of ["dragover", "drop"] as const) {
+      window.addEventListener(type, (e) => e.dataTransfer?.types.includes("Files") && e.preventDefault());
+    }
+  }
 } else {
   window.addEventListener("beforeunload", (e) => {
     if (unsaved().length) e.preventDefault();

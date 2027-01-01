@@ -1,5 +1,6 @@
 import { call } from "./api";
 import { giveBack } from "./dialog";
+import { join, nameProblem, slashes } from "./paths";
 import { h, type App } from "./types";
 
 interface Template {
@@ -198,6 +199,10 @@ function choose(): Promise<{ template: Template; name: string } | null> {
     const before = document.activeElement as HTMLElement | null;
     const radios = TEMPLATES.map((t, i) => h("input", { type: "radio", name: "template", value: String(i), checked: i === 0 }));
     const name = h("input", { required: true, value: "untitled.tex", "aria-label": "File name", autocomplete: "off" });
+    name.oninput = () => {
+      name.setCustomValidity(nameProblem(name.value.trim()));
+      if (nameProblem(name.value.trim(), true)) name.reportValidity();
+    };
     const picked = () => TEMPLATES[radios.findIndex((r) => r.checked)];
     for (const r of radios) r.onchange = () => (name.value = name.value.replace(/(\.(tex|md|ipynb))?$/i, picked().ext));
     const rows = TEMPLATES.map((t, i) => {
@@ -237,7 +242,7 @@ export function init(app: App): void {
     const { template } = chosen;
     const name = chosen.name.toLowerCase().endsWith(template.ext) ? chosen.name : chosen.name + template.ext;
     if (name.split(/[\\/]/).includes("..")) return app.toast("The file must be inside the open folder.", "error");
-    const path = `${root.replace(/\/$/, "")}/${name}`;
+    const path = join(root, slashes(name));
     try {
       // Fails when the file exists, so nothing is ever overwritten.
       await call("files.create_file", { path });

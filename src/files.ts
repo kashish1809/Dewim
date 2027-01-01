@@ -5,6 +5,7 @@ import { flush } from "./autosave";
 import { ask, askText } from "./dialog";
 import { fileIcon, icon, iconButton } from "./icons";
 import { showMenu, type MenuItem } from "./menu";
+import { basename, dirname, inside, join, nameProblem, native, onWindows, relative, same, slashes, trim } from "./paths";
 import { folderName, remoteOf, shownPath } from "./remote";
 import { h, type App } from "./types";
 import type { Changes } from "./watch";
@@ -15,8 +16,8 @@ interface Entry {
   is_dir: boolean;
 }
 
-export const basename = (p: string) => p.split(/[\\/]/).pop() || p;
-export const dirname = (p: string) => p.replace(/[\\/][^\\/]*$/, "") || "/";
+/** What the system calls the place for things that were thrown away. */
+export const TRASH = onWindows ? "Recycle Bin" : "trash";
 
 /** Make `nodes` the content of `parent`, without touching those that are in place already. */
 export function arrange(parent: HTMLElement, nodes: HTMLElement[]) {
@@ -52,7 +53,7 @@ export function init(app: App) {
   let target: string | null = null;
 
   const fail = (err: unknown) => app.toast(String((err as Error).message), "error");
-  const nodeOf = (path: string) => [...tree.querySelectorAll<HTMLElement>(".node")].find((n) => n.dataset.path === path);
+  const nodeOf = (path: string) => [...tree.querySelectorAll<HTMLElement>(".node")].find((n) => same(n.dataset.path, path));
 
   /** Reload the tree and open tabs, then focus an item. */
   async function changed(focus?: string) {
@@ -63,9 +64,9 @@ export function init(app: App) {
 
   async function create(cmd: "create_file" | "create_dir", dir = target ?? app.root()) {
     if (!dir) return app.runCommand("file.open_folder");
-    const name = await askText(cmd === "create_file" ? `New file in ${basename(dir)}:` : `New folder in ${basename(dir)}:`, "", "Create");
+    const name = await askText(cmd === "create_file" ? `New file in ${basename(dir)}:` : `New folder in ${basename(dir)}:`, "", "Create", nameProblem);
     if (!name) return;
-    const path = `${dir}/${name}`;
+    const path = join(dir, slashes(name));
     try {
       await call(`files.${cmd}`, { path });
       open.add(dir);
@@ -77,10 +78,10 @@ export function init(app: App) {
   }
 
   async function rename(entry: Entry) {
-    const name = await askText("New name:", entry.name, "Rename");
+    const name = await askText("New name:", entry.name, "Rename", nameProblem);
     if (!name || name === entry.name) return;
     try {
-      const to = `${dirname(entry.path)}/${name}`;
+      const to = join(dirname(entry.path), slashes(name));
       await flush(); // a tab with unsaved changes can't follow
       await call("files.rename", { from: entry.path, to });
       moved(entry.path, to);
@@ -100,7 +101,7 @@ export function init(app: App) {
 
   async function trash(entry: Entry) {
     const what = entry.is_dir ? `the folder "${entry.name}" and everything in it` : `"${entry.name}"`;
-    if (!(await ask(`Move ${what} to the trash?`, "Move to trash"))) return;
+    if (!(await ask(`Move ${what} to the ${TRASH}?`, `Move to ${TRASH}`))) return;
     const node = nodeOf(entry.path);
     const next = (node?.nextElementSibling ?? node?.previousElementSibling) as HTMLElement | null | undefined;
     try {
@@ -135,9 +136,9 @@ export function init(app: App) {
       items.push(
         ["Rename", "F2", () => rename(entry)],
         ["Duplicate", "", () => duplicate(entry)],
-        ["Copy path", "", () => copy(remoteOf(entry.path)?.path ?? entry.path)],
-        ["Copy relative path", "", () => copy(entry.path.slice(root.replace(/\/$/, "").length + 1))],
-        ["Move to trash", "Delete", () => trash(entry)],
+        ["Copy path", "", () => copy(remoteOf(entry.path)?.path ?? native(entry.path))],
+        ["Copy relative path", "", () => copy(native(relative(root, entry.path)))],
+        [`Move to ${TRASH}`, "Delete", () => trash(entry)],
       );
     }
     // Back to the item first, so dialogs return the focus there.
@@ -160,8 +161,9 @@ export function init(app: App) {
 
   /** Read an item's folder again, and the item itself if it's a folder. False when neither is shown. */
   function forget(path: string): boolean {
-    let any = lists.delete(dirname(path));
-    for (const dir of lists.keys()) if (dir.startsWith(path)) any = lists.delete(dir);
+    const folder = dirname(path);
+    let any = false;
+    for (const dir of lists.keys()) if (same(dir, folder) || inside(path, dir)) any = lists.delete(dir);
     return any;
   }
 
@@ -234,8 +236,9 @@ export function init(app: App) {
 
   /** Bring the tree up to date, reading only folders that were forgotten. */
   async function show(): Promise<void> {
-    const root = app.root()?.replace(/(.)\/+$/, "$1");
-    if (!root) return;
+    const folder = app.root();
+    if (!folder) return;
+    const root = trim(folder);
     const mine = ++run;
     const made: typeof shown = new Map();
     let error = "";
@@ -275,7 +278,7 @@ export function init(app: App) {
 
   function mark() {
     const active = app.activePath();
-    for (const n of tree.querySelectorAll<HTMLElement>(".node")) n.classList.toggle("active", n.dataset.path === active);
+    for (const n of tree.querySelectorAll<HTMLElement>(".node")) n.classList.toggle("active", same(n.dataset.path, active));
   }
 
   app.on("folder", (root) => {

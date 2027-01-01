@@ -2,6 +2,7 @@
 // is there at start; the host and the page load when a plugin is on or the page opens.
 
 import { call } from "./api";
+import { dirname } from "./paths";
 import type { Info } from "./plugin-host";
 import type { App } from "./types";
 
@@ -34,7 +35,7 @@ export async function load() {
   const on = plugins.filter((p) => p.on && p.info);
   if (!on.length) return;
   const host = await loadHost();
-  host.ownFolder.path = dir.replace(/\/[^/]+$/, "");
+  host.ownFolder.path = dirname(dir);
   await import("./plugins-page").then((page) => page.follow(app));
   const waiting = on.filter((p) => p.state !== "ok").map((p) => p.info!.name);
   if (waiting.length) app.toast(`${waiting.join(", ")} changed and ${waiting.length === 1 ? "is" : "are"} off until you look at ${waiting.length === 1 ? "it" : "them"} in Plugins.`);

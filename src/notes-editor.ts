@@ -7,8 +7,8 @@ import "./notes-editor.css";
 import type * as monaco from "monaco-editor";
 import { call } from "./api";
 import { ask, askText } from "./dialog";
-import { basename, dirname } from "./files";
 import { M, whenMonaco } from "./monaco";
+import { basename, dirname, inside, join, nameProblem, normalize, pathOf, relative, same, slashes } from "./paths";
 import type { App } from "./types";
 import type { Changes } from "./watch";
 
@@ -75,7 +75,7 @@ const forget = () => {
 
 /** The file a model is, or else the active one (a notebook cell has no file of its own). */
 function fileOf(model: monaco.editor.ITextModel): string | null {
-  return model.uri.scheme === "file" ? model.uri.fsPath : app.activePath();
+  return model.uri.scheme === "file" ? pathOf(model.uri) : app.activePath();
 }
 
 function noteModel(model: monaco.editor.ITextModel): { root: string; from: string } | null {
@@ -84,25 +84,10 @@ function noteModel(model: monaco.editor.ITextModel): { root: string; from: strin
   return root && from && model.getLanguageId() === "markdown" ? { root, from } : null;
 }
 
-/** Joins and tidies a path, resolving "." and "..". */
-function normalize(path: string): string {
-  const out: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "..") out.pop();
-    else if (part && part !== ".") out.push(part);
-  }
-  return `/${out.join("/")}`;
-}
-
-const inside = (root: string, path: string) => path === root || path.startsWith(`${root.replace(/\/$/, "")}/`);
-const relative = (root: string, path: string) => path.slice(root.replace(/\/$/, "").length + 1);
-
 // ---------- Finding links ----------
 
-/** Where a new note for a [[target]] goes: a path is from the folder, a name goes next to the note. */
-export function createPath(root: string, from: string, target: string): string {
-  return normalize(target.includes("/") ? `${root}/${withMd(target)}` : `${dirname(from)}/${withMd(target)}`);
-}
+/** Where a new note for a [[target]] goes: a path is from the root, a name goes in `folder`, next to the note. */
+export const createPath = (root: string, folder: string, target: string) => normalize(join(target.includes("/") ? root : folder, withMd(target)));
 
 /** How many lines the frontmatter takes. */
 const frontmatter = (lines: string[]) =>
@@ -152,7 +137,7 @@ function linksIn(model: monaco.editor.ITextModel, root: string, from: string, wa
       // In a table the bar before the alias is written as \|.
       const link = m[1].replaceAll("\\|", "|").trim();
       const name = link.split("|")[0].split("#")[0].trim();
-      out.push({ link, name: name || stem(from), create: name ? createPath(root, from, name) : from, markdown: false, range: range(m) });
+      out.push({ link, name: name || stem(from), create: name ? createPath(root, dirname(from), name) : from, markdown: false, range: range(m) });
     }
     for (const m of line.matchAll(/\[[^\]\n]*\]\(([^)\s]+)\)/g)) {
       let target = m[1].split("#")[0];
@@ -162,7 +147,7 @@ function linksIn(model: monaco.editor.ITextModel, root: string, from: string, wa
       } catch {
         // Keep it as it is written.
       }
-      const path = normalize(target.startsWith("/") ? `${root}/${target}` : `${dirname(from)}/${target}`);
+      const path = normalize(join(target.startsWith("/") ? root : dirname(from), target));
       if (inside(root, path)) out.push({ link: relative(root, path), name: stem(path), create: path, markdown: true, range: range(m) });
     }
   });
@@ -259,7 +244,7 @@ async function complete(model: monaco.editor.ITextModel, at: monaco.Position): P
   for (const n of all) count.set(n.title.toLowerCase(), (count.get(n.title.toLowerCase()) ?? 0) + 1);
   const suggestions: monaco.languages.CompletionItem[] = [];
   for (const n of all) {
-    if (n.path === where.from) continue;
+    if (same(n.path, where.from)) continue;
     const rel = relative(where.root, n.path);
     const target = (count.get(n.title.toLowerCase()) ?? 0) > 1 ? rel.replace(/\.md$/i, "") : n.title;
     suggestions.push({ label: n.title, kind: Kind.File, detail: rel, insertText: `${target}${close}`, range });
@@ -287,7 +272,7 @@ async function definition(model: monaco.editor.ITextModel, at: monaco.Position):
   const line = target.line ?? 1;
   const range = { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 };
   if (target.path) {
-    const uri = target.path === where.from ? model.uri : M.Uri.file(target.path);
+    const uri = same(target.path, where.from) ? model.uri : M.Uri.file(target.path);
     return { uri, range };
   }
   return { uri: M.Uri.file(found.create).with({ scheme: MISSING }), range };
@@ -297,6 +282,8 @@ export async function createNote(path: string): Promise<void> {
   const root = app.root();
   if (!root) return;
   if (!inside(root, path)) return app.toast(`${basename(path)} would be outside the folder.`, "error");
+  const problem = nameProblem(relative(root, path));
+  if (problem) return app.toast(`${basename(path)} can't be created. ${problem}`, "error");
   if (!(await ask(`No note named ${stem(path)}. Create ${relative(root, path)}?`, "Create"))) return;
   try {
     await call("files.create_file", { path });
@@ -327,7 +314,7 @@ async function hover(model: monaco.editor.ITextModel, at: monaco.Position): Prom
   if (!found) return null;
   const target = await locate(where.root, where.from, found).catch(() => NOWHERE);
   if (!target.path) return { range: found.range, contents: [{ value: `No note named ${escape(found.name)}` }] };
-  const text = target.path === where.from ? model.getValue() : await call<string>("files.read", { path: target.path }).catch(() => "");
+  const text = same(target.path, where.from) ? model.getValue() : await call<string>("files.read", { path: target.path }).catch(() => "");
   return {
     range: found.range,
     contents: [
@@ -347,10 +334,10 @@ const MAX_LINKS = 500;
 
 /** Whether the note of a link exists. Each target is looked up once until the notes change. */
 function exists(root: string, from: string, found: Found): Promise<boolean> {
-  if (found.create === from) return Promise.resolve(true);
+  if (same(found.create, from)) return Promise.resolve(true);
   const { markdown, name, create } = found;
-  const key = markdown ? create : `${dirname(from)}//${name}`;
-  let answer = known.get(key);
+  const place = markdown ? create : `${dirname(from)}//${name}`;
+  let answer = known.get(place);
   if (!answer) {
     const look = async () => {
       if (!markdown) {
@@ -361,7 +348,7 @@ function exists(root: string, from: string, found: Found): Promise<boolean> {
       return (await locate(root, from, { ...found, link: name })).path !== null;
     };
     // Without an answer, a link is not called missing.
-    known.set(key, (answer = look().catch(() => true)));
+    known.set(place, (answer = look().catch(() => true)));
   }
   return answer;
 }
@@ -416,9 +403,9 @@ async function rename(): Promise<void> {
     app.toast("Open a note in a folder to rename it.");
     return;
   }
-  const name = await askText("New name:", stem(from), "Rename");
+  const name = slashes((await askText("New name:", stem(from), "Rename", nameProblem)) ?? "");
   if (!name || name === stem(from)) return;
-  const to = normalize(name.includes("/") ? `${root}/${withMd(name)}` : `${dirname(from)}/${withMd(name)}`);
+  const to = createPath(root, dirname(from), name);
   if (!inside(root, to)) {
     app.toast("The note has to stay in the folder.", "error");
     return;
@@ -431,7 +418,7 @@ async function rename(): Promise<void> {
     window.dispatchEvent(new CustomEvent("file-moved", { detail: [from, to] }));
     const paths = [...new Set([...changed, dirname(from), dirname(to)])];
     window.dispatchEvent(new CustomEvent<Changes>("files-changed", { detail: { paths, git: false, all: false } }));
-    const others = changed.filter((p) => p !== from && p !== to).length;
+    const others = changed.filter((p) => !same(p, from) && !same(p, to)).length;
     const done = others ? `Renamed. Links changed in ${plural(others, "file")}.` : "Renamed.";
     if (!skipped.length) return app.toast(done);
     const more = skipped.length > 1 ? ` and ${plural(skipped.length - 1, "other file")}` : "";
@@ -519,7 +506,7 @@ export function init(a: App): void {
     M.editor.registerEditorOpener({
       async openCodeEditor(_source, uri) {
         if (uri.scheme !== MISSING) return false;
-        await createNote(uri.fsPath);
+        await createNote(pathOf(uri));
         return true;
       },
     });
@@ -536,7 +523,7 @@ export function init(a: App): void {
   window.addEventListener("files-changed", (e) => {
     const c = (e as CustomEvent<Changes | undefined>).detail;
     // Other files matter only when a link names them, as ![[image.png]] does.
-    const linked = new Set([...known.keys()].map((key) => basename(key).toLowerCase()));
+    const linked = new Set([...known.keys()].map((place) => basename(place).toLowerCase()));
     if (!c || c.all || c.paths.some((p) => isNote(p) || !/\.[^/]*$/.test(p) || linked.has(basename(p).toLowerCase()))) forget();
   });
 

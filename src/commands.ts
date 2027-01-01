@@ -7,6 +7,7 @@ import { call } from "./api";
 import { ask, askForm, field } from "./dialog";
 import { icon, iconButton } from "./icons";
 import { canBeShortcut, combo, normal } from "./keys";
+import { slashes } from "./paths";
 import type { Job, Plan } from "./run";
 import { getSetting, onSetting, setSetting } from "./settings";
 import { isRunning, onJobs, runJob, showJob, stopJob } from "./terminal";
@@ -187,7 +188,7 @@ export function init(app: App): void {
     old ? "Save" : "Add", () => ({
       place: place.value,
       command: {
-        name: title.value.trim(), command: command.value.trim(), folder: folder.value.trim(), keys: keys.value,
+        name: title.value.trim(), command: command.value.trim(), folder: slashes(folder.value.trim()), keys: keys.value,
         env: Object.fromEntries(env.value.split("\n").filter((l) => l.trim()).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)])),
       },
     }));

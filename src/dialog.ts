@@ -53,9 +53,19 @@ export const askForm = async <T>(message: string, fields: HTMLElement, okLabel: 
 export const field = (name: string, input: HTMLElement, hint = "") =>
   h("label", { class: "ask-field" }, h("span", {}, name), input, hint ? h("small", {}, hint) : null);
 
-/** Ask for a line of text; null when cancelled. */
-export async function askText(message: string, initial = "", okLabel = "OK"): Promise<string | null> {
+/**
+ * Ask for a line of text; null when cancelled. `check` says what is wrong with the text, or "",
+ * and while someone is `typing` only what can't get right any more, which shows at once.
+ */
+export async function askText(message: string, initial = "", okLabel = "OK", check?: (text: string, typing?: boolean) => string): Promise<string | null> {
   const input = h("input", { value: initial });
+  if (check) {
+    input.oninput = () => {
+      const text = input.value.trim();
+      input.setCustomValidity(check(text));
+      if (check(text, true)) input.reportValidity();
+    };
+  }
   input.select();
   return (await show(message, input, [["ok", okLabel]])) === "ok" ? input.value.trim() : null;
 }

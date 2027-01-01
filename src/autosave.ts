@@ -2,6 +2,7 @@
 // you leave them. It never asks anything, so it leaves a file alone when saving
 // needs a decision, and says so once.
 
+import { basename } from "./paths";
 import { getSetting, onSetting } from "./settings";
 import type { App, OpenFile } from "./types";
 
@@ -20,7 +21,7 @@ async function save(file: OpenFile) {
     const why = (err as Error).message;
     if (told.get(file.path) === why) return;
     told.set(file.path, why);
-    app.toast(`Auto save left ${file.path.split("/").pop()} alone: ${why}`, "error");
+    app.toast(`Auto save left ${basename(file.path)} alone: ${why}`, "error");
   }
 }
 

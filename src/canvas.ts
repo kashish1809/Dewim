@@ -5,6 +5,7 @@ import "./canvas.css";
 import { call } from "./api";
 import { iconButton } from "./icons";
 import { loadRenderer } from "./markdown";
+import { basename, dirname, foreign, isAbsolute, join, onWindows, slashes } from "./paths";
 import { saveFile } from "./save";
 import { h, type App, type View } from "./types";
 import { watchDisk } from "./viewers";
@@ -53,8 +54,6 @@ const MAX_STEPS = 100;
 // The six preset colours of the format, in its order.
 const PRESETS: Record<string, string> = { "1": "#e5484d", "2": "#f76b15", "3": "#e2b008", "4": "#30a46c", "5": "#00a2c7", "6": "#8e4ec6" };
 
-const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
-const basename = (path: string) => path.replace(/^.*[\\/]/, "");
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
 const colour = (c: unknown) => (typeof c === "string" ? PRESETS[c] ?? (/^#[0-9a-f]{3,8}$/i.test(c) ? c : null) : null);
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -205,7 +204,7 @@ async function open(app: App, path: string): Promise<View> {
     return { x: (e.clientX - r.left - pan.x) / zoom, y: (e.clientY - r.top - pan.y) / zoom };
   };
 
-  const filePath = (file: string) => (file.startsWith("/") ? file : `${base().replace(/\/$/, "")}/${file}`);
+  const filePath = (file: string) => (isAbsolute(file) ? slashes(file) : join(base(), slashes(file)));
 
   const body = (n: CanvasNode): HTMLElement => {
     if (n.type === "text") {
@@ -227,6 +226,7 @@ async function open(app: App, path: string): Promise<View> {
   const loadPreview = (file: string) => {
     if (previews.has(file) || !/\.md$/i.test(file)) return;
     previews.set(file, "");
+    if (onWindows && foreign(app.root(), filePath(file))) return;
     call<string>("files.read", { path: filePath(file) }).then((text) => {
       previews.set(file, text.slice(0, 2000));
       draw();
@@ -604,10 +604,9 @@ export function init(app: App): void {
     async run() {
       const root = app.root();
       if (!root) return app.toast("Open a folder first");
-      const dir = root.replace(/\/$/, "");
       try {
-        let path = `${dir}/Untitled.canvas`;
-        for (let i = 2; (await call<number | null>("files.mtime", { path })) !== null; i++) path = `${dir}/Untitled ${i}.canvas`;
+        let path = join(root, "Untitled.canvas");
+        for (let i = 2; (await call<number | null>("files.mtime", { path })) !== null; i++) path = join(root, `Untitled ${i}.canvas`);
         await call("files.create_file", { path });
         await call("files.write", { path, text: write({ nodes: [], edges: [] }) });
         await app.openFile(path);

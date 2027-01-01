@@ -7,6 +7,7 @@ import katex from "katex";
 import { Marked } from "marked";
 import { loadMonaco, M } from "./monaco";
 import { call } from "./api";
+import { dirname, foreign, isAbsolute, join, onWindows, same, slashes } from "./paths";
 import type { Entries } from "./results";
 import { h, type App } from "./types";
 import * as notes from "./markdown-notes";
@@ -25,6 +26,17 @@ const IMAGE_TYPES: Record<string, string> = {
 type BaseDir = string | null | false;
 
 const TEXT_STYLES = ["color", "background-color", "font-family", "font-size", "font-style", "font-weight", "text-align", "text-decoration", "white-space"];
+
+/** C:/a or C:\a, also when encoded, which looks like an address with the scheme "c". */
+const DRIVE = /^[a-z]:(?:[\\/]|%5c|%2f)/i;
+const isAddress = (ref: string) => /^([a-z][a-z\d+.-]*:|\/\/)/i.test(ref) && !(onWindows && DRIVE.test(ref));
+
+// image() and link() take over every src and href, so a path can stay until then.
+if (onWindows) {
+  DOMPurify.addHook("uponSanitizeAttribute", (_, attribute) => {
+    if (["src", "href"].includes(attribute.attrName) && DRIVE.test(attribute.attrValue)) attribute.forceKeepAttr = true;
+  });
+}
 
 /**
  * Turn untrusted HTML into safe nodes. It is parsed in an inert document, where
@@ -72,15 +84,19 @@ function resolve(ref: string, baseDir: BaseDir): string | null {
   } catch {
     // Not percent-encoded: use it as written.
   }
-  if (!path || path.startsWith("//")) return null;
-  return path.startsWith("/") ? path : baseDir && `${baseDir}/${path}`;
+  path = slashes(path);
+  if (!path || foreign(app?.root(), path)) return null;
+  return isAbsolute(path) ? path : baseDir && join(baseDir, path);
 }
+
+/** A path as it goes in a src or href. One that starts with // would be taken for an address. */
+const encoded = (path: string) => path.split("/").map(encodeURIComponent).join("/").replace(/^\/\//, "%2F/");
 
 function image(el: HTMLImageElement, baseDir: BaseDir): Node {
   const src = el.getAttribute("src") ?? "";
   const alt = el.alt;
   if (/^data:image\/(png|jpeg|gif|webp);base64,[\w+/=\s]*$/i.test(src)) return h("img", { src, alt });
-  if (/^([a-z][a-z\d+.-]*:|\/\/)/i.test(src)) {
+  if (isAddress(src)) {
     const a = h("a", {}, `Image: ${alt || src}`);
     a.setAttribute("href", src);
     link(a, baseDir);
@@ -119,7 +135,7 @@ function link(a: HTMLAnchorElement, baseDir: BaseDir) {
       try { target = decodeURIComponent(target); } catch { /* use it as written */ }
       const heads = a.closest(".markdown")?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? [];
       [...heads].find((el) => slug(el.textContent ?? "") === target)?.scrollIntoView();
-    } else if (/^([a-z][a-z\d+.-]*:|\/\/)/i.test(href)) {
+    } else if (isAddress(href)) {
       await navigator.clipboard.writeText(href);
       app?.toast("Link address copied");
     } else {
@@ -226,7 +242,7 @@ function showResult(span: HTMLElement, entries: Entries) {
     (p?.localName === "p" && p.childNodes.length === 1 ? p : span).replaceWith(table);
   } else if (r.type === "figure") {
     const img = new DOMParser().parseFromString("<img>", "text/html").querySelector("img")!; // inert, so it loads nothing by itself
-    img.setAttribute("src", r.image!.split("/").map(encodeURIComponent).join("/"));
+    img.setAttribute("src", encoded(r.image!));
     img.alt = name;
     span.replaceWith(image(img, null));
   } else span.replaceWith(r.text);
@@ -236,7 +252,7 @@ function showResult(span: HTMLElement, entries: Entries) {
 export function renderMarkdown(text: string, baseDir: BaseDir, entries: Entries | null = null): HTMLElement {
   // The preview shows the active note; other callers pass text that is no file of its own.
   const path = app?.activePath() ?? null;
-  const from = path && typeof baseDir === "string" && /\.(md|markdown|mdown|mkd)$/i.test(path) && path.replace(/[\\/][^\\/]*$/, "") === baseDir ? path : null;
+  const from = path && typeof baseDir === "string" && /\.(md|markdown|mdown|mkd)$/i.test(path) && same(dirname(path), baseDir) ? path : null;
   return render(text, baseDir, entries, { root: typeof baseDir === "string" ? app?.root() ?? null : null, from, chain: [] });
 }
 
@@ -257,9 +273,9 @@ function render(text: string, baseDir: BaseDir, entries: Entries | null, ctx: no
     if (name.toLowerCase() === "mermaid") diagram(code.parentElement!);
     else highlight(code, name);
   });
-  notes.finish(el, app, ctx, baseDir, (sub, inner) => render(sub, inner.from ? inner.from.replace(/[\\/][^\\/]*$/, "") : baseDir, null, inner), (src, alt) => {
+  notes.finish(el, app, ctx, baseDir, (sub, inner) => render(sub, inner.from ? dirname(inner.from) : baseDir, null, inner), (src, alt) => {
     const img = new DOMParser().parseFromString("<img>", "text/html").querySelector("img")!; // inert, so it loads nothing by itself
-    img.setAttribute("src", src.split("/").map(encodeURIComponent).join("/"));
+    img.setAttribute("src", encoded(src));
     img.alt = alt;
     return image(img, baseDir);
   });

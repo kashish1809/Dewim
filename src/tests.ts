@@ -9,6 +9,7 @@ import { arrange } from "./files";
 import { icon, iconButton } from "./icons";
 import { showMenu, type MenuItem } from "./menu";
 import { isNewText, M, whenMonaco } from "./monaco";
+import { inside, key, pathOf as fileOf, relative as relativeTo, same } from "./paths";
 import { duration } from "./run";
 import { h, type App } from "./types";
 import type { Changes } from "./watch";
@@ -85,6 +86,7 @@ function stateOf(e: Entry): State {
 }
 
 export function init(app: App): void {
+  /** By the key of their path. */
   const files = new Map<string, Entry>();
   let suites: Suite[] = [];
   /** What went wrong, by the project or run it went wrong in. */
@@ -122,7 +124,7 @@ export function init(app: App): void {
   tools.append(...Object.values(buttons));
 
   const keyOf = (e: Entry) => [e.file, ...e.names].join("\0");
-  const relative = (path: string) => path.slice((app.root() ?? "").replace(/\/$/, "").length + 1);
+  const relative = (path: string) => relativeTo(app.root() ?? "", path);
   const isOpen = (e: Entry) => {
     const key = keyOf(e);
     if (closed.has(key)) return false;
@@ -259,23 +261,23 @@ export function init(app: App): void {
   function take(found: Found[], only?: string) {
     remember(found);
     const before = new Map(files);
-    const looked = (path: string) => !only || path === only || path.startsWith(`${only}/`);
+    const looked = (path: string) => !only || inside(only, path);
     for (const path of before.keys()) if (looked(path)) files.delete(path);
     for (const s of found) {
-      const suite: Suite = suites.find((x) => x.runner === s.runner && x.dir === s.dir) ?? { runner: s.runner, dir: s.dir };
+      const suite: Suite = suites.find((x) => x.runner === s.runner && same(x.dir, s.dir)) ?? { runner: s.runner, dir: s.dir };
       if (!suites.includes(suite)) suites.push(suite);
-      const fileOf = (path: string) => {
-        let f = files.get(path);
-        if (!f) files.set(path, (f = entry(suite, path, [], null)));
+      const entryOf = (path: string) => {
+        let f = files.get(key(path));
+        if (!f) files.set(key(path), (f = entry(suite, path, [], null)));
         return f;
       };
       for (const t of s.tests) {
-        const e = below(fileOf(t.file), t.names, false);
+        const e = below(entryOf(t.file), t.names, false);
         e.line = t.line;
       }
-      for (const b of s.broken) Object.assign(fileOf(b.file), { state: "failed", message: b.message, line: b.line, at: b.line ? { path: b.file, line: b.line } : null });
+      for (const b of s.broken) Object.assign(entryOf(b.file), { state: "failed", message: b.message, line: b.line, at: b.line ? { path: b.file, line: b.line } : null });
     }
-    if (!only) suites = suites.filter((s) => found.some((f) => f.runner === s.runner && f.dir === s.dir));
+    if (!only) suites = suites.filter((s) => found.some((f) => f.runner === s.runner && same(f.dir, s.dir)));
     for (const [path, old] of before) {
       const now = files.get(path);
       if (!now || now === old) continue;
@@ -341,7 +343,7 @@ export function init(app: App): void {
   /** Look at one file or folder again. */
   async function findIn(file: string) {
     const root = app.root();
-    if (!root || !app.trusted() || !file.startsWith(`${root.replace(/\/$/, "")}/`)) return;
+    if (!root || !app.trusted() || !inside(root, file)) return;
     const mine = folder;
     const turn = (turns.get(file) ?? 0) + 1;
     turns.set(file, turn);
@@ -387,14 +389,14 @@ export function init(app: App): void {
   // Marks in the editor don't wait for the panel, but only the open file is looked at.
   const openedFile = () => {
     const path = app.activePath();
-    if (path && !complete && !files.has(path) && SOURCE.test(path) && /test|describe/i.test(app.activeText() ?? "")) lookAgain(path);
+    if (path && !complete && !files.has(key(path)) && SOURCE.test(path) && /test|describe/i.test(app.activeText() ?? "")) lookAgain(path);
   };
   app.on("active", openedFile);
   app.on("save", (path) => path && lookAgain(path));
   window.addEventListener("files-changed", (ev) => {
     const c = (ev as CustomEvent<Changes | undefined>).detail;
     if (!c) return;
-    if (!complete) return c.paths.filter((p) => files.has(p)).forEach(lookAgain);
+    if (!complete) return c.paths.filter((p) => files.has(key(p))).forEach(lookAgain);
     // Many files at once, such as those of another branch.
     if (c.all || c.paths.length > 10) later("", findAll);
     else c.paths.forEach(lookAgain);
@@ -413,7 +415,7 @@ export function init(app: App): void {
     if (!chosen && !complete) await findAll();
     if (mine !== folder || run) return;
     // Saving can have made new entries for the same tests.
-    const entries = (chosen ?? [...files.values()]).map((e) => { const f = files.get(e.file); return (f && lookup(f, e.names)) ?? e; });
+    const entries = (chosen ?? [...files.values()]).map((e) => { const f = files.get(key(e.file)); return (f && lookup(f, e.names)) ?? e; });
     if (!entries.length) return app.toast("There are no tests to run.");
     const id = Math.floor(Math.random() * 2 ** 40);
     run = { id, started: performance.now(), stopping: false, failed: new Set() };
@@ -458,11 +460,11 @@ export function init(app: App): void {
 
   on<Result>("test-result", (r) => {
     if (run?.id !== r.run) return;
-    let f = files.get(r.file);
+    let f = files.get(key(r.file));
     if (!f) {
-      const suite = suites.find((s) => r.file.startsWith(`${s.dir}/`));
+      const suite = suites.find((s) => inside(s.dir, r.file));
       if (!suite) return;
-      files.set(r.file, (f = entry(suite, r.file, [], null, true)));
+      files.set(key(r.file), (f = entry(suite, r.file, [], null, true)));
     }
     const e = below(f, r.names, true);
     if (e.line === null && r.line) e.line = r.line;
@@ -505,12 +507,12 @@ export function init(app: App): void {
   const marks = new Map<monaco.editor.ICodeEditor, Marks>();
   const pathOf = (e: monaco.editor.ICodeEditor) => {
     const uri = e.getModel()?.uri;
-    return uri?.scheme === "file" ? uri.fsPath : null;
+    return uri?.scheme === "file" ? fileOf(uri) : null;
   };
 
   /** The entry whose mark is on a line: the outermost one. */
   const entriesOf = (path: string | null) => {
-    const file = path && files.get(path);
+    const file = path && files.get(key(path));
     const byLine = new Map<number, Entry>();
     if (file) for (const e of every(file)) if (e.names.length && e.line && !byLine.has(e.line)) byLine.set(e.line, e);
     return [...byLine.values()];
@@ -523,7 +525,7 @@ export function init(app: App): void {
     const path = pathOf(editor);
     const last = model.getLineCount();
     m.shownTests = entriesOf(path).filter((e) => e.line! <= last);
-    const failed = [...files.values()].flatMap((f) => [...every(f)]).filter((e) => e.state === "failed" && e.at?.path === path && e.at!.line <= last);
+    const failed = [...files.values()].flatMap((f) => [...every(f)]).filter((e) => e.state === "failed" && same(e.at?.path, path) && e.at!.line <= last);
     m.shownFailures = failed.filter((e, i) => failed.findIndex((o) => o.at!.line === e.at!.line) === i);
     const now = JSON.stringify([m.shownTests.map((e) => [e.line, stateOf(e)]), m.shownFailures.map((e) => [e.at!.line, e.message])]);
     if (now === m.drawn && !again) return;
@@ -604,8 +606,8 @@ export function init(app: App): void {
     const path = app.activePath();
     const at = app.cursor();
     if (!path || !at) return app.toast("Put the cursor in a test first."), null;
-    if (!files.has(path) && (await app.askTrust(WHY))) await findIn(path);
-    const file = files.get(path);
+    if (!files.has(key(path)) && (await app.askTrust(WHY))) await findIn(path);
+    const file = files.get(key(path));
     const all = file ? [...every(file)].filter((e) => e.names.length && e.line && e.line <= at.line) : [];
     const best = all.reduce<Entry | null>((b, e) => (!b || e.line! > b.line! ? e : b), null);
     if (!best) app.toast("There is no test at the cursor.");
@@ -620,8 +622,8 @@ export function init(app: App): void {
     }],
     ["run_file", "Run the tests in this file", async () => {
       const path = app.activePath();
-      if (path && !files.has(path) && (await app.askTrust(WHY))) await findIn(path);
-      const file = path && files.get(path);
+      if (path && !files.has(key(path)) && (await app.askTrust(WHY))) await findIn(path);
+      const file = path && files.get(key(path));
       return file ? start([file]) : app.toast("There are no tests in this file.");
     }],
     ["run_at_cursor", "Run the test at the cursor", async () => { const e = await atCursor(); if (e) await start([e]); }, "Ctrl+Alt+R"],

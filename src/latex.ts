@@ -1,5 +1,6 @@
 import "./latex.css";
 import { call } from "./api";
+import { basename, same } from "./paths";
 import { createPdfView, type PdfView } from "./pdf";
 import { onResults, resultsFor } from "./results";
 import { h, type App } from "./types";
@@ -18,7 +19,6 @@ interface BuildResult {
   log: string;
 }
 
-const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
 const isTex = (p: string | null): p is string => !!p && /\.(tex|ltx)$/i.test(p);
 const isBib = (p: string | null) => !!p && /\.bib$/i.test(p);
 
@@ -126,7 +126,7 @@ export function init(app: App): void {
 
   async function showPdf(path: string) {
     // Another preview may have taken its place; then show it again.
-    if (preview?.path === path && preview.view.el.isConnected) return preview.view.reload();
+    if (preview && same(preview.path, path) && preview.view.el.isConnected) return preview.view.reload();
     const view = await createPdfView(path);
     view.onDoubleClick = async (page, x, y) => {
       try {

@@ -2,6 +2,7 @@
 
 import "./settings.css";
 import { call } from "./api";
+import { onWindows } from "./paths";
 import { h, type App } from "./types";
 
 type Listener = (key: string, value: unknown) => void;
@@ -51,8 +52,15 @@ function reportLoadError() {
   loadError = "";
 }
 
-/** How to get a dictionary: the one for American English, or another language's at the end. */
-export const INSTALL_DICTIONARY = "sudo pacman -S --needed hunspell-en_us";
+/** Dictionaries for the spell check: those there are, the one to use, and how to get one, if the backend knows. */
+export interface Dictionaries { installed: string[]; preferred: string | null; install?: string }
+
+/** How to get a dictionary: the one for American English, or another language's at the end. What to type comes apart from the words. */
+export function getDictionary({ install }: Dictionaries): [text: string, command: string] {
+  if (install) return ["Install the one for your language, for example: ", install];
+  if (onWindows) return ["Put the .dic and .aff file of your language's Hunspell dictionary in a folder, name that folder in the environment variable DICPATH, and start Dewim again.", ""];
+  return ["Install the one for your language, for example: ", "sudo pacman -S --needed hunspell-en_us"];
+}
 
 /** "en_US" as "English (United States)". */
 function languageName(id: string): string {
@@ -129,8 +137,12 @@ function form(): HTMLElement {
 
   // Which languages there are depends on the dictionaries that are installed.
   const spelling = row("Check spelling", check("spellCheck", true));
-  call<{ installed: string[]; preferred: string | null }>("spell.languages").then(({ installed, preferred }) => {
-    if (!preferred) return spelling.after(h("p", { class: "settings-row settings-note" }, "No dictionary is installed. Install the one for your language, for example: ", h("code", {}, INSTALL_DICTIONARY)));
+  call<Dictionaries>("spell.languages").then((found) => {
+    const { installed, preferred } = found;
+    if (!preferred) {
+      const [text, command] = getDictionary(found);
+      return spelling.after(h("p", { class: "settings-row settings-note" }, `No dictionary is installed. ${text}`, command ? h("code", {}, command) : null));
+    }
     const chosen = getSetting("spellLanguage", "");
     const el = h("select", { "aria-label": "Spelling language" }, ...installed.map((id) => h("option", { value: id }, languageName(id))));
     el.value = installed.includes(chosen) ? chosen : preferred;

@@ -5,11 +5,11 @@ import { call, inTauri, pickSave } from "./api";
 import { ask, askForm } from "./dialog";
 import { activeFile, openTexts } from "./edit";
 import { notebookText } from "./notebook";
+import { basename, clean } from "./paths";
 import { h, type App } from "./types";
 
 export const EXPORTABLE = /\.(md|markdown|mdown|mkd|ipynb)$/i;
 const FORMATS = [["pdf", "PDF"], ["docx", "Word"], ["html", "HTML"]] as const;
-const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 interface Choice {
@@ -52,7 +52,7 @@ function choose(path: string): Promise<Choice | null> {
     formats,
     h("div", { class: "export-file" }, to, browse),
     /\.ipynb$/i.test(path) ? h("label", {}, code, "Include the code") : null);
-  return askForm<Choice>(`Export ${basename(path)}`, fields, "Export", () => ({ format, to: to.value.trim(), code: code.checked }));
+  return askForm<Choice>(`Export ${basename(path)}`, fields, "Export", () => ({ format, to: clean(to.value.trim()), code: code.checked }));
 }
 
 export function init(app: App): void {

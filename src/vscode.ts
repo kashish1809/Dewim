@@ -6,6 +6,7 @@ import "./vscode.css";
 import { call } from "./api";
 import { addToJsonc, parseJsonc } from "./jsonc";
 import { loadMonaco } from "./monaco";
+import { onWindows } from "./paths";
 import { getSetting, setSetting } from "./settings";
 import { readFile, type SnippetFile } from "./snippets";
 import { dewimCombo, monacoKey, parseKey, type EditorKey } from "./vscode-keys";
@@ -385,7 +386,7 @@ function page(app: App, sources: Source[], M: Parameters<typeof monacoKey>[0], o
   };
   if (sources.length) render();
   else el.append(h("p", { class: "vscode-intro" },
-    "Dewim found no VS Code settings or snippets. It looks where VS Code, VS Code Insiders, Code - OSS and VSCodium keep them, including their Flatpak builds."));
+    `Dewim found no VS Code settings or snippets. It looks where VS Code, VS Code Insiders, Code - OSS and VSCodium keep them${onWindows ? "" : ", including their Flatpak builds"}.`));
   return el;
 }
 

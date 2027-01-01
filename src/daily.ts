@@ -3,17 +3,14 @@
 import { call } from "./api";
 import { askText } from "./dialog";
 import { pick } from "./palette";
+import { dirname, inside, join, nameProblem } from "./paths";
 import { settingsSections } from "./settings";
 import type { App } from "./types";
-
-const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
-const trimSlash = (path: string) => path.replace(/\/+$/, "");
 
 /** The folder a new note goes in: the active note's, when it is inside the open folder. */
 function folderFor(app: App, root: string): string {
   const active = app.activePath();
-  const base = trimSlash(root);
-  return active && active.startsWith(`${base}/`) ? dirname(active) : base;
+  return active && inside(root, active) ? dirname(active) : root;
 }
 
 export function init(app: App): void {
@@ -35,10 +32,10 @@ export function init(app: App): void {
   };
 
   const fromTemplate = async (root: string, template: string) => {
-    const title = (await askText("Note title", "", "Create"))?.trim();
+    const title = await askText("Note title", "", "Create", nameProblem);
     if (!title) return;
     if (/[\\/]/.test(title)) return app.toast("A title can't contain a slash.", "error");
-    const path = `${folderFor(app, root)}/${title.replace(/\.md$/i, "")}.md`;
+    const path = join(folderFor(app, root), `${title.replace(/\.md$/i, "")}.md`);
     try {
       const text = await call<string>("notes.apply_template", { root, template, title });
       await call("files.create_file", { path });

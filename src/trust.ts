@@ -4,6 +4,7 @@
 
 import { giveBack } from "./dialog";
 import { icon, type IconName } from "./icons";
+import { basename, dirname, top } from "./paths";
 import { h } from "./types";
 
 export interface Answer {
@@ -11,9 +12,6 @@ export interface Answer {
   /** Trust the folder above too, and so every folder in it. */
   parent: boolean;
 }
-
-const dirname = (path: string) => path.replace(/\/[^/]*\/?$/, "") || "/";
-const basename = (path: string) => path.replace(/\/$/, "").split("/").pop() || path;
 
 /** A long path with its middle left out: /home/me/…/work/project */
 function shorten(path: string, max = 46): string {
@@ -31,8 +29,8 @@ export function askTrust(root: string, why?: string, host?: string): Promise<Ans
   return new Promise((resolve) => {
     const before = document.activeElement as HTMLElement | null;
     const parent = dirname(root);
-    // Only offer the folder above when it is a project folder, not / or a home folder.
-    const parentBox = parent.split("/").filter(Boolean).length >= 3
+    // Only offer the folder above when it is a project folder, not / or a home folder, nor C:/Users/me.
+    const parentBox = parent.slice(top(parent).length).split("/").filter(Boolean).length >= 3
       ? h("input", { type: "checkbox", id: "trust-parent" })
       : null;
     const item = (name: IconName, text: string) => h("li", {}, icon(name, 14), h("span", {}, text));

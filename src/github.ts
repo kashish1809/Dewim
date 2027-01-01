@@ -8,6 +8,7 @@ import { ask, askForm } from "./dialog";
 import { ago, count, fileButton } from "./git";
 import { icon, iconButton, type IconName } from "./icons";
 import { loadRenderer } from "./markdown";
+import { onWindows } from "./paths";
 import { runProgram } from "./terminal";
 import { h, type App, type View } from "./types";
 
@@ -142,8 +143,10 @@ export function init(app: App): void {
       const s = await call<Setup>("github.setup", { root });
       if (mine !== turn) return;
       if (s.state === "missing") {
-        const cmd = ["sudo", "pacman", "-S", "--needed", "github-cli"];
-        return help(`Dewim uses GitHub's own command line, which isn't installed. Install it with:\n${cmd.join(" ")}`, "Install in the terminal", () => prepare("Install github-cli", cmd));
+        const cmd = onWindows ? ["winget", "install", "GitHub.cli"] : ["sudo", "pacman", "-S", "--needed", "github-cli"];
+        // A program only sees what was added to PATH before it started.
+        const then = onWindows ? "\nThen start Dewim again." : "";
+        return help(`Dewim uses GitHub's own command line, which isn't installed. Install it with:\n${cmd.join(" ")}${then}`, "Install in the terminal", () => prepare("Install github-cli", cmd));
       }
       if (s.state === "signed_out") return help(`You are not signed in to ${s.host}. Sign in with:\ngh auth login`, "Sign in in the terminal", () => signIn(s.host));
       if (s.state === "no_repo") return help("This folder is not a Git repository.");

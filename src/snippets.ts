@@ -5,11 +5,11 @@
 import type * as monaco from "monaco-editor";
 import { call } from "./api";
 import { askText } from "./dialog";
-import { basename } from "./files";
 import { addToJsonc, parseJsonc } from "./jsonc";
 import { completesIn } from "./lsp";
 import { loadMonaco, M, monacoLoaded, whenMonaco } from "./monaco";
 import { pick } from "./palette";
+import { basename, pathOf, same } from "./paths";
 import type { App } from "./types";
 import type { Changes } from "./watch";
 
@@ -164,7 +164,10 @@ function register() {
 function editor(): monaco.editor.ICodeEditor | undefined {
   if (!monacoLoaded()) return undefined;
   const all = M.editor.getEditors();
-  return all.find((e) => e.hasTextFocus()) ?? all.find((e) => e.getModel()?.uri.fsPath === app.activePath());
+  return all.find((e) => e.hasTextFocus()) ?? all.find((e) => {
+    const uri = e.getModel()?.uri;
+    return !!uri && same(pathOf(uri), app.activePath());
+  });
 }
 
 const languageTitle = (id: string) => M.languages.getLanguages().find((l) => l.id === id)?.aliases?.[0] ?? id;

@@ -7,6 +7,7 @@ import { loadMonaco, M, whenMonaco } from "./monaco";
 import { call } from "./api";
 import { ask, askText } from "./dialog";
 import { iconButton, type IconName } from "./icons";
+import { basename, dirname, join } from "./paths";
 import { h, type App } from "./types";
 
 interface FileState { path: string; index: string; work: string; from?: string }
@@ -35,7 +36,6 @@ interface Hunks { hash: string; created: boolean; hunks: Hunk[] }
 const isConflict = (f: FileState) => f.index === "U" || f.work === "U" || ["AA", "DD"].includes(f.index + f.work);
 const isStaged = (f: FileState) => !isConflict(f) && !" ?".includes(f.index);
 const isChanged = (f: FileState) => !isConflict(f) && f.work !== " ";
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 // After a rename, both names belong to the change.
 const pathsOf = (files: FileState[]) => files.flatMap((f) => (f.from ? [f.path, f.from] : [f.path]));
@@ -357,7 +357,7 @@ export function init(app: App): void {
     const root = app.root();
     if (!root) return;
     const at = await call<{ line: number | null }>("git.conflict_line", { root, path }).catch(() => null);
-    app.openFile(`${top}/${path}`, at?.line ?? undefined);
+    app.openFile(join(top, path), at?.line ?? undefined);
   }
 
   async function resolve(path: string) {
@@ -397,7 +397,7 @@ export function init(app: App): void {
     // Asked in the row itself: discarding can't be undone.
     const confirm = () => {
       const no = button("Keep", normal, `Keep changes in ${f.path}`);
-      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${baseName(f.path)}?`),
+      row.replaceChildren(h("span", { class: "git-name" }, `Discard ${basename(f.path)}?`),
         button("Discard", () => act("discard", { paths: [f.path] }), `Discard changes in ${f.path}`, "danger"), no);
       no.focus();
     };
@@ -631,7 +631,7 @@ function initBlame(app: App) {
         if (stale() || same(disk) !== same(app.activeText())) return;
         saved = path;
       }
-      const b = await call<Blame>("git.blame", { root: path.slice(0, path.lastIndexOf("/")) || "/", path, line: at.line });
+      const b = await call<Blame>("git.blame", { root: dirname(path), path, line: at.line });
       if (stale() || saved !== path) return;
       out.textContent = b.committed ? `${b.author}, ${ago(b.time)}: ${b.summary}` : "Not committed yet";
       out.title = b.committed ? `${b.hash.slice(0, 8)} · ${b.author} · ${new Date(b.time * 1000).toLocaleString()}\n${b.summary}` : "";

@@ -3,7 +3,9 @@
 import "./plugins.css";
 import { call, pickFolder } from "./api";
 import { ask, askForm, askText, field } from "./dialog";
+import { TRASH } from "./files";
 import { icon, iconButton } from "./icons";
+import { dirname, inside, join, relative } from "./paths";
 import * as host from "./plugin-host";
 import type { Info, Plugin } from "./plugin-host";
 import { list, type Entry } from "./plugins";
@@ -158,7 +160,7 @@ async function edit(id: string, info: Info) {
 }
 
 async function remove(id: string, name: string) {
-  if (!(await ask(`Remove ${name}? Its folder goes to the trash. What it has stored is deleted.`, "Remove"))) return;
+  if (!(await ask(`Remove ${name}? Its folder goes to the ${TRASH}. What it has stored is deleted.`, "Remove"))) return;
   host.disable(id);
   await call("plugins.remove", { id });
 }
@@ -170,7 +172,7 @@ async function refresh() {
   try {
     const found = await list();
     entries = found.plugins;
-    host.ownFolder.path = found.dir.replace(/\/[^/]+$/, "");
+    host.ownFolder.path = dirname(found.dir);
   } catch (err) {
     return fail(err);
   }
@@ -219,7 +221,7 @@ const permissions = (i: Info) => JSON.stringify([i.permissions, i.programs, i.ho
 /** A saved file of a plugin that is being worked on: allow what the user just wrote, unless it asks for more. */
 async function saved(path: string) {
   const { dir, plugins } = await list();
-  const id = path.startsWith(`${dir}/`) ? path.slice(dir.length + 1).split("/")[0] : "";
+  const id = inside(dir, path) ? relative(dir, path).split("/")[0] : "";
   const entry = plugins.find((p) => p.id === id);
   if (!entry) return;
   if (entry.dev && entry.on && entry.state === "changed") {
@@ -240,7 +242,7 @@ export function follow(a: App) {
   app = a;
   if (following) return;
   following = true;
-  app.on("save", (path) => path && host.ownFolder.path && path.startsWith(`${host.ownFolder.path}/plugins/`) && void saved(path).catch(fail));
+  app.on("save", (path) => path && host.ownFolder.path && inside(join(host.ownFolder.path, "plugins"), path) && void saved(path).catch(fail));
   settingsSections.push(({ group, row, text, number, check, choice }) =>
     host.enabledInfos().filter((i) => i.settings.length).map((info) => group(info.name, ...info.settings.map((s) => {
       const key = host.settingKey(info.id, s.key);

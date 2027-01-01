@@ -1,12 +1,13 @@
 // The Agents group in Settings: the command that gives a coding agent the open folder's
 // notes, served by `dewim mcp` (core/src/mcp.rs).
 
+import { onWindows } from "./paths";
 import { settingsSections } from "./settings";
 import { h, type App } from "./types";
 
-/** A word for a POSIX shell, quoted only when it needs to be. */
+/** A word for a shell, quoted only when it needs to be: for a POSIX one, and on Windows for PowerShell and cmd. */
 function quote(word: string): string {
-  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`;
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : onWindows ? `"${word}"` : `'${word.replace(/'/g, `'\\''`)}'`;
 }
 
 export function init(app: App): void {

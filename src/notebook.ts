@@ -17,6 +17,7 @@ import { ask } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
 import { duration } from "./run";
 import { arrange } from "./files";
+import { dirname } from "./paths";
 import { whenChanged } from "./watch";
 
 /** Set before the first notebook opens. */
@@ -123,7 +124,7 @@ class Cell {
       this.body.replaceChildren(box);
       const ed = M.editor.create(box, {
         model: M.editor.createModel(this.source, this.isCode ? "python" : this.data.cell_type === "markdown" ? "markdown" : "plaintext",
-          M.Uri.from({ scheme: CELL, path: this.path, fragment: String(this.uid) })),
+          M.Uri.file(this.path).with({ scheme: CELL, fragment: String(this.uid) })),
         automaticLayout: true,
         minimap: { enabled: false },
         lineNumbers: "off",
@@ -227,7 +228,7 @@ class NotebookView implements View {
 
   /** `mtime`: when the file we loaded was last changed, to notice changes by other programs. */
   constructor(private app: App, private path: string, private nb: Notebook, private mtime: number | null) {
-    this.dir = path.replace(/[\\/][^\\/]*$/, "") || "/";
+    this.dir = dirname(path);
     const button = (name: IconName, text: string, title: string, onclick: () => void, kind = "flat") => h("button", { class: kind, title, onclick }, icon(name, 15), h("span", {}, text));
     this.vars = new Variables(app, (question) => this.ask(question), () => this.toggleVars());
     this.varsButton = button("table", "Variables", "Show the variables under the cells", () => this.toggleVars());

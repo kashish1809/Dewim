@@ -5,6 +5,7 @@ import { call } from "./api";
 import { ask } from "./dialog";
 import { activeFile, insertLines, openTexts, type Edit } from "./edit";
 import { pick, type Item } from "./palette";
+import { basename, same } from "./paths";
 import type { App } from "./types";
 
 interface Paper {
@@ -26,7 +27,6 @@ interface Files {
 const DOCUMENT = /\.(tex|ltx|md|markdown|mdown|mkd)$/i;
 const SOURCES = /\.(tex|ltx|bib|md|markdown|mdown|mkd)$/i;
 const isTex = (path: string) => /\.(tex|ltx)$/i.test(path);
-const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 const shown = (p: Paper) => ({
@@ -110,7 +110,7 @@ export function init(app: App): void {
   }
 
   async function cite(path: string, key: string) {
-    if ((await activeFile(app)) !== path) return app.toast(`To cite it, write ${isTex(path) ? `\\cite{${key}}` : `[@${key}]`}.`);
+    if (!same(await activeFile(app), path)) return app.toast(`To cite it, write ${isTex(path) ? `\\cite{${key}}` : `[@${key}]`}.`);
     const at = app.cursor();
     const before = at ? (app.activeText()?.split(/\r?\n/)[at.line - 1] ?? "").slice(0, at.col - 1) : "";
     // Inside a citation, add to it.

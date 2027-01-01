@@ -7,7 +7,8 @@ import { call } from "./api";
 import { M, monacoLoaded, whenMonaco } from "./monaco";
 import { CELL } from "./notebook";
 import { scannerFor, wordsIn, type Word } from "./prose";
-import { getSetting, INSTALL_DICTIONARY, onSetting, setSetting } from "./settings";
+import { inside, pathOf } from "./paths";
+import { getDictionary, getSetting, onSetting, setSetting, type Dictionaries } from "./settings";
 import type { App } from "./types";
 import type { Changes } from "./watch";
 
@@ -150,7 +151,7 @@ class Checker {
   }
 
   mark() {
-    const skip = new Set(ignored()[this.model.uri.path]);
+    const skip = new Set(ignored()[pathOf(this.model.uri)]);
     const marks: monaco.editor.IMarkerData[] = [];
     this.lines.forEach((line, i) => {
       for (const w of line?.words ?? []) {
@@ -171,7 +172,7 @@ class Checker {
     const words = this.lines[i]?.words
       ?? wordsIn(this.how.scan(this.model.getLineContent(i + 1), this.lines[i - 1]?.after ?? this.how.start)[0]);
     const word = words.find((w) => w.start < range.endColumn && w.end + 1 >= range.startColumn && isWrong(w));
-    return word && !ignored()[this.model.uri.path]?.includes(word.text) ? word : undefined;
+    return word && !ignored()[pathOf(this.model.uri)]?.includes(word.text) ? word : undefined;
   }
 }
 
@@ -239,7 +240,7 @@ async function fixes(model: Model, range: monaco.Range, context: monaco.language
     actions: [
       ...found.map((text) => action(text, { edit: { edits: [{ resource: model.uri, versionId, textEdit: { range: place, text } }] } })),
       action(`Add "${base}" to your dictionary`, { command: { id: ADD, title: "Add", arguments: [base] } }),
-      action(`Ignore "${word.text}" in this file`, { command: { id: IGNORE, title: "Ignore", arguments: [word.text, model.uri.path] } }),
+      action(`Ignore "${word.text}" in this file`, { command: { id: IGNORE, title: "Ignore", arguments: [word.text, pathOf(model.uri)] } }),
     ],
     dispose() {},
   };
@@ -294,7 +295,7 @@ export function init(a: App): void {
   window.addEventListener("file-moved", (e) => {
     const [from, to] = (e as CustomEvent<[string, string | null]>).detail;
     const all = ignored();
-    const moved = Object.entries(all).filter(([path]) => path === from || path.startsWith(`${from}/`));
+    const moved = Object.entries(all).filter(([path]) => inside(from, path));
     if (!moved.length || !to) return;
     for (const [path, words] of moved) {
       delete all[path];
@@ -309,7 +310,10 @@ export function init(a: App): void {
     async run() {
       const on = !getSetting("spellCheck", true);
       await setSetting("spellCheck", on);
-      if (on && !(await call<{ preferred: string | null }>("spell.languages")).preferred) return app.toast(`No spelling dictionary is installed. Install the one for your language, for example: ${INSTALL_DICTIONARY}`, "error");
+      if (on) {
+        const found = await call<Dictionaries>("spell.languages");
+        if (!found.preferred) return app.toast(`No spelling dictionary is installed. ${getDictionary(found).join("")}`, "error");
+      }
       app.toast(`Spell check is ${on ? "on" : "off"}.`);
     },
   });

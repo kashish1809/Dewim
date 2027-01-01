@@ -22,7 +22,7 @@
   --shadow: 0 16px 40px #000a;
   --round: 12px;
   --round-s: 8px;
-  --mono: "JetBrainsMono Nerd Font", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+  --mono: "JetBrainsMono Nerd Font", "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   color-scheme: dark;
   font: 13px/1.45 "Inter Variable", "Inter", system-ui, sans-serif;
   color: var(--text);

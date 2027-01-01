@@ -3,6 +3,7 @@
 
 import "./markdown.css";
 import type * as Render from "./markdown-render";
+import { dirname } from "./paths";
 import { onResults, resultsFor } from "./results";
 import { h, type App } from "./types";
 
@@ -17,7 +18,6 @@ export function loadRenderer(): Promise<typeof Render> {
 }
 
 const isMarkdown = (path: string | null): path is string => !!path && /\.(md|markdown|mdown|mkd)$/i.test(path);
-const dirname = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
 
 // ---------- Preview ----------
 

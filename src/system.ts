@@ -79,7 +79,7 @@ export function init(app: App): void {
       try {
         draw(await call<Usage>("system.usage", { path: remoteOf(app.root()) ? "/" : app.root() ?? "/", detail: card !== null }));
       } catch {
-        button.hidden = true; // not Linux
+        button.hidden = true; // this system can't tell
         return;
       } finally {
         asking = false;

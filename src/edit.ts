@@ -3,6 +3,7 @@
 import { call } from "./api";
 import { openDocs } from "./docs";
 import { M } from "./monaco";
+import { same } from "./paths";
 import type { App } from "./types";
 
 /** Lines to put before a line, which starts at 1. */
@@ -31,8 +32,8 @@ export async function openTexts(app: App, matches: RegExp): Promise<Record<strin
 export async function insertLines(app: App, edits: Edit[]): Promise<void> {
   const inNeovim = app.inNeovim() ? await activeFile(app) : null;
   for (const { path, line, text } of edits) {
-    const doc = openDocs().find((d) => d.path === path);
-    if (path === inNeovim) {
+    const doc = openDocs().find((d) => same(d.path, path));
+    if (same(path, inNeovim)) {
       const quoted = text.split("\n").map((l) => `'${l.replaceAll("'", "''")}'`);
       await call("nvim.command", { command: `call append(${line - 1}, [${quoted.join(", ")}])` });
     } else if (doc) {

@@ -6,6 +6,7 @@ import type * as monaco from "monaco-editor";
 import { call, openT3Window } from "./api";
 import { ask, askForm } from "./dialog";
 import { M, monacoLoaded, whenMonaco } from "./monaco";
+import { pathOf, relative, same } from "./paths";
 import { localOnly } from "./remote";
 import { runProgram } from "./terminal";
 import { h, type App } from "./types";
@@ -43,7 +44,7 @@ function describe(about: Subject, root: string): string {
   const { path, from, to, code, problem, output } = about;
   const parts: string[] = [];
   if (path) {
-    const short = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+    const short = relative(root, path);
     const lines = from ? (to && to > from ? `, lines ${from} to ${to}` : `, line ${from}`) : "";
     parts.push(`File: ${short}${lines}`);
   }
@@ -119,7 +120,10 @@ export function init(app: App): void {
     const path = app.activePath();
     if (!path) return app.toast("Open a file, and select the code you want to ask about.");
     const all = monacoLoaded() ? M.editor.getEditors() : [];
-    const shows = (e: monaco.editor.ICodeEditor | null) => e?.getModel()?.uri.fsPath === path;
+    const shows = (e: monaco.editor.ICodeEditor | null) => {
+      const uri = e?.getModel()?.uri;
+      return !!uri && same(pathOf(uri), path);
+    };
     const editor = shows(last) ? last : all.find(shows);
     const [s, model] = [editor?.getSelection(), editor?.getModel()];
     if (!s || !model || app.activeText() === null) return askAbout({ path });

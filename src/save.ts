@@ -2,6 +2,7 @@
 
 import { call } from "./api";
 import { ask } from "./dialog";
+import { basename } from "./paths";
 
 /**
  * Save `text()` over the file that was last changed at `mtime` when it was loaded.
@@ -13,7 +14,7 @@ export async function saveFile(path: string, text: () => string, mtime: number |
   if (auto && onDisk === null) throw new Error("the file is gone. Save it yourself to write it again.");
   if (onDisk !== null && onDisk !== mtime) {
     if (auto) throw new Error("another program changed it. Save it yourself to choose what to keep.");
-    if (!(await ask(`${path.split("/").pop()} was changed by another program. Overwrite it?`, "Overwrite"))) return false;
+    if (!(await ask(`${basename(path)} was changed by another program. Overwrite it?`, "Overwrite"))) return false;
   }
   return call<number>("files.write", { path, text: text(), mtime: onDisk, auto });
 }

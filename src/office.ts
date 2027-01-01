@@ -4,12 +4,12 @@
 import "./office.css";
 import { call } from "./api";
 import { onlyofficeButton } from "./onlyoffice";
+import { basename } from "./paths";
 import { createPdfView } from "./pdf";
 import { h, type App, type View } from "./types";
 import { whenChanged } from "./watch";
 
 const OFFICE = /\.(docx|xlsx|pptx|odt|ods|odp|doc|xls|ppt|rtf)$/i;
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export function init(app: App): void {
@@ -23,7 +23,7 @@ export function init(app: App): void {
       const path = app.activePath();
       if (!path || !/\.csv$/i.test(path)) return app.toast("Open a CSV file first.");
       const view = await createOfficeView(path);
-      app.setPreview(baseName(path), view.el, () => view.dispose?.());
+      app.setPreview(basename(path), view.el, () => view.dispose?.());
     },
   });
 }

@@ -5,6 +5,7 @@ import "./notes.css";
 import { call, on } from "./api";
 import { askText } from "./dialog";
 import { fileIcon, icon, iconButton } from "./icons";
+import { basename, inside, isAbsolute, join, relative, same } from "./paths";
 import { getSetting, setSetting } from "./settings";
 import { h, type App } from "./types";
 
@@ -38,7 +39,7 @@ interface TagNode {
 
 const MAX = 500;
 const isNote = (path: string | null): path is string => !!path && /\.(md|markdown)$/i.test(path);
-const stem = (path: string) => path.slice(path.lastIndexOf("/") + 1).replace(/\.[^.]*$/, "");
+const stem = (path: string) => basename(path).replace(/\.[^.]*$/, "");
 
 export function init(app: App): void {
   const el = h("div", { class: "notes-panel", role: "region", "aria-label": "Notes" });
@@ -67,10 +68,13 @@ export function init(app: App): void {
   const bookmarks = section("Bookmarks");
 
   const root = () => app.root();
-  const abs = (p: string) => (p.startsWith("/") || !root() ? p : `${root()}/${p}`);
+  const abs = (p: string) => {
+    const r = root();
+    return isAbsolute(p) || !r ? p : join(r, p);
+  };
   const rel = (p: string) => {
     const r = root();
-    return r && p.startsWith(`${r}/`) ? p.slice(r.length + 1) : p;
+    return r ? relative(r, p) : p;
   };
   const empty = (text: string) => h("p", { class: "notes-empty" }, text);
   const setCount = (s: { count: HTMLElement }, n: number | null) => {
@@ -109,7 +113,7 @@ export function init(app: App): void {
 
   /** Change a note's text: in its open tab as an unsaved change, else on disk. */
   async function edit(path: string, change: (text: string) => Promise<string>): Promise<void> {
-    const open = app.openFiles().find((f) => f.path === path);
+    const open = app.openFiles().find((f) => same(f.path, path));
     if (open) {
       open.restore(await change(open.text()));
       return;
@@ -159,7 +163,7 @@ export function init(app: App): void {
       // Only what changed: an open tab may have other properties by now than the saved file.
       await edit(path, (text) => call<string>("notes.set_properties_text", { root: root(), text, properties: changes }));
       const next = { ...props, ...changes };
-      const open = app.openFiles().find((f) => f.path === path);
+      const open = app.openFiles().find((f) => same(f.path, path));
       unsaved = open?.dirty ? { path, props: Object.fromEntries(Object.entries(next).filter(([, v]) => v !== null)) } : null;
     } catch (err) {
       app.toast(`Properties not changed: ${(err as Error).message}`, "error");
@@ -348,7 +352,7 @@ export function init(app: App): void {
     }, failed(unlinked, "unlinked"));
     call<Note>("notes.note", { root: r, path }).then((note) => {
       if (mine !== turn) return;
-      if (unsaved && (unsaved.path !== path || !app.openFiles().find((f) => f.path === path)?.dirty)) unsaved = null;
+      if (unsaved && (unsaved.path !== path || !app.openFiles().find((f) => same(f.path, path))?.dirty)) unsaved = null;
       const saved = note.properties && typeof note.properties === "object" && !Array.isArray(note.properties) ? note.properties : {};
       const props = unsaved?.props ?? saved;
       fill("properties", properties, JSON.stringify([path, props]), Object.keys(props).length || null, () => propertyRows(path, props));
@@ -386,7 +390,7 @@ export function init(app: App): void {
     run: () => {
       const r = root();
       const path = app.activePath();
-      if (!r || !path || !path.startsWith(`${r}/`)) return app.toast("Open a file in the folder to bookmark it.");
+      if (!r || !path || !inside(r, path)) return app.toast("Open a file in the folder to bookmark it.");
       const p = rel(path);
       const list = ownBookmarks();
       const had = list.includes(p);

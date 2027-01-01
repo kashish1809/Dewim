@@ -75,6 +75,11 @@ export interface App {
   openFiles(): OpenFile[];
   /** Open `text` as unsaved changes of a file, which may be gone from the disk. `kind` is the view it came from. */
   openUnsaved(path: string, text: string, kind: string): Promise<void>;
+  /**
+   * Ask all that quitting asks, such as about unsaved files. False when Dewim stays open. That may be
+   * only until Neovim has quit: then `quit` runs, which should ask this again. After true, quit at once.
+   */
+  mayQuit(quit: () => unknown): Promise<boolean>;
   toast(message: string, kind?: "info" | "error"): void;
   status(text: string): void;
 

@@ -9,6 +9,7 @@ import { isNewText, M, whenMonaco } from "./monaco";
 import { call, on } from "./api";
 import { askForm, field } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
+import { basename, pathOf as fileOf, same } from "./paths";
 import { h, type App } from "./types";
 
 /** Python tests to debug: the names below the file, and the project's folder. */
@@ -114,7 +115,7 @@ class Session {
 }
 
 const KEY = "dewim.breakpoints";
-const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const name = basename;
 const stripColours = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
 let session: Session | null = null;
@@ -173,7 +174,11 @@ export function init(app: App) {
     }
   }
 
+  /** A file's path as its breakpoints are kept under, which may have other capital letters on Windows. */
+  const kept = (path: string) => [...breakpoints.keys()].find((p) => same(p, path)) ?? path;
+
   function setPoints(path: string, points: Breakpoint[]) {
+    path = kept(path);
     if (points.length) breakpoints.set(path, points.sort((a, b) => a.line - b.line));
     else breakpoints.delete(path);
     remember();
@@ -182,7 +187,7 @@ export function init(app: App) {
     sendLater(path);
   }
 
-  const pointsIn = (path: string | null) => (path && breakpoints.get(path)) || [];
+  const pointsIn = (path: string | null) => (path && breakpoints.get(kept(path))) || [];
   const pointAt = (path: string | null, line: number) => pointsIn(path).find((p) => p.line === line);
 
   function toggle(path: string, line: number) {
@@ -264,7 +269,7 @@ export function init(app: App) {
 
   const pathOf = (e: monaco.editor.ICodeEditor) => {
     const uri = e.getModel()?.uri;
-    return uri?.scheme === "file" ? uri.fsPath : null;
+    return uri?.scheme === "file" ? fileOf(uri) : null;
   };
 
   function draw(e: monaco.editor.ICodeEditor) {
@@ -279,7 +284,7 @@ export function init(app: App) {
         stickiness: M.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
       },
     })));
-    m.here.set(here && here.path === path ? [{
+    m.here.set(here && same(here.path, path) ? [{
       range: new M.Range(here.line, 1, here.line, 1),
       options: { isWholeLine: true, className: here.top ? "debug-here" : "debug-here frame", glyphMarginClassName: here.top ? "debug-here-glyph" : "debug-here-glyph frame" },
     }] : []);
@@ -315,18 +320,18 @@ export function init(app: App) {
     // Typing above a breakpoint moves it with its line.
     e.onDidChangeModelContent((ev) => {
       const path = pathOf(e);
-      if (!path || !breakpoints.has(path)) return;
       const points = pointsIn(path);
+      if (!path || !points.length) return;
       if (isNewText(ev, points.at(-1)!.line)) return drawAll();
       // Fewer when lines with breakpoints were deleted; two can end up on one line.
       const lines = points.map((_, i) => marks.get(e)!.breakpoints.getRange(i)?.startLineNumber);
       if (points.every((p, i) => p.line === lines[i])) return;
-      const kept = new Map<number, Breakpoint>();
+      const left = new Map<number, Breakpoint>();
       points.forEach((p, i) => {
         const line = lines[i];
-        if (line && !(kept.has(line) && kindOf(p) === "")) kept.set(line, Object.assign(p, { line }));
+        if (line && !(left.has(line) && kindOf(p) === "")) left.set(line, Object.assign(p, { line }));
       });
-      setPoints(path, [...kept.values()]);
+      setPoints(path, [...left.values()]);
     });
     e.onDidDispose(() => marks.delete(e));
     draw(e);
@@ -724,7 +729,7 @@ export function init(app: App) {
   async function start(path = app.activePath() ?? "", test?: TestToDebug) {
     if (!DEBUGGABLE.test(path)) return app.toast("Dewim can debug Python, C, C++ and Rust files. Open one first.");
     if (session && session.state !== "ended") await stopNow();
-    if (path === app.activePath()) await app.save();
+    if (same(path, app.activePath())) await app.save();
     output.replaceChildren();
     for (const p of [...breakpoints.values()].flat()) p.problem = p.gdb = undefined;
     app.showPanel("debug");
