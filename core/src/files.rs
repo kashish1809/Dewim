@@ -32,6 +32,10 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         }
         "write" => {
             let path = Path::new(a.str_arg("path")?);
+            // Windows takes "a." for "a", so this would be written over another file.
+            if let Some(problem) = path_problem(path) {
+                return Err(problem);
+            }
             // `mtime` is the version the user agreed to replace; there may be a newer one by now.
             if a.get("mtime").as_i64().is_some_and(|known| mtime(path) != Some(known)) {
                 return Err("another program changed it just now. Save again to choose what to keep.".into());
