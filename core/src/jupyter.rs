@@ -36,6 +36,7 @@ static KERNELS: Mutex<BTreeMap<i64, Arc<Kernel>>> = Mutex::new(BTreeMap::new());
 static RESTARTING: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
 
+#[cfg(unix)]
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
@@ -115,7 +116,14 @@ fn signal(k: &Kernel, sig: i32) {
     let mut child = lock(&k.child);
     // Not reaped yet, so the pid can't belong to another program.
     if matches!(child.try_wait(), Ok(None)) {
-        unsafe { kill(-k.pid, sig) };
+        #[cfg(unix)]
+        unsafe {
+            kill(-k.pid, sig);
+        }
+        #[cfg(windows)]
+        if sig == SIGKILL {
+            os::kill_tree(k.pid as u32);
+        }
     }
 }
 
