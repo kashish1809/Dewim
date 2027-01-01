@@ -180,7 +180,9 @@ fn list(root: &Path) -> Json {
         let (dir, depth) = folders[at].clone();
         at += 1;
         // As make itself looks for them.
-        let makefile = ["GNUmakefile", "makefile", "Makefile"].iter().map(|n| dir.join(n)).find(|p| p.is_file());
+        // By the names in the folder: on Windows "makefile" would also find Makefile.
+        let names: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+        let makefile = ["GNUmakefile", "makefile", "Makefile"].iter().filter(|n| names.iter().any(|m| m == *n)).map(|n| dir.join(n)).find(|p| p.is_file());
         files.extend([dir.join("package.json"), dir.join("Cargo.toml")].into_iter().filter(|p| p.is_file()).chain(makefile));
         if depth < DEPTH {
             let mut below: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten()
@@ -582,7 +584,7 @@ mod tests {
             (String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n"), out.status.code())
         };
         assert_eq!(says(r#"echo "a & b" & echo c^&d %DEWIM_X%"#), ("\"a & b\" \nc&d a b\n".into(), Some(0)));
-        assert_eq!(says(r#""echo" x || echo "none" && exit 7"#).1, Some(7));
+        assert_eq!(says(r#""no such program" x || echo "none" && exit 7"#).1, Some(7));
         let python = crate::run::installed_python().unwrap();
         let line = format!(r#""{}" -c "import sys; print(sys.argv[1:])" {} {} && echo ok"#, python.display(), quote(r#"a "b & c" \"#), quote("d|e"));
         assert_eq!(says(&line).0, format!("{}\nok\n", r#"['a "b & c" \\', 'd|e']"#));

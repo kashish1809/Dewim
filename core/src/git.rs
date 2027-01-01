@@ -1542,7 +1542,8 @@ mod tests {
         let (dir, root) = repo("names");
         let root = root.as_str();
         fs::write(dir.join("a"), "a").unwrap();
-        fs::write(dir.join("a:b"), "hidden").unwrap();
+        // Not through `join`, which reads "a:" as a drive.
+        fs::write(format!("{}:b", dir.join("a").display()), "hidden").unwrap();
         for name in ["a:b", "NUL", "con.txt"] {
             assert_eq!(work_file(&dir.join(name)), Ok(None), "{name}");
             assert_eq!(handle("diff_texts", &obj! { "root" => root, "path" => name }).unwrap(), obj! { "before" => "", "after" => "" });
