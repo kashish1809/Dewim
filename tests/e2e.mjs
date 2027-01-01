@@ -1,14 +1,21 @@
 // Drives the built app in Chrome with the real backend, Monaco and Neovim.
 //   npm run build && node tests/e2e.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 
-const dir = mkdtempSync(join(tmpdir(), "dewim-e2e-"));
+const windows = process.platform === "win32";
+// Its real path: Windows may give the folder for temporary files in the short form, with RUNNER~1.
+const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "dewim-e2e-"));
 const file = (name) => join(dir, name);
+/** A path as the page has it, with / on every system. */
+const inPage = (path) => (windows ? path.replaceAll("\\", "/") : path);
+const root = inPage(dir);
+/** Whether a program is installed. On Windows many are .cmd files, which need a shell. */
+const has = (name) => (windows ? spawnSync(`${name} --version`, { shell: true }) : spawnSync(name, ["--version"])).status === 0;
 writeFileSync(file("a.py"), "x = 1\n");
 writeFileSync(file("b.txt"), "second\n");
 writeFileSync(file("notes.md"), "# Title\n\nMath $x^2$\n\n<img src=x onerror=\"document.title='bad'\">\n");
@@ -61,22 +68,33 @@ writeFileSync(join(own, "plugins", "escape", "main.js"), `
 
 // Stand-ins, found before the real programs: an agent, and GitHub's command line, which must not be called for real.
 const programs = mkdtempSync(join(tmpdir(), "dewim-bin-"));
-const program = (name, lines) => writeFileSync(join(programs, name), `#!/bin/sh\n${lines}\n`, { mode: 0o755 });
+const program = (name, code) => {
+  const script = `const { appendFileSync, writeFileSync } = require("node:fs");\nconst args = process.argv.slice(2);\n${code}\n`;
+  if (!windows) return writeFileSync(join(programs, name), `#!${process.execPath}\n${script}`, { mode: 0o755 });
+  // Windows starts no scripts by themselves.
+  writeFileSync(join(programs, `${name}.cjs`), script);
+  writeFileSync(join(programs, `${name}.cmd`), `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+};
 // T3 Code asks it for its version and more, which doesn't count.
-program("claude", `case "$1" in What*) printf '%s' "$1" > "${join(programs, "asked")}"; echo "agent started"; read answer;; esac`);
+program("claude", `if (args[0]?.startsWith("What")) {
+  writeFileSync(${JSON.stringify(join(programs, "asked"))}, args[0]);
+  console.log("agent started");
+  process.stdin.resume();
+}`);
 const pull = { number: 7, title: "A pull request", author: { login: "ada" }, state: "OPEN", createdAt: "2026-01-02T03:04:05Z", updatedAt: "2026-01-02T03:04:05Z", labels: [], isDraft: false, reviewDecision: "", headRefName: "topic" };
 const pullDetails = {
   ...pull, body: "Fixes **it**", url: "https://github.com/me/app/pull/7", comments: [], baseRefName: "main", headRefOid: "a".repeat(40), headRepositoryOwner: { login: "ada" },
   isCrossRepository: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviews: [], statusCheckRollup: [], additions: 1, deletions: 0, changedFiles: 1,
 };
-program("gh", `echo "$*" >> "${join(programs, "gh-calls")}"
-case "$1 $2" in
-  "auth status") echo '{"hosts":{"github.com":[{"state":"success","active":true,"login":"me"}]}}';;
-  "repo view") echo '{"isFork":false,"parent":null,"defaultBranchRef":{"name":"main"},"mergeCommitAllowed":true,"viewerDefaultMergeMethod":"MERGE","viewerPermission":"WRITE"}';;
-  "pr list") echo '${JSON.stringify([pull])}';;
-  "pr view") echo '${JSON.stringify(pullDetails)}';;
-  api*) echo '[]';;
-esac`);
+const answers = {
+  "auth status": { hosts: { "github.com": [{ state: "success", active: true, login: "me" }] } },
+  "repo view": { isFork: false, parent: null, defaultBranchRef: { name: "main" }, mergeCommitAllowed: true, viewerDefaultMergeMethod: "MERGE", viewerPermission: "WRITE" },
+  "pr list": [pull],
+  "pr view": pullDetails,
+};
+program("gh", `appendFileSync(${JSON.stringify(join(programs, "gh-calls"))}, args.join(" ") + "\\n");
+const answer = args[0] === "api" ? [] : ${JSON.stringify(answers)}[args.slice(0, 2).join(" ")];
+if (answer) console.log(JSON.stringify(answer));`);
 
 // Stands in for Crossref and arXiv; tests/papers_online.rs in core asks the real ones.
 const papers = createServer((req, res) => {
@@ -86,7 +104,8 @@ const papers = createServer((req, res) => {
 });
 await new Promise((ready) => papers.listen(0, "127.0.0.1", ready));
 
-const env = { ...process.env, XDG_CONFIG_HOME: join(dir, ".config"), XDG_STATE_HOME: join(dir, ".state"), PATH: `${programs}${delimiter}${process.env.PATH}`, DEWIM_TEST_PAPERS: `http://127.0.0.1:${papers.address().port}` };
+// On Windows, VS Code keeps its settings in APPDATA.
+const env = { ...process.env, ...(windows && { APPDATA: join(dir, ".config") }), XDG_CONFIG_HOME: join(dir, ".config"), XDG_STATE_HOME: join(dir, ".state"), PATH: `${programs}${delimiter}${process.env.PATH}`, DEWIM_TEST_PAPERS: `http://127.0.0.1:${papers.address().port}` };
 const server = spawn("cargo", ["run", "-q", "--manifest-path", "core/Cargo.toml", "--example", "devserver", "--", "dist", "1421"], {
   stdio: ["ignore", "pipe", "inherit"],
   env,
@@ -111,6 +130,7 @@ async function check(name, run) {
     console.log(`::error title=${name}::${text}`);
   }
 }
+const skip = (name, why) => console.log(`skip  ${name} (${why})`);
 async function until(what, test) {
   for (let i = 0; i < 100; i++) {
     if (await test()) return;
@@ -118,11 +138,11 @@ async function until(what, test) {
   }
   throw new Error(`Timed out waiting for ${what}`);
 }
-const node = (name) => page.locator(`.files .node[title="${file(name)}"]`);
+const node = (name) => page.locator(`.files .node[title="${inPage(file(name))}"]`);
 const onDisk = (name) => readFileSync(file(name), "utf8");
 
 await page.goto("http://127.0.0.1:1421/");
-await page.evaluate((root) => (localStorage.session = JSON.stringify({ root, files: [] })), dir);
+await page.evaluate((root) => (localStorage.session = JSON.stringify({ root, files: [] })), root);
 await page.reload();
 
 await check("A new folder asks whether to trust it", async () => {
@@ -219,7 +239,7 @@ if (existsSync("/usr/share/hunspell/en_US.dic")) {
     if (readFileSync(join(own, "dictionary.txt"), "utf8") !== "Dewimish\n") throw new Error("the word isn't in the dictionary file");
     await page.locator(".tab.active .close").click();
   });
-} else console.log("skip  Spell check (hunspell-en-us isn't installed)");
+} else skip("Spell check", "hunspell-en-us isn't installed");
 
 await check("Notebook widgets and the variable table", async () => {
   // tests/widgets.mjs has the real ipywidgets; this one needs no packages.
@@ -269,7 +289,7 @@ await check("Folder trust is remembered", async () => {
   await page.locator("dialog.trust button[value=yes]").click();
   await page.locator("#status-trust").waitFor({ state: "hidden" });
   const trusted = await page.evaluate((root) =>
-    fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "trust.get", args: { root } }) }).then((r) => r.json()), dir);
+    fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "trust.get", args: { root } }) }).then((r) => r.json()), root);
   if (trusted.ok !== true) throw new Error(JSON.stringify(trusted));
 });
 
@@ -344,9 +364,11 @@ await check("Status bar shows processor and memory use", async () => {
 await check("Terminal runs commands", async () => {
   await page.keyboard.press("Control+`");
   await page.locator(".xterm-screen").click();
-  await page.keyboard.type(`echo $((6*7)) > ${file("term.out")}`);
+  // Windows' shells calculate in other ways, and PowerShell may write two bytes for each letter.
+  await page.keyboard.type(windows ? `echo answer > "${file("term.out")}"` : `echo $((6*7)) > ${file("term.out")}`);
   await page.keyboard.press("Enter");
-  await until("the command", () => { try { return onDisk("term.out") === "42\n"; } catch { return false; } });
+  const written = () => (windows ? onDisk("term.out").replace(/[^a-z]/g, "") === "answer" : onDisk("term.out") === "42\n");
+  await until("the command", () => { try { return written(); } catch { return false; } });
   await page.locator("#bottom-close").click();
 });
 
@@ -450,7 +472,7 @@ await check("Commands are found and saved ones run", async () => {
   await page.locator("button[title='New command']").click();
   const dialog = page.locator("dialog.ask");
   await dialog.locator("input").nth(0).fill("say");
-  await dialog.locator("input").nth(1).fill("echo $((6*7)) && echo done");
+  await dialog.locator("input").nth(1).fill(windows ? "echo 42 && echo done" : "echo $((6*7)) && echo done");
   await dialog.locator("button[value=ok]").click();
   await page.locator(".commands-row .row", { hasText: "say" }).click();
   await page.locator(".run-result", { hasText: "Finished" }).waitFor();
@@ -504,7 +526,7 @@ await check("Finds a paper, adds it to a .bib file and cites it", async () => {
   await until("the citation", () => onDisk("report.md").includes("{{accuracy}}[@lecun2015deep]") && onDisk("report.md").startsWith("---\nbibliography: references.bib\n"));
 });
 
-if (spawnSync("pandoc", ["--version"]).status === 0) {
+if (has("pandoc")) {
   await check("Exports a report as HTML", async () => {
     await page.locator(".tab-tools button[title^='Export']").click();
     const dialog = page.locator("dialog.ask");
@@ -516,7 +538,7 @@ if (spawnSync("pandoc", ["--version"]).status === 0) {
       if (!html.includes(part)) throw new Error(`${part} is missing: ${html.slice(html.indexOf("<table"), html.indexOf("<table") + 500)}`);
     }
   });
-} else console.log("skip  Export (Pandoc isn't installed)");
+} else skip("Export", "Pandoc isn't installed");
 
 // Notes: links in double brackets, the Notes panel, daily notes, the graph and canvases.
 writeFileSync(file("Packing list.md"), "# Packing list\n\n- socks\n");
@@ -644,7 +666,7 @@ await check("A canvas opens, takes a card and keeps fields it doesn't know", asy
   await closeTab("board.canvas");
 });
 
-if (spawnSync("t3", ["--version"]).status === 0) {
+if (has("t3")) {
   await check("T3 Code opens signed in, with the folder as a project", async () => {
     const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 100000 }), page.keyboard.press("Control+Alt+a")]);
     // The first time, it shows its own set-up page before the project.
@@ -655,9 +677,9 @@ if (spawnSync("t3", ["--version"]).status === 0) {
     if (popup.url().includes("/pair")) throw new Error("it still asks for a sign-in");
     // Opening it again joins the same server and must not start a second one.
     const again = await page.evaluate((root) =>
-      fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "t3code.open", args: { root } }) }).then((r) => r.json()), dir);
+      fetch("/call", { method: "POST", headers: { "X-Dewim": "1" }, body: JSON.stringify({ cmd: "t3code.open", args: { root } }) }).then((r) => r.json()), root);
     if (new URL(again.ok?.url ?? "http://none").host !== new URL(popup.url()).host) throw new Error(`the second time: ${JSON.stringify(again).replace(/token=[^"]+/, "token=…")}`);
-    const added = spawnSync("t3", ["project", "add", dir], { encoding: "utf8", timeout: 30000 });
+    const added = spawnSync("t3", ["project", "add", dir], { encoding: "utf8", timeout: 30000, shell: windows });
     console.log(`      adding the folder again says: ${(added.stdout + added.stderr).trim().split("\n").at(-1)}`);
     await popup.close();
   });
@@ -666,9 +688,10 @@ if (spawnSync("t3", ["--version"]).status === 0) {
     const logo = page.locator("#rail-apps button[title*='T3 Code'] img");
     await until("the logo", () => logo.evaluate((i) => i.naturalWidth >= 32, null, { timeout: 1000 }).catch(() => false));
   });
-} else console.log("skip  T3 Code (t3 isn't installed)");
+} else skip("T3 Code", "t3 isn't installed");
 
-await check("Neovim edits and saves", async () => {
+if (windows && !has("nvim")) skip("Neovim edits and saves", "nvim isn't installed");
+else await check("Neovim edits and saves", async () => {
   await page.keyboard.press("Control+Shift+n");
   await page.locator(".tab", { hasText: "Neovim" }).waitFor();
   await page.waitForTimeout(1000);
@@ -754,7 +777,7 @@ await check("Replace in files shows, replaces and undoes", async () => {
 await check("Unsaved text comes back after kill -9", async () => {
   // A second Dewim, started without cargo so that the kill reaches it.
   const start = async () => {
-    const second = spawn("core/target/debug/examples/devserver", ["dist", "1422"], { stdio: ["ignore", "pipe", "inherit"], env });
+    const second = spawn(`core/target/debug/examples/devserver${windows ? ".exe" : ""}`, ["dist", "1422"], { stdio: ["ignore", "pipe", "inherit"], env });
     await new Promise((ready) => second.stdout.once("data", ready));
     return second;
   };
@@ -766,12 +789,19 @@ await check("Unsaved text comes back after kill -9", async () => {
   other.on("dialog", (d) => d.accept());
   try {
     await other.goto("http://127.0.0.1:1422/");
-    await other.evaluate((s) => (localStorage.session = JSON.stringify(s)), { root: dir, files: [file("crash.txt")] });
+    await other.evaluate((s) => (localStorage.session = JSON.stringify(s)), { root, files: [inPage(file("crash.txt"))] });
     await other.reload();
     await other.locator("#editor .view-line", { hasText: "saved" }).click();
     await other.keyboard.press("Control+End");
     await other.keyboard.type("not saved");
-    const backup = () => spawnSync("grep", ["-rl", "--include=*.backup", "not saved", join(dir, ".state")]).status === 0;
+    const state = join(dir, ".state");
+    const backup = () => {
+      try {
+        return readdirSync(state, { recursive: true }).some((name) => name.endsWith(".backup") && readFileSync(join(state, name), "utf8").includes("not saved"));
+      } catch {
+        return false; // not there yet, or removed just now
+      }
+    };
     await until("the backup", backup);
     const crash = async () => {
       second.kill("SIGKILL");
@@ -877,7 +907,7 @@ await check("Plugins ask first, change text in Monaco, and are stopped when they
 
 await check("The commit graph shows branches, and a commit's diff", async () => {
   const git = (...args) => {
-    const r = spawnSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+    const r = spawnSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", ...args], { encoding: "utf8" });
     if (r.status !== 0) throw new Error(r.stderr);
   };
   git("init", "-q", "-b", "main");
@@ -908,7 +938,9 @@ await check("Pull requests come from gh", async () => {
   if (/ (comment|review|merge|create) /.test(readFileSync(join(programs, "gh-calls"), "utf8"))) throw new Error("something was sent without being asked for");
 });
 
-await check("Asks an agent about selected code from Monaco's menu", async () => {
+// The question has several lines, and a .cmd file, as the stand-in is on Windows, can't be given those.
+if (windows) skip("Asks an agent about selected code from Monaco's menu", "the stand-in for the agent can't run here");
+else await check("Asks an agent about selected code from Monaco's menu", async () => {
   await page.locator("#rail button[title=Files]").click();
   await node("b.txt").click();
   await page.locator(".tab.active", { hasText: "b.txt" }).waitFor();
@@ -931,7 +963,8 @@ await check("Asks an agent about selected code from Monaco's menu", async () => 
   if (!asked.startsWith("What is this?\n\nFile: b.txt, line") || !asked.includes("second")) throw new Error(asked);
 });
 
-await check("An SSH address can't be an option for ssh", async () => {
+if (windows) skip("An SSH address can't be an option for ssh", "folders over SSH need sshfs, which Windows doesn't have");
+else await check("An SSH address can't be an option for ssh", async () => {
   await page.keyboard.press("Control+Shift+p");
   await page.keyboard.type("folder over ssh");
   await page.keyboard.press("Enter");
