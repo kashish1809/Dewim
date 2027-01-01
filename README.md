@@ -6,17 +6,20 @@ One open-source editor for code, LaTeX, notebooks and office documents. Built wi
 
 ## Download
 
-Get the newest version from the [releases page](https://github.com/kashish1809/Dewim/releases/latest), for 64-bit Linux:
+Get the newest version from the [releases page](https://github.com/kashish1809/Dewim/releases/latest), for 64-bit Linux and Windows:
 
 | System | File | Install |
 |---|---|---|
 | CachyOS, Arch, Manjaro | `dewim-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U dewim-*.pkg.tar.zst` |
 | Debian, Ubuntu | `Dewim_<version>_amd64.deb` | `sudo apt install ./Dewim_*_amd64.deb` |
 | Any Linux | `Dewim_<version>_amd64.AppImage` | `chmod +x Dewim_*.AppImage && ./Dewim_*.AppImage` |
+| Windows 10 (1809 or newer), Windows 11 | `Dewim_<version>_x64-setup.exe` | Open it. It installs for you alone and needs no administrator |
+
+Windows warns about the installer, because it isn't signed with a paid certificate and Windows doesn't know who made it. When it says **Windows protected your PC**, press **More info**, then **Run anyway**. Only do this with a file from the releases page above. [Dewim on Windows](#dewim-on-windows) says what is different there.
 
 [CHANGELOG.md](CHANGELOG.md) says what changed in each version.
 
-Dewim updates itself from the releases page. With Settings > Update automatically on, as it is at first, it looks soon after it starts and once a day, downloads a new version and offers it in the status bar. Installing the Arch or Debian package asks for your password; the AppImage replaces itself. The new version starts when you press Restart. Settings > Version has Check now.
+Dewim updates itself from the releases page. With Settings > Update automatically on, as it is at first, it looks soon after it starts and once a day, downloads a new version and offers it in the status bar. Installing the Arch or Debian package asks for your password; the AppImage replaces itself. The new version starts when you press Restart. On Windows, Dewim asks about unsaved files, closes, and opens again as the new version; other Dewim windows are closed too. Settings > Version has Check now.
 
 ## What it does
 
@@ -73,7 +76,7 @@ npm install
 npm run tauri dev
 ```
 
-The first build compiles every Rust package, so it takes a few minutes.
+The first build compiles every Rust package, so it takes a few minutes. [Building on Windows](#build-it-yourself-on-windows) is further down.
 
 Install only what you need for the rest (Neovim must be 0.8 or newer):
 
@@ -91,6 +94,61 @@ sudo pacman -S --needed hunspell-en_us                       # spell check (or h
 sudo pacman -S --needed openssh sshfs                         # folders on another computer
 sudo pacman -S --needed github-cli                           # pull requests and issues, then: gh auth login
 ```
+
+## Build it yourself on Windows
+
+Install Git, Node.js, Rust and Microsoft's C++ build tools, then open a new terminal:
+
+```powershell
+winget install Git.Git OpenJS.NodeJS Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+```powershell
+git clone --recurse-submodules https://github.com/kashish1809/Dewim.git
+cd Dewim
+npm install
+npm run tauri dev              # work on Dewim itself
+npm run tauri build            # or make the installer, in src-tauri\target\release\bundle\nsis
+```
+
+## Dewim on Windows
+
+The installer puts Dewim in `%LOCALAPPDATA%\Dewim`, in the Start menu and in your PATH, so the `dewim` command works in terminals you open after that. Dewim draws its window with Microsoft's WebView2, which Windows 11 has; if it is missing, the installer downloads it. To remove Dewim, use Windows' Settings > Apps. Your settings stay.
+
+Install only what you need for the rest:
+
+```powershell
+winget install Git.Git                            # Git panel, commit graph
+winget install Neovim.Neovim                      # Neovim
+winget install BurntSushi.ripgrep.MSVC            # faster search, and regular expressions in it
+winget install Python.Python.3.13                 # notebooks, Python
+winget install MiKTeX.MiKTeX                      # LaTeX
+winget install JohnMacFarlane.Pandoc              # export Markdown and notebooks
+winget install TheDocumentFoundation.LibreOffice  # view office documents in Dewim
+winget install ONLYOFFICE.DesktopEditors          # edit them in ONLYOFFICE, with its button
+winget install GitHub.cli                         # pull requests and issues, then: gh auth login
+```
+
+Where this page names a folder, Windows has another one:
+
+| On Linux | On Windows |
+|---|---|
+| `~/.config/dewim` | `%APPDATA%\dewim` |
+| `~/.local/state/dewim`, `~/.local/share/dewim`, `~/.cache/dewim` | `%LOCALAPPDATA%\dewim-data` |
+| `~/.config/nvim` | `%LOCALAPPDATA%\nvim` |
+
+What doesn't work there, or not as well:
+
+- Folders on another computer can't be opened, because that needs `sshfs`.
+- Debugging C, C++ and Rust needs GDB and a program that GCC built, as MinGW does. GDB can't read the debug information of Microsoft's compiler, which Rust uses too unless you choose its `gnu` toolchain. Python needs nothing extra.
+- Spelling: Windows has no packages of hunspell dictionaries. Put the `.aff` and `.dic` files of your language in a folder, and name that folder in the `DICPATH` environment variable.
+- LaTeX: `latexmk` from MiKTeX also needs Perl, such as `winget install StrawberryPerl.StrawberryPerl`.
+- To open a file from the Explorer in Dewim, use **Open with** and choose `dewim.exe` once. The installer changes none of your file types.
+
+Dewim on Windows is new and has been used far less than on Linux. Please report what goes wrong.
+
+## Using Dewim
 
 ### Spelling
 
@@ -177,7 +235,7 @@ The flask button in the side rail lists the tests. The triangles left of the lin
 
 ### Commands
 
-The commands you add for a project are kept in its `.dewim/commands.json`, which you can share through Git; those for all projects are in your settings. They run in your own shell (`$SHELL`), in a terminal tab. VS Code tasks are only read, and those that need VS Code itself, such as `${input:...}`, are left out.
+The commands you add for a project are kept in its `.dewim/commands.json`, which you can share through Git; those for all projects are in your settings. They run in your own shell (`$SHELL`, or `cmd.exe` on Windows), in a terminal tab. VS Code tasks are only read, and those that need VS Code itself, such as `${input:...}`, are left out.
 
 ### Breakpoints
 
@@ -239,6 +297,8 @@ Select some code and choose **Ask an agent…** from the right-click menu (Ctrl+
 - **Claude Code, Codex or opencode** in a terminal tab. Dewim never tells them to skip their own questions.
 
 ### Folders on another computer
+
+Only on Linux.
 
 **Open folder over SSH…**, on the start page and in the command palette, offers the computers in `~/.ssh/config` and takes addresses such as `me@example.com:2222`. Then choose a folder. The status bar shows the computer, with a menu to open a terminal, reconnect and disconnect.
 
@@ -333,7 +393,7 @@ src/             the interface: TypeScript, one file per feature
 vendor/gitpilot  GitPilot, as a Git submodule: its backend is a plugin of the window, its page a frame in a tab
 ```
 
-GitHub runs these tests on every push, and also starts the real desktop window.
+GitHub runs these tests on Linux and the backend's also on Windows, and starts the real desktop window on both.
 
 Every feature is a module in `core/src` (`handle("command", args)`) and a file in `src/` (`init(app)`). `src/types.ts` lists what a feature can use.
 

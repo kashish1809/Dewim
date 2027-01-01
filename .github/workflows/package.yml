@@ -1,6 +1,7 @@
 name: Package
 
-# Builds the Arch package and tests it installed, and builds the .deb and the AppImage.
+# Builds the Arch package and the installer for Windows and tests both installed, and builds
+# the .deb and the AppImage.
 # A tag such as v0.3.0 also publishes them as a GitHub release, with the notes of that
 # version from CHANGELOG.md. Run by hand, it only builds.
 #
@@ -133,10 +134,41 @@ jobs:
             src-tauri/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
 
+  windows:
+    name: Installer for Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Build it
+        run: npx tauri build --bundles nsis
+      # Its name has to be exactly the one that the release and latest.json look for.
+      - name: Check its name
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          ls -l src-tauri/target/release/bundle/nsis
+          [ -f "src-tauri/target/release/bundle/nsis/Dewim_${version}_x64-setup.exe" ] || { echo "::error::There is no Dewim_${version}_x64-setup.exe"; exit 1; }
+      - name: Install it, use it and remove it
+        run: node packaging/test-windows.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dewim-windows
+          path: src-tauri/target/release/bundle/nsis/Dewim_*_x64-setup.exe
+          if-no-files-found: error
+
   release:
     name: Publish the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [package, bundles]
+    needs: [package, bundles, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -173,7 +205,7 @@ jobs:
             exit 0
           fi
           cli=$(node -p "require('./package-lock.json').packages['node_modules/@tauri-apps/cli'].version")
-          find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' \) -print0 |
+          find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' -o -name '*_x64-setup.exe' \) -print0 |
             while IFS= read -r -d '' f; do
               # No input: a missing password fails instead of waiting for an answer.
               npx --yes "@tauri-apps/cli@$cli" signer sign --app-version "${GITHUB_REF_NAME#v}" "$f" </dev/null || exit 1
@@ -186,9 +218,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The artifacts unpack into folders (deb/, appimage/): only the packages themselves go up.
-          mapfile -t packages < <(find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' \) | sort)
+          mapfile -t packages < <(find files -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.AppImage' -o -name '*_x64-setup.exe' \) | sort)
           printf '%s\n' "${packages[@]}"
-          [ ${#packages[@]} -eq 3 ] || { echo "::error::Expected 3 packages, found ${#packages[@]}"; exit 1; }
+          [ ${#packages[@]} -eq 4 ] || { echo "::error::Expected 4 packages, found ${#packages[@]}"; exit 1; }
           # With their signatures and latest.json, when the step before made them.
           mapfile -t updates < <(find files -type f \( -name '*.sig' -o -name '*.minisig' -o -name latest.json \) | sort)
           printf '%s\n' "${updates[@]}"

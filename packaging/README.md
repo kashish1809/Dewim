@@ -24,8 +24,12 @@ To open a file type in Dewim by default, right-click a file in Dolphin and choos
 
 The window's size is kept in `~/.config/dewim/window.json`. Delete it to start over.
 
+## The installer for Windows
+
+`npm run tauri build` makes it on Windows, from `src-tauri/tauri.windows.conf.json`. `src-tauri/windows/hooks.nsh` has Dewim's own steps in it: they put its folder in the user's PATH and take it out again. `test-windows.mjs` installs it, uses it and removes it, which changes the PATH of the computer for a while, so run that only on a test machine. The installer isn't signed with a certificate, so Windows warns about it; its signature for updates is separate.
+
 ## A new version
 
-Change the version in `package.json`, `core/Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `PKGBUILD` and the metainfo file, add a section for it to `CHANGELOG.md`, then push a tag such as `v0.3.0`. The Package workflow on GitHub builds and tests the Arch package, builds the .deb and the AppImage, and publishes all three as a release, with that section as its notes.
+Change the version in `package.json`, `core/Cargo.toml`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `PKGBUILD` and the metainfo file, add a section for it to `CHANGELOG.md`, then push a tag such as `v0.3.0`. The Package workflow on GitHub builds and tests the Arch package and the installer for Windows, builds the .deb and the AppImage, and publishes all four as a release, with that section as its notes.
 
 The icons come from `icons/dewim.svg`: `rsvg-convert -w 48 -h 48 icons/dewim.svg -o icons/48.png`.
