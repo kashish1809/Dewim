@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, createReadStream, existsSync, statSync } from "node:fs";
+import { copyFileSync, cpSync, createReadStream, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
@@ -45,6 +45,14 @@ function gitpilotPage(): Plugin {
     ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
     ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2",
   };
+  const bridge = join(import.meta.dirname, "src/gitpilot-bridge.js");
+  /** GitPilot's page, with Dewim's script before its own. */
+  const page = () => {
+    const html = readFileSync(join(built, "index.html"), "utf8");
+    const at = html.indexOf("<script");
+    if (at < 0) throw new Error("GitPilot's page has no script to put Dewim's before");
+    return `${html.slice(0, at)}<script src="./dewim-bridge.js"></script>\n    ${html.slice(at)}`;
+  };
   let out = "";
   let building = false;
   function build() {
@@ -71,7 +79,15 @@ function gitpilotPage(): Plugin {
       if (!existsSync(join(built, "index.html"))) build();
       server.middlewares.use("/gitpilot", (req, res) => {
         const path = decodeURIComponent((req.url ?? "/").split("?")[0]);
-        const file = join(built, path === "/" ? "index.html" : path);
+        if (path === "/" || path === "/index.html") {
+          res.setHeader("Content-Type", "text/html");
+          return void res.end(page());
+        }
+        if (path === "/dewim-bridge.js") {
+          res.setHeader("Content-Type", "text/javascript");
+          return void createReadStream(bridge).pipe(res);
+        }
+        const file = join(built, path);
         if (!file.startsWith(built + sep) || !existsSync(file) || !statSync(file).isFile()) {
           res.statusCode = 404;
           return void res.end();
@@ -83,6 +99,8 @@ function gitpilotPage(): Plugin {
     writeBundle() {
       cpSync(built, out, { recursive: true });
       copyFileSync(join(repo, "LICENSE"), join(out, "LICENSE"));
+      copyFileSync(bridge, join(out, "dewim-bridge.js"));
+      writeFileSync(join(out, "index.html"), page());
     },
   };
 }
