@@ -62,13 +62,23 @@ pub fn folder(variable: &str, usual: &str) -> Option<PathBuf> {
     })
 }
 
+/// Dewim's own folder in one of these. On Windows its installer puts the program into
+/// AppData\Local\Dewim, which would be the same folder, as capitals don't count there.
+pub fn own_folder(variable: &str, usual: &str) -> Option<PathBuf> {
+    let beside_program = cfg!(windows) && usual != ".config" && absolute(variable).is_none();
+    folder(variable, usual).map(|f| f.join(if beside_program { "dewim-data" } else { "dewim" }))
+}
+
 // ---------- Programs ----------
 
 /// The folders in PATH, and those that are often missing from it when Dewim is started from the desktop.
 pub fn search_path() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = env::var_os("PATH").map(|p| env::split_paths(&p).collect()).unwrap_or_default();
+    // An empty or relative one means the current folder, which may be a stranger's repository with
+    // an rg.exe of its own. A PATH that ends in a semicolon has one, as many do on Windows.
+    dirs.retain(|d| d.is_absolute());
     let more: &[&str] = if cfg!(windows) {
-        &[".cargo/bin", "go/bin", "AppData/Roaming/npm", "scoop/shims", "AppData/Local/Microsoft/WinGet/Links"]
+        &[".local/bin", ".cargo/bin", "go/bin", "AppData/Roaming/npm", "scoop/shims", "AppData/Local/Microsoft/WinGet/Links"]
     } else {
         &[".local/bin", ".cargo/bin", "go/bin", ".npm-global/bin"]
     };
@@ -101,8 +111,9 @@ pub fn is_program(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
+    // Not what a link leads to: the ones that the Store makes for its programs can only be started.
     #[cfg(not(unix))]
-    path.is_file()
+    fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir())
 }
 
 /// A command that opens no console window on Windows, where every console program started by one
@@ -207,6 +218,7 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
 
 /// The same for one new folder. It fails when something is there already, which someone else may have put there.
 pub fn new_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut new = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
