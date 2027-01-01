@@ -47,6 +47,28 @@ jobs:
           cache-bin: false
       - run: npm install --no-audit --no-fund
       - run: npx tauri build --debug --no-bundle
+      # By itself, without a driver: it has to stay open and show its page.
+      - name: Start Dewim
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $app = Start-Process src-tauri/target/debug/dewim.exe -PassThru -RedirectStandardError shots/stderr.txt -RedirectStandardOutput shots/stdout.txt
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $picture.Save("$PWD/shots/start.png")
+          Get-Content shots/stderr.txt, shots/stdout.txt
+          Get-Process | Where-Object { $_.ProcessName -match 'dewim|webview' } | Format-Table Id, ProcessName, MainWindowTitle -AutoSize
+          if ($app.HasExited) { Write-Host "::error::Dewim ended by itself with code $($app.ExitCode)"; exit 1 }
+          $app.CloseMainWindow() | Out-Null
+          if (-not $app.WaitForExit(15000)) { Write-Host "::error::Dewim didn't close when its window was closed"; taskkill /T /F /PID $app.Id; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-pictures
+          path: shots
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/tauri-driver.exe
