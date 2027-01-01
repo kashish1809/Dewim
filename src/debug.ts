@@ -9,7 +9,7 @@ import { isNewText, M, whenMonaco } from "./monaco";
 import { call, on } from "./api";
 import { askForm, field } from "./dialog";
 import { icon, iconButton, type IconName } from "./icons";
-import { basename, pathOf as fileOf, same } from "./paths";
+import { basename, onWindows, pathOf as fileOf, same } from "./paths";
 import { h, type App } from "./types";
 
 /** Python tests to debug: the names below the file, and the project's folder. */
@@ -20,7 +20,7 @@ export interface TestToDebug {
 }
 
 /** Files the debugger can run; core/src/debug.rs knows how. */
-export const DEBUGGABLE = /\.(py|c|cc|cpp|cxx|rs)$/i;
+export const DEBUGGABLE = onWindows ? /\.py$/i : /\.(py|c|cc|cpp|cxx|rs)$/i;
 
 interface Message {
   seq: number;

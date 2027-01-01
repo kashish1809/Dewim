@@ -141,7 +141,7 @@ Where this page names a folder, Windows has another one:
 What doesn't work there, or not as well:
 
 - Folders on another computer can't be opened, because that needs `sshfs`.
-- Debugging C, C++ and Rust needs GDB and a program that GCC built, as MinGW does. GDB can't read the debug information of Microsoft's compiler, which Rust uses too unless you choose its `gnu` toolchain. Python needs nothing extra.
+- Only Python can be debugged on Windows for now, not C, C++ or Rust.
 - Spelling: Windows has no packages of hunspell dictionaries. Put the `.aff` and `.dic` files of your language in a folder, and name that folder in the `DICPATH` environment variable.
 - LaTeX: `latexmk` from MiKTeX also needs Perl, such as `winget install StrawberryPerl.StrawberryPerl`.
 - To open a file from the Explorer in Dewim, use **Open with** and choose `dewim.exe` once. The installer changes none of your file types.

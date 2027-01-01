@@ -4,7 +4,7 @@
 //! with debug information and run under GDB's own adapter (GDB 14 or newer). On
 //! Windows that is the GDB that comes with MinGW.
 
-use crate::{desktop_app, files, jupyter, lsp, os::{self, Start}, results, run, testing, tool::Group, Json, Res};
+use crate::{files, jupyter, lsp, os::{self, Start}, results, run, testing, tool::Group, Json, Res};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -95,11 +95,11 @@ fn start(path: &Path, test: &Json) -> Res {
         let launch = if test.is_null() { obj! { "program" => file, "cwd" => dir.clone() } } else { testing::python_launch(test)? };
         (cmd, "python", launch, Json::Null, String::new())
     } else {
-        // rust-gdb is GDB with Rust's pretty printers, for Vec, String and the like. On Windows
-        // rustup has one that never works.
-        let names: &[&str] = if ext == "rs" && !cfg!(windows) { &["rust-gdb", "gdb"] } else { &["gdb"] };
+        // rust-gdb is GDB with Rust's pretty printers, for Vec, String and the like.
+        let names: &[&str] = if ext == "rs" { &["rust-gdb", "gdb"] } else { &["gdb"] };
         if cfg!(windows) {
-            can_debug(path, &ext)?; // before a build that would be of no use
+            // GDB's adapter never answers there, and the page would wait for it.
+            return Err("On Windows, Dewim can only debug Python for now.".into());
         }
         let plan = run::prepare_debug(path)?;
         let log = plan.get("log").as_str().unwrap_or("").to_owned();
@@ -174,27 +174,6 @@ fn start(path: &Path, test: &Json) -> Res {
         "id" => id, "adapter" => adapter, "launch" => launch, "compiled_ms" => compiled_ms, "log" => log,
         "configure_first" => configure_first,
     })
-}
-
-/// Whether GDB can debug a file on Windows: it reads what GCC writes into a program about its
-/// code, but not the format of Microsoft's tools, which Clang and most of Rust use there.
-fn can_debug(path: &Path, ext: &str) -> Result<(), String> {
-    if ext == "rs" {
-        run::program(&["gdb"])?;
-        let rustc = os::command(run::program(&["rustc"])?).arg("-vV").current_dir(path.parent().unwrap_or(path)).stdin(Stdio::null()).output();
-        let about = rustc.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        if about.lines().any(|l| l.starts_with("host: ") && l.ends_with("-msvc")) {
-            return Err("The debugger is GDB, which can't read programs that Rust builds with Microsoft's tools. Rust has a toolchain for GNU's. \
-                Run this in the project's folder: rustup override set stable-x86_64-pc-windows-gnu".into());
-        }
-    } else if matches!(ext, "c" | "cc" | "cpp" | "cxx") {
-        run::program(&["gdb"])?;
-        let gcc = if ext == "c" { "gcc" } else { "g++" };
-        if desktop_app::find(&[gcc]).is_none() && desktop_app::find(&["clang"]).is_some() {
-            return Err(format!("The debugger is GDB, which can't read programs that Clang builds on Windows. Install GCC with: {}", os::install("gcc", "BrechtSanders.WinLibs.POSIX.UCRT")));
-        }
-    }
-    Ok(())
 }
 
 /// The files that an adapter names, as the page knows them. GDB writes them as Windows does.
@@ -511,6 +490,7 @@ mod tests {
     }
 
     /// Conditions as src/debug.ts writes them, for a loop over `i` whose body is on `line`.
+    #[cfg(not(windows))]
     fn gdb_points(path: &Path, line: i64, odd: &str) {
         let points = vec![
             obj! { "line" => line, "condition" => format!("({odd}) && $dewim_point(1, 3)") },
@@ -531,6 +511,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn c_conditions_counts_and_messages() {
         if run::program(&["gdb"]).is_err() || run::program(&["gcc"]).is_err() {
             return eprintln!("skipped: gdb or gcc isn't installed");
@@ -543,8 +524,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn rust_conditions_counts_and_messages() {
-        if run::program(&["rust-gdb", "gdb"]).is_err() || run::program(&["rustc"]).is_err() || cfg!(windows) && can_debug(&std::env::temp_dir().join("a.rs"), "rs").is_err() {
+        if run::program(&["rust-gdb", "gdb"]).is_err() || run::program(&["rustc"]).is_err() {
             return eprintln!("skipped: gdb or rustc isn't installed");
         }
         let dir = folder("rs-points");
@@ -555,6 +537,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn c_stops_at_a_breakpoint() {
         if run::program(&["gdb"]).is_err() || run::program(&["gcc"]).is_err() {
             return eprintln!("skipped: gdb or gcc isn't installed");
