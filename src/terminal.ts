@@ -7,6 +7,7 @@ import { call, on } from "./api";
 import { fileIcon, icon, iconButton } from "./icons";
 import { askAgent } from "./ask";
 import * as debug from "./debug";
+import { basename, onWindows } from "./paths";
 import { duration, size, type Job, type Plan, type Usage } from "./run";
 import { h, type App } from "./types";
 
@@ -51,7 +52,13 @@ interface Run {
 }
 
 /** Exit codes that mean the system ended the program. */
-const CRASHES: Record<number, string> = {
+const CRASHES: Record<number, string> = onWindows ? {
+  0xc000013a: "Interrupted",
+  0xc0000409: "Crashed: aborted",
+  0xc0000094: "Crashed: impossible calculation",
+  0xc00000fd: "Crashed: too many calls inside each other",
+  0xc0000005: "Crashed: used memory it doesn't own",
+} : {
   130: "Interrupted",
   134: "Crashed: aborted",
   136: "Crashed: impossible calculation",
@@ -61,6 +68,14 @@ const CRASHES: Record<number, string> = {
 
 let xterm: Promise<typeof import("./terminal-xterm")> | undefined;
 const loadXterm = () => (xterm ??= import("./terminal-xterm"));
+
+/** Windows wraps and redraws lines itself, in two ways: xterm.js has to know which. */
+async function windowsPty() {
+  const agent = (navigator as { userAgentData?: { getHighEntropyValues(names: string[]): Promise<{ platformVersion?: string }> } }).userAgentData;
+  const version = await agent?.getHighEntropyValues(["platformVersion"]).catch(() => null);
+  // 13 and up stands for Windows 11, whose first build is 22000. 19045 is the last one of Windows 10.
+  return { backend: "conpty" as const, buildNumber: parseInt(version?.platformVersion ?? "") >= 13 ? 22000 : 19045 };
+}
 
 /** A blinking cursor repaints the screen twice a second, so it blinks only while you type. */
 const BLINK_FOR = 10_000;
@@ -79,7 +94,7 @@ export const onJobs = (cb: () => void) => void jobListeners.push(cb);
 export const runInTerminal = (path: string) => runJob({
   key: path,
   file: path,
-  name: path.slice(path.lastIndexOf("/") + 1),
+  name: basename(path),
   icon: () => fileIcon(path, 13),
   prepare: () => call<Plan>("run.prepare", { path }),
   cancel: () => void call("run.cancel", { path }).catch(console.error),
@@ -223,7 +238,7 @@ export function init(app: App) {
       if (run.stopped) parts.push(pill("Stopped"));
       else if (!u) parts.push(pill(run.compiled !== null ? "Didn't compile" : "Didn't start", "bad"));
       else if (run.code === 0) parts.push(pill("Finished", "good"));
-      else parts.push(pill(CRASHES[run.code ?? 0] ?? `Ended with code ${run.code ?? "unknown"}`, "bad"));
+      else parts.push(pill(CRASHES[(run.code ?? 0) >>> 0] ?? `Ended with code ${run.code ?? "unknown"}`, "bad"));
       if (u) parts.push(stat("Time", duration(u.ms)));
       if (u?.cpu_ms !== undefined) parts.push(stat("CPU time", duration(u.cpu_ms)));
       if (u && "peak_kb" in u) parts.push(stat("Peak memory", u.peak_kb ? size(u.peak_kb * 1024) : "too quick to see"));
@@ -270,19 +285,20 @@ export function init(app: App) {
 
   function create(job?: Job, program?: Program) {
     pending++;
-    loadXterm().then(
-      (x) => createWith(x, job, program),
+    Promise.all([loadXterm(), onWindows ? windowsPty() : undefined]).then(
+      ([x, pty]) => createWith(x, pty, job, program),
       (err) => app.toast(`The terminal didn't load: ${(err as Error).message}`, "error"),
     ).finally(() => pending--);
   }
 
-  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), job?: Job, program?: Program) {
+  function createWith({ Terminal, FitAddon }: typeof import("./terminal-xterm"), pty?: Awaited<ReturnType<typeof windowsPty>>, job?: Job, program?: Program) {
     if (job && sessionOf(job.key)) return; // clicked twice while xterm.js was loading
     const term = new Terminal({
       fontFamily: css("--mono"),
       fontSize: 13,
       scrollback: 5000,
       cursorBlink: false,
+      ...(pty && { windowsPty: pty }),
       theme: {
         background: css("--bg"),
         foreground: css("--text"),
@@ -335,7 +351,9 @@ export function init(app: App) {
       flush(s);
     });
     term.onResize(() => resize(s));
+    const copy = () => navigator.clipboard.writeText(term.getSelection()).catch(() => app.toast("Couldn't copy.", "error"));
     term.attachCustomKeyEventHandler((e) => {
+      if (e.getModifierState("AltGraph")) return true; // types a character, such as \ or @
       if (e.ctrlKey && e.code === "Backquote") return false; // toggles the panel
       if (s.run && e.key === "F5" && !e.ctrlKey && !e.altKey) {
         if (e.type === "keydown") e.shiftKey ? stopRun(s) : runJob(s.run.job);
@@ -343,11 +361,20 @@ export function init(app: App) {
         return false;
       }
       if (e.ctrlKey && e.shiftKey && e.code === "KeyC") {
-        if (e.type === "keydown" && term.hasSelection()) {
-          navigator.clipboard.writeText(term.getSelection()).catch(() => app.toast("Couldn't copy.", "error"));
-        }
+        if (e.type === "keydown" && term.hasSelection()) copy();
         e.preventDefault();
         return false;
+      }
+      // As in Windows' own terminal: Ctrl+V pastes too, and Ctrl+C copies what is selected, or else stops the program.
+      if (onWindows && e.ctrlKey && !e.shiftKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === "v") return false;
+        if (key === "c" && e.type === "keydown" && term.hasSelection()) {
+          copy();
+          term.clearSelection();
+          e.preventDefault();
+          return false;
+        }
       }
       // Let the browser paste, which xterm.js then handles.
       return !(e.ctrlKey && e.shiftKey && e.code === "KeyV");
