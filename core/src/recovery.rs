@@ -4,7 +4,7 @@
 //! kernel drops that lock when the process ends, however it ends, so a folder
 //! that can be locked belongs to a window that crashed or was killed.
 
-use crate::{files, os, settings, ssh, Json, Res};
+use crate::{files, os, ssh, trust::key, Json, Res};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, TryLockError},
@@ -21,11 +21,12 @@ fn store() -> MutexGuard<'static, Option<Store>> {
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     if cmd == "copy" {
-        return keep_copy(Path::new(a.str_arg("path")?), a.str_arg("text")?).map(|p| p.to_string_lossy().into_owned().into());
+        return keep_copy(Path::new(a.str_arg("path")?), a.str_arg("text")?).map(|p| os::path_text(&p).into());
     }
     let mut slot = store();
     if slot.is_none() {
-        *slot = Some(Store { home: settings::home("XDG_STATE_HOME", ".local/state")?.join("dewim/backups"), open: BTreeMap::new() });
+        let own = os::own_folder("XDG_STATE_HOME", ".local/state").ok_or("HOME is not set, so Dewim has no place for its files.")?;
+        *slot = Some(Store { home: own.join("backups"), open: BTreeMap::new() });
     }
     let store = slot.as_mut().ok_or("no store")?;
     let session = name(a.str_arg("session")?)?;
@@ -51,9 +52,10 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 /// Backups stay: this also runs when the system ends Dewim without a question.
 pub fn shutdown() {
     if let Some(store) = store().take() {
-        for session in store.open.values() {
-            if session.is_empty() {
-                let _ = fs::remove_dir_all(&session.dir);
+        for Session { dir, _lock, .. } in store.open.into_values() {
+            if backups(&dir).is_empty() {
+                drop(_lock); // Windows may keep a folder in which a file is open
+                let _ = fs::remove_dir_all(&dir);
             }
         }
     }
@@ -87,10 +89,6 @@ struct Session {
 impl Session {
     fn file(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.backup"))
-    }
-
-    fn is_empty(&self) -> bool {
-        backups(&self.dir).is_empty()
     }
 }
 
@@ -151,7 +149,7 @@ impl Store {
     fn remove(&mut self, session: &str, id: &str) -> Result<(), String> {
         let Some(session) = self.open.get_mut(session) else { return Ok(()) };
         session.bases.remove(id);
-        match fs::remove_file(session.file(id)) {
+        match files::patient(|| fs::remove_file(session.file(id))) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(text(e)),
             _ => Ok(()),
         }
@@ -190,8 +188,9 @@ impl Store {
             }
             for file in list {
                 let to = own.join(file.file_name().ok_or("bad backup name")?);
-                fs::rename(&file, to).map_err(text)?;
+                files::patient(|| fs::rename(&file, &to)).map_err(text)?;
             }
+            drop(lock); // as in `shutdown`; nobody else can take it, because of the lock on all
             let _ = fs::remove_dir_all(&dir);
         }
 
@@ -206,8 +205,8 @@ impl Store {
                 let dir = self.home.join("damaged");
                 let to = dir.join(file.file_name().unwrap_or_default());
                 os::private_dir(&dir).map_err(self::text)?;
-                fs::rename(&file, &to).map_err(self::text)?;
-                damaged.push(to.to_string_lossy().into_owned());
+                files::patient(|| fs::rename(&file, &to)).map_err(self::text)?;
+                damaged.push(os::path_text(&to));
                 continue;
             };
             let Some(state) = compare(&doc, &text) else {
@@ -252,7 +251,7 @@ fn load(file: &Path) -> Option<(Doc, String)> {
         return None;
     }
     let doc = Doc {
-        path: head.get("path").as_str().filter(|p| p.starts_with('/'))?.to_owned(),
+        path: head.get("path").as_str().filter(|p| Path::new(p).is_absolute())?.to_owned(),
         kind: head.get("kind").as_str()?.to_owned(),
         mtime: None,
         base: head.get("base").as_str().map(str::to_owned),
@@ -277,7 +276,7 @@ fn lock_file(dir: &Path) -> Result<File, String> {
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
-    a == b || os::canonicalize(a).is_ok_and(|a| os::canonicalize(b).is_ok_and(|b| a == b))
+    key(Path::new(a)) == key(Path::new(b)) || os::canonicalize(a).is_ok_and(|a| os::canonicalize(b).is_ok_and(|b| a == b))
 }
 
 /// FNV-1a, to notice changes and damage. The same in every version of Dewim.
@@ -336,7 +335,7 @@ mod tests {
     }
 
     fn doc(path: &Path) -> Doc {
-        Doc { path: path.to_str().unwrap().into(), kind: "text".into(), mtime: files::mtime(path), base: None }
+        Doc { path: os::path_text(path), kind: "text".into(), mtime: files::mtime(path), base: None }
     }
 
     /// End a window as the kernel does after kill -9. A program that another test is just
@@ -368,14 +367,19 @@ mod tests {
         let (dir, window) = setup("live");
         let work = dir.0.join("work");
         let root = work.to_str();
-        let file = work.join("ä \"1\".txt");
+        // Windows has no names with quotes.
+        let name = if cfg!(windows) { "ä '1'.txt" } else { "ä \"1\".txt" };
+        let file = work.join(name);
         fs::write(&file, "disk\r\n").unwrap();
 
         let mut a = window();
         a.find("a", root, &[]).unwrap();
         a.write("a", "1", doc(&file), "mine\r\n\u{0}\nend").unwrap();
-        let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode(a.home.clone()), mode(a.home.join("a")), mode(a.home.join("a/1.backup"))), (0o700, 0o700, 0o600));
+        #[cfg(unix)]
+        {
+            let mode = |p: PathBuf| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(a.home.clone()), mode(a.home.join("a")), mode(a.home.join("a/1.backup"))), (0o700, 0o700, 0o600));
+        }
 
         // Another window neither takes nor removes it, whether it has this folder open or not.
         let mut b = window();
@@ -387,7 +391,7 @@ mod tests {
 
         crash(a);
         let found = b.find("b", root, &[]).unwrap();
-        assert_eq!(list(&found), ["ä \"1\".txt=mine\r\n\u{0}\nend:same"]);
+        assert_eq!(list(&found), [format!("{name}=mine\r\n\0\nend:same")]);
         assert!(!b.home.join("a").exists() && b.home.join("b/1.backup").exists());
         assert!(list(&b.find("b", root, &["1"]).unwrap()).is_empty());
         // The window that has it now crashes too, before anyone saved.
@@ -414,7 +418,10 @@ mod tests {
         let found = b.find("b", other.to_str(), &[]).unwrap();
         assert!(list(&found).is_empty());
         assert_eq!(found.get("elsewhere"), &vec![work.to_str().unwrap()].into());
-        assert_eq!(list(&b.find("b", Some(&format!("{}/other/..", work.display())), &[]).unwrap()), ["a=mine:same"]);
+        // The same folder, written in another way.
+        let same = format!("{}/other/..", work.display());
+        let same = if cfg!(windows) { same.to_uppercase() } else { same };
+        assert_eq!(list(&b.find("b", Some(&same), &[]).unwrap()), ["a=mine:same"]);
         crash(b);
         // A folder that is gone can't be opened any more, so its work comes back anywhere.
         fs::rename(&work, dir.0.join("moved")).unwrap();
@@ -426,7 +433,9 @@ mod tests {
         let (dir, window) = setup("states");
         let work = dir.0.join("work");
         let mut a = window();
-        for name in ["same", "touched", "changed", "saved", "gone", "late", "pipe"] {
+        let mut names = vec!["same", "touched", "changed", "saved", "gone", "late"];
+        names.extend(cfg!(unix).then_some("pipe"));
+        for name in names {
             let file = work.join(name);
             fs::write(&file, "disk").unwrap();
             let mut doc = doc(&file);
@@ -440,13 +449,17 @@ mod tests {
         fs::write(work.join("touched"), "disk").unwrap();
         fs::write(work.join("changed"), "disk 2").unwrap();
         fs::write(work.join("saved"), "mine").unwrap();
-        for name in ["gone", "pipe"] {
-            fs::remove_file(work.join(name)).unwrap();
+        fs::remove_file(work.join("gone")).unwrap();
+        #[cfg(unix)]
+        {
+            fs::remove_file(work.join("pipe")).unwrap();
+            assert!(os::command("mkfifo").arg(work.join("pipe")).status().unwrap().success());
         }
-        assert!(os::command("mkfifo").arg(work.join("pipe")).status().unwrap().success());
         let mut b = window();
         let found = list(&b.find("b", None, &[]).unwrap());
-        assert_eq!(found, ["changed=mine:changed", "gone=mine:gone", "late=mine:changed", "pipe=mine:changed", "same=mine:same", "touched=mine:same"]);
+        let mut wanted = vec!["changed=mine:changed", "gone=mine:gone", "late=mine:changed", "pipe=mine:changed", "same=mine:same", "touched=mine:same"];
+        wanted.retain(|w| cfg!(unix) || !w.starts_with("pipe"));
+        assert_eq!(found, wanted);
         assert!(!b.home.join("b/saved.backup").exists());
     }
 
@@ -512,11 +525,13 @@ mod tests {
         let (dir, _) = setup("copy");
         let file = dir.0.join("work/.a b.tar.gz");
         fs::write(&file, "disk").unwrap();
+        #[cfg(unix)]
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
         let one = keep_copy(&file, "one").unwrap();
         let two = keep_copy(&file, "two").unwrap();
         assert_eq!(one.file_name().unwrap(), ".a b.tar (unsaved).gz");
         assert_eq!((fs::read_to_string(&one).unwrap(), fs::read_to_string(&two).unwrap()), ("one".into(), "two".into()));
+        #[cfg(unix)]
         assert_eq!(fs::metadata(&two).unwrap().permissions().mode() & 0o777, 0o600);
         for bad in ["", "..", "a/b", "a.b", &"x".repeat(65)] {
             assert!(super::name(bad).is_err());
