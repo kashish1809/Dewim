@@ -23,6 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+      # Programs that Dewim works with. The tests leave out those that aren't there.
+      - run: choco install neovim ripgrep pandoc --no-progress -y
       # Git's own folder of Unix programs comes with it, and some tests use its sh.
       - run: cargo test --no-fail-fast 2>&1 | tee out.txt; code=${PIPESTATUS[0]}; grep -A8 panicked out.txt | sed 's/^/::error::/' | head -400 || true; exit $code
         shell: bash
