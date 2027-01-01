@@ -2,17 +2,23 @@
 //! release and checks what it downloads against the public key in `tauri.conf.json`, which
 //! also binds the signature to the version, so an old release can't be passed off as new.
 //! The AppImage is replaced by the updater. The Arch and Debian packages are installed as
-//! root by pacman or dpkg, from a copy that root writes itself (see `install_as_root`).
+//! root by pacman or dpkg, from a copy that root writes itself (see `install_as_root`). On
+//! Windows the updater starts Dewim's installer and ends Dewim, whose program file can't be
+//! replaced while it runs; the installer starts the new version.
 
 use serde::Serialize;
 use std::{
     env, fs,
     io::Write,
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use tauri::{async_runtime, utils::config::BundleType, AppHandle, Emitter, Manager, Runtime, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 /// Written by the Arch package (packaging/PKGBUILD). pacman owns such a copy, so its updates
@@ -33,13 +39,16 @@ pub enum Kind {
     Pacman,
     Deb,
     AppImage,
+    /// Dewim's installer for Windows.
+    Nsis,
     /// Built by hand, or installed some other way: it can only say that there is a new version.
     Other,
 }
 
 impl Kind {
     pub fn current() -> Kind {
-        Kind::detect(fs::read_to_string(PACKAGE_MANAGER).ok().as_deref(), tauri::utils::platform::bundle_type(), env::var_os("APPIMAGE").is_some())
+        let marker = if cfg!(windows) { None } else { fs::read_to_string(PACKAGE_MANAGER).ok() };
+        Kind::detect(marker.as_deref(), tauri::utils::platform::bundle_type(), env::var_os("APPIMAGE").is_some())
     }
 
     fn detect(marker: Option<&str>, bundle: Option<BundleType>, in_appimage: bool) -> Kind {
@@ -48,6 +57,7 @@ impl Kind {
             (Some(_), _) => Kind::Other,
             (None, Some(BundleType::Deb)) => Kind::Deb,
             (None, Some(BundleType::AppImage)) => Kind::AppImage,
+            (None, Some(BundleType::Nsis)) => Kind::Nsis,
             // The AppImage's own runtime sets $APPIMAGE.
             (None, _) if in_appimage => Kind::AppImage,
             _ => Kind::Other,
@@ -56,13 +66,14 @@ impl Kind {
 
     /// The entry of `latest.json` for this kind, such as "linux-x86_64-pacman".
     fn target(self) -> Option<String> {
-        let name = match self {
-            Kind::Pacman => "pacman",
-            Kind::Deb => "deb",
-            Kind::AppImage => "appimage",
+        let (system, name) = match self {
+            Kind::Pacman => ("linux", "pacman"),
+            Kind::Deb => ("linux", "deb"),
+            Kind::AppImage => ("linux", "appimage"),
+            Kind::Nsis => ("windows", "nsis"),
             Kind::Other => return None,
         };
-        Some(format!("linux-{}-{name}", env::consts::ARCH))
+        Some(format!("{system}-{}-{name}", env::consts::ARCH))
     }
 }
 
@@ -92,6 +103,8 @@ pub struct Updates {
     busy: async_runtime::Mutex<()>,
     ready: Mutex<Option<(Update, Vec<u8>)>>,
     restart: Mutex<Option<Instant>>,
+    /// Everything Dewim runs has been stopped for the Windows installer, and its window is hidden.
+    stopped: AtomicBool,
 }
 
 #[tauri::command]
@@ -106,7 +119,21 @@ pub fn update_support() -> Support {
 pub async fn update_fetch(app: AppHandle, state: State<'_, Updates>) -> Result<Option<Found>, String> {
     let _turn = state.busy.lock().await;
     let kind = Kind::current();
-    let mut builder = app.updater_builder().timeout(Duration::from_secs(30));
+    let stop = app.clone();
+    let mut builder = app
+        .updater_builder()
+        .timeout(Duration::from_secs(30))
+        // Only on Windows: what runs right before the installer starts. The updater ends Dewim
+        // after that, without the usual way out.
+        .on_before_exit(move || {
+            stop.state::<Updates>().stopped.store(true, Ordering::Relaxed);
+            dewim_core::shutdown();
+            stop.cleanup_before_exit();
+        })
+        // The updater would pass on Dewim's own arguments, and a file named there may be looked
+        // for in another folder now. The last session has it open anyway.
+        .restart_after_install(false)
+        .installer_arg("/R");
     if let Some(target) = kind.target() {
         builder = builder.target(target);
     }
@@ -141,9 +168,10 @@ pub async fn update_fetch(app: AppHandle, state: State<'_, Updates>) -> Result<O
     Ok(Some(answer))
 }
 
-/// Installs the downloaded update. It takes effect when Dewim starts again.
+/// Installs the downloaded update. It takes effect when Dewim starts again. On Windows this
+/// ends Dewim, so the page asks about unsaved files first.
 #[tauri::command]
-pub async fn update_install(state: State<'_, Updates>) -> Result<String, String> {
+pub async fn update_install(app: AppHandle, state: State<'_, Updates>) -> Result<String, String> {
     let _turn = state.busy.lock().await;
     let Some((update, bytes)) = state.ready.lock().unwrap().take() else {
         return Err("There's no downloaded update to install. Check for updates first.".into());
@@ -162,6 +190,16 @@ pub async fn update_install(state: State<'_, Updates>) -> Result<String, String>
     .map_err(|e| e.to_string())?;
     match result {
         (Ok(()), ..) => Ok(version),
+        // Too late to go on: nothing that Dewim ran is left.
+        (Err(e), ..) if state.stopped.load(Ordering::Relaxed) => {
+            let text = format!("The update to Dewim {version} wasn't installed, because its installer didn't start: {e}\n\nDewim opens again as it was.");
+            let _ = async_runtime::spawn_blocking(move || {
+                app.dialog().message(text).title("Dewim").kind(MessageDialogKind::Error).blocking_show();
+                app.restart();
+            })
+            .await;
+            Err("The update wasn't installed.".into())
+        }
         // Kept, so that "Install" can be pressed again.
         (Err(e), update, bytes) => {
             state.ready.lock().unwrap().get_or_insert((update, bytes));
@@ -258,8 +296,10 @@ mod tests {
         assert_eq!(Kind::detect(None, Some(BundleType::Deb), false), Kind::Deb);
         assert_eq!(Kind::detect(None, Some(BundleType::AppImage), false), Kind::AppImage);
         assert_eq!(Kind::detect(None, None, true), Kind::AppImage);
+        assert_eq!(Kind::detect(None, Some(BundleType::Nsis), false), Kind::Nsis);
         assert_eq!(Kind::detect(None, None, false), Kind::Other);
         assert_eq!(Kind::Pacman.target().as_deref(), Some(&*format!("linux-{}-pacman", env::consts::ARCH)));
+        assert_eq!(Kind::Nsis.target().as_deref(), Some(&*format!("windows-{}-nsis", env::consts::ARCH)));
         assert_eq!(Kind::Other.target(), None);
     }
 

@@ -1,7 +1,6 @@
 //! The window that shows T3 Code. Its label is in no capability, so its page
 //! can't call Dewim's backend.
 
-use std::process::{Command, Stdio};
 use tauri::{webview::NewWindowResponse, AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 const LABEL: &str = "t3code";
@@ -17,7 +16,10 @@ pub async fn open_t3code(app: AppHandle, url: Url) -> Result<(), String> {
         return window.set_focus().map_err(|e| e.to_string());
     }
     let port = url.port();
-    WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::External(url));
+    #[cfg(windows)]
+    let builder = crate::window::like_a_program(builder);
+    builder
         .title("T3 Code")
         .inner_size(1100.0, 800.0)
         // Its own pages stay here; everything else opens in the browser.
@@ -45,9 +47,15 @@ fn open_in_browser(url: &Url) {
     if !matches!(url.scheme(), "http" | "https") {
         return;
     }
-    let mut cmd = Command::new("xdg-open");
-    cmd.arg(url.as_str()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    if let Ok(mut child) = cmd.spawn() {
-        std::thread::spawn(move || child.wait());
+    #[cfg(windows)]
+    let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+    #[cfg(not(windows))]
+    {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(url.as_str()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Ok(mut child) = cmd.spawn() {
+            std::thread::spawn(move || child.wait());
+        }
     }
 }

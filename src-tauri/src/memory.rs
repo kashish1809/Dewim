@@ -1,4 +1,4 @@
-//! Keeps the page's memory down.
+//! Keeps the page's memory down where WebKit shows it, which is not on Windows.
 
 use std::{env, ffi::OsString};
 
@@ -15,6 +15,9 @@ const MINI_MODE: &str = "JSC_forceMiniVMMode";
 ///
 /// Call this before any other thread runs, because it changes the environment.
 pub fn collect_garbage_sooner() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     if let Some(value) = choose(env::var_os(MINI_MODE)) {
         env::set_var(MINI_MODE, value);
     }

@@ -1,9 +1,12 @@
-//! Works around a blank or crashing window with NVIDIA's driver on Wayland.
+//! Works around a blank or crashing window with NVIDIA's driver on Wayland. Does nothing on Windows.
 
 use std::{env, fs, path::Path};
 
 /// Whether GTK is going to use Wayland.
 pub fn on_wayland() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
     let set = |name| env::var(name).ok().filter(|v| !v.is_empty());
     match set("GDK_BACKEND").and_then(|v| v.split(',').find(|b| ["wayland", "x11"].contains(b)).map(|b| b == "wayland")) {
         Some(wayland) => wayland,
@@ -52,7 +55,7 @@ fn nvidia_draws(drm: &Path) -> bool {
     cards.iter().any(|&(nvidia, main)| nvidia && (main || unknown))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

@@ -17,15 +17,28 @@ pub fn open(app: &App) -> tauri::Result<()> {
         corner: None,
         maximized: false,
     });
-    place.fit(&screens(app.handle()));
+    let screens = screens(app.handle());
+    place.fit(&screens);
     let mut builder = WebviewWindowBuilder::from_config(app.handle(), config)?
         .inner_size(place.width, place.height)
         .maximized(place.maximized);
     // Wayland neither says where a window is nor lets it choose.
     if let (Some((x, y)), false) = (place.corner, graphics::on_wayland()) {
-        builder = builder.position(x, y);
+        let scale = place.screen(&screens).map_or(1.0, |s| s.scale);
+        builder = builder.position(x / scale, y / scale);
+    }
+    #[cfg(windows)]
+    {
+        // Reading the clipboard, as Paste in a menu does, would ask for permission first.
+        builder = like_a_program(builder).enable_clipboard_access();
+        // Without a place of its own, all of it between the top and the taskbar: Windows doesn't see to that.
+        if place.corner.is_none() {
+            builder = builder.prevent_overflow().center();
+        }
     }
     let window = builder.build()?;
+    #[cfg(windows)]
+    let _ = put_back(&window, &place, &screens);
     // One page that never navigates: WebKit needn't keep pages or files cached for going back.
     #[cfg(target_os = "linux")]
     let _ = window.with_webview(|view| {
@@ -36,6 +49,33 @@ pub fn open(app: &App) -> tauri::Result<()> {
     });
     if let Some(file) = file {
         remember(window, place, file);
+    }
+    Ok(())
+}
+
+/// Takes from WebView2 what makes it a browser. Without this, F5 and Ctrl+R load the page again,
+/// which loses unsaved text, and pages get no drag and drop, because Tauri keeps it for itself.
+#[cfg(windows)]
+pub fn like_a_program<'a, M: Manager<tauri::Wry>>(builder: WebviewWindowBuilder<'a, tauri::Wry, M>) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
+    builder.browser_accelerator_keys(false).disable_drag_drop_handler()
+}
+
+/// Moves the window to the very pixel where it was. Its builder only takes logical pixels, in
+/// which screens of different scales can both have one place, and nothing left of a screen.
+#[cfg(windows)]
+fn put_back(window: &WebviewWindow, place: &Placement, screens: &[Screen]) -> tauri::Result<()> {
+    let (Some((x, y)), Some(screen)) = (place.corner, place.screen(screens)) else { return Ok(()) };
+    let corner = tauri::PhysicalPosition::new(x as i32, y as i32);
+    if !place.maximized {
+        return if window.outer_position()? == corner { Ok(()) } else { window.set_position(corner) };
+    }
+    let there = window.current_monitor()?.is_some_and(|m| {
+        let area = m.work_area().position;
+        (f64::from(area.x), f64::from(area.y)) == (screen.x, screen.y)
+    });
+    if !there {
+        window.set_position(corner)?; // this also ends its being maximised
+        window.maximize()?;
     }
     Ok(())
 }
@@ -51,11 +91,23 @@ fn screens(app: &AppHandle) -> Vec<Screen> {
     monitors
         .iter()
         .map(|m| {
-            let corner = m.position().to_logical::<f64>(m.scale_factor());
-            let size = m.size().to_logical::<f64>(m.scale_factor());
-            Screen { x: corner.x, y: corner.y, width: size.width, height: size.height }
+            let unit = unit(m.scale_factor());
+            let scale = m.scale_factor() / unit;
+            // On Windows without the taskbar, and with room for the title bar, which isn't in the window's size.
+            let (corner, size, title) = if cfg!(windows) { (m.work_area().position, m.work_area().size, TITLE_BAR * scale) } else { (*m.position(), *m.size(), 0.0) };
+            let corner = corner.to_logical::<f64>(unit);
+            let size = size.to_logical::<f64>(unit);
+            Screen { x: corner.x, y: corner.y, width: size.width, height: size.height - title, scale }
         })
         .collect()
+}
+
+/// The height of a title bar on Windows, in logical pixels.
+const TITLE_BAR: f64 = 31.0;
+
+/// How many real pixels places are counted in (see placement.rs).
+fn unit(scale: f64) -> f64 {
+    if cfg!(windows) { 1.0 } else { scale }
 }
 
 /// Saves the window's place whenever it has changed.
@@ -87,7 +139,8 @@ fn remember(window: WebviewWindow, mut place: Placement, file: PathBuf) {
 }
 
 fn update(window: &WebviewWindow, place: &mut Placement, asked: (f64, f64), extra: &mut Option<(f64, f64)>) -> tauri::Result<()> {
-    if window.is_fullscreen()? {
+    // Windows moves a minimised window far off the screens and makes it tiny.
+    if window.is_fullscreen()? || cfg!(windows) && window.is_minimized()? {
         return Ok(());
     }
     place.maximized = window.is_maximized()?;
@@ -99,7 +152,7 @@ fn update(window: &WebviewWindow, place: &mut Placement, asked: (f64, f64), extr
     let (width, height) = *extra.get_or_insert_with(|| title_bar(asked, (size.width, size.height)));
     (place.width, place.height) = (size.width - width, size.height - height);
     if !graphics::on_wayland() {
-        let corner = window.outer_position()?.to_logical::<f64>(scale);
+        let corner = window.outer_position()?.to_logical::<f64>(unit(scale));
         place.corner = Some((corner.x, corner.y));
     }
     Ok(())
@@ -108,6 +161,7 @@ fn update(window: &WebviewWindow, place: &mut Placement, asked: (f64, f64), extr
 /// Brings the window to the front, after another start handed over its files.
 pub fn raise(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else { return };
+    #[cfg(target_os = "linux")]
     let token = dewim_core::cli::take_token();
     let _ = app.run_on_main_thread(move || {
         #[cfg(target_os = "linux")]

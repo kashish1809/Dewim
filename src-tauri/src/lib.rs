@@ -3,6 +3,7 @@
 
 mod graphics;
 mod memory;
+mod on_path;
 mod placement;
 mod t3code;
 mod updates;
@@ -21,9 +22,33 @@ async fn core_call(cmd: String, args: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Lets `dewim --help` and the like show their text. Windows gives a program with a window no
+/// terminal, not even the one it was started in. Only for options after which Dewim ends:
+/// with a window, closing that terminal would end Dewim too.
+#[cfg(windows)]
+fn borrow_terminal() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    const PARENT: u32 = u32::MAX;
+    let options: Vec<_> = std::env::args_os().skip(1).take_while(|a| a != "--").collect();
+    if options.iter().any(|a| a.to_string_lossy().starts_with('-') && a != "-n" && a != "--new-window") {
+        // SAFETY: it takes a plain number, and does nothing when there is no terminal.
+        unsafe { AttachConsole(PARENT) };
+    }
+}
+
 pub fn run() {
     graphics::work_around_nvidia(); // before any thread starts
     memory::collect_garbage_sooner(); // before any thread starts
+    #[cfg(windows)]
+    {
+        if let Some(code) = on_path::run() {
+            std::process::exit(code);
+        }
+        borrow_terminal();
+    }
     if let Some(code) = dewim_core::cli::start() {
         std::process::exit(code);
     }

@@ -1,5 +1,6 @@
 //! Where the window was: read, checked against the screens and saved.
-//! Everything here is in logical pixels.
+//! Sizes are in logical pixels, and so are places, except on Windows: it lays its screens out
+//! in real pixels, because each can have a scale of its own.
 
 use dewim_core::{obj, Json};
 use std::{fs, path::Path};
@@ -18,6 +19,8 @@ pub struct Screen {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// How much of these a logical pixel takes: 1, except on Windows.
+    pub scale: f64,
 }
 
 impl Placement {
@@ -45,15 +48,23 @@ impl Placement {
     /// Makes the window fit the screens there are now. Without a place where its
     /// title bar can be grabbed, the window manager chooses one.
     pub fn fit(&mut self, screens: &[Screen]) {
-        let Some(largest) = screens.iter().max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height))) else { return };
-        self.width = self.width.min(largest.width);
-        self.height = self.height.min(largest.height);
-        self.corner = self.corner.filter(|&(x, y)| {
-            screens.iter().any(|s| {
-                let shown = (x + self.width).min(s.x + s.width) - x.max(s.x);
-                shown >= 100.0 && y >= s.y && y <= s.y + s.height - 50.0
-            })
-        });
+        let area = |s: &Screen| s.width * s.height / (s.scale * s.scale);
+        let Some(largest) = screens.iter().max_by(|a, b| area(a).total_cmp(&area(b))) else { return };
+        self.width = self.width.min(largest.width / largest.scale);
+        self.height = self.height.min(largest.height / largest.scale);
+        if self.screen(screens).is_none() {
+            self.corner = None;
+        }
+    }
+
+    /// The screen with the most of the title bar, if enough of it to grab is on one.
+    pub fn screen<'a>(&self, screens: &'a [Screen]) -> Option<&'a Screen> {
+        let (x, y) = self.corner?;
+        let shown = |s: &Screen| ((x + self.width * s.scale).min(s.x + s.width) - x.max(s.x)) / s.scale;
+        screens
+            .iter()
+            .filter(|s| shown(s) >= 100.0 && y >= s.y && y <= s.y + s.height - 50.0 * s.scale)
+            .max_by(|a, b| shown(a).total_cmp(&shown(b)))
     }
 }
 
@@ -70,11 +81,16 @@ pub fn title_bar(asked: (f64, f64), got: (f64, f64)) -> (f64, f64) {
 mod tests {
     use super::*;
 
-    const LAPTOP: Screen = Screen { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 };
-    const MONITOR: Screen = Screen { x: 1920.0, y: -200.0, width: 2560.0, height: 1440.0 };
+    const LAPTOP: Screen = Screen { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0, scale: 1.0 };
+    const MONITOR: Screen = Screen { x: 1920.0, y: -200.0, width: 2560.0, height: 1440.0, scale: 1.0 };
 
     fn at(x: f64, y: f64) -> Placement {
         Placement { width: 1200.0, height: 1300.0, corner: Some((x, y)), maximized: false }
+    }
+
+    fn fitted(mut place: Placement, screens: &[Screen]) -> Placement {
+        place.fit(screens);
+        place
     }
 
     #[test]
@@ -103,17 +119,32 @@ mod tests {
 
     #[test]
     fn comes_back_when_the_monitor_is_gone() {
-        let fit = |mut p: Placement, screens: &[Screen]| {
-            p.fit(screens);
-            p
-        };
-        assert_eq!(fit(at(2000.0, -150.0), &[LAPTOP, MONITOR]), at(2000.0, -150.0));
-        let alone = fit(at(2000.0, -150.0), &[LAPTOP]);
+        assert_eq!(fitted(at(2000.0, -150.0), &[LAPTOP, MONITOR]), at(2000.0, -150.0));
+        let alone = fitted(at(2000.0, -150.0), &[LAPTOP]);
         assert_eq!((alone.width, alone.height, alone.corner), (1200.0, 1080.0, None));
         for lost in [(-1150.0, 10.0), (1850.0, 10.0), (100.0, 1050.0), (100.0, -30.0)] {
-            assert_eq!(fit(at(lost.0, lost.1), &[LAPTOP]).corner, None, "{lost:?}");
+            assert_eq!(fitted(at(lost.0, lost.1), &[LAPTOP]).corner, None, "{lost:?}");
         }
-        assert_eq!(fit(at(-900.0, 10.0), &[LAPTOP]).corner, Some((-900.0, 10.0)));
-        assert_eq!(fit(at(5000.0, 0.0), &[]), at(5000.0, 0.0));
+        assert_eq!(fitted(at(-900.0, 10.0), &[LAPTOP]).corner, Some((-900.0, 10.0)));
+        assert_eq!(fitted(at(5000.0, 0.0), &[]), at(5000.0, 0.0));
+    }
+
+    /// As on Windows: a laptop at 150% and a monitor at 100% to its right, in real pixels.
+    #[test]
+    fn screens_may_have_scales_of_their_own() {
+        let screens = [Screen { width: 2880.0, height: 1800.0, scale: 1.5, ..LAPTOP }, Screen { x: 2880.0, y: 0.0, ..MONITOR }];
+        let on = |x: f64, y: f64| {
+            let p = fitted(at(x, y), &screens);
+            (p.height, p.screen(&screens).map(|s| s.scale))
+        };
+        assert_eq!(on(1000.0, 30.0), (1300.0, Some(1.5)));
+        assert_eq!(on(3000.0, 30.0), (1300.0, Some(1.0)));
+        // 1200 logical pixels are 1800 on the laptop, so most of this one is on the monitor.
+        assert_eq!(on(2200.0, 30.0), (1300.0, Some(1.0)));
+        // At 150%, 140 real pixels aren't enough to grab, and 160 are.
+        assert_eq!(on(-1660.0, 30.0).1, None);
+        assert_eq!(on(-1640.0, 30.0).1, Some(1.5));
+        // The monitor has more room in logical pixels, although the laptop has more real ones.
+        assert_eq!(fitted(Placement { height: 3000.0, ..at(0.0, 0.0) }, &screens).height, 1440.0);
     }
 }

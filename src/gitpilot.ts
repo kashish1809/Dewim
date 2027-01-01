@@ -71,6 +71,10 @@ function gitPilotView(app: App, first: string | null, onClose: () => void): GitP
     const query = new URLSearchParams({ embed: "", repo: root, theme });
     if (section) query.set("section", section);
     frame = h("iframe", { class: "gitpilot-frame", title: TITLE, src: `gitpilot/index.html?${query}` }) as HTMLIFrameElement;
+    // The web view's own menu has a Reload entry, as in Dewim's page (main.ts).
+    frame.addEventListener("load", (e) => (e.currentTarget as HTMLIFrameElement).contentWindow?.addEventListener("contextmenu", (m) => {
+      if (!(m.target as Element).closest("input, textarea")) m.preventDefault();
+    }));
     el.append(frame);
   }
   // GitPilot takes Dewim's theme when its page starts.
