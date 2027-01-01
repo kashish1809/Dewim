@@ -1,6 +1,7 @@
-//! Spell checking, with the dictionaries that Arch's hunspell packages install.
+//! Spell checking, with the dictionaries that Arch's hunspell packages install. On Windows they
+//! come with LibreOffice, or the user puts them into a folder of Dewim's.
 
-use crate::{files, settings, Json, Res};
+use crate::{files, os, settings, Json, Res};
 use dictionary::{capitals, Capitals, Dictionary};
 use std::{
     collections::HashSet,
@@ -29,7 +30,15 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "languages" => {
             let found = languages(&folders());
             let preferred = preferred(&found, &env_language());
-            Ok(obj! { "installed" => found.into_iter().map(|(id, _)| id).collect::<Vec<_>>(), "preferred" => preferred })
+            let mut answer = obj! { "installed" => found.into_iter().map(|(id, _)| id).collect::<Vec<_>>(), "preferred" => preferred };
+            if let (Json::Obj(answer), true, Some(folder)) = (&mut answer, cfg!(windows), own_dictionaries()) {
+                let _ = fs::create_dir_all(&folder);
+                answer.insert("install".into(), format!(
+                    "put its .aff and .dic file into {}, or install LibreOffice, which has those of many languages: {}",
+                    os::path_text(&folder), os::install("libreoffice-fresh", "TheDocumentFoundation.LibreOffice")
+                ).into());
+            }
+            Ok(answer)
         }
         // The words that are wrong.
         "check" => {
@@ -49,7 +58,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "own_path" => {
             let path = own_path()?;
             create(&path)?;
-            Ok(path.to_string_lossy().into_owned().into())
+            Ok(os::path_text(&path).into())
         }
         _ => Err(format!("unknown command spell.{cmd}")),
     }
@@ -60,7 +69,26 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 fn folders() -> Vec<PathBuf> {
     // DICPATH is hunspell's own variable for more folders.
     let more = env::var_os("DICPATH").map(|p| env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
-    more.into_iter().filter(|p| p.is_absolute()).chain(["/usr/share/hunspell", "/usr/share/myspell/dicts"].map(PathBuf::from)).collect()
+    let more = more.into_iter().filter(|p| p.is_absolute());
+    #[cfg(windows)]
+    return more.chain(own_dictionaries()).chain(of_libreoffice()).collect();
+    #[cfg(not(windows))]
+    more.chain(["/usr/share/hunspell", "/usr/share/myspell/dicts"].map(PathBuf::from)).collect()
+}
+
+/// Where the user can put dictionaries on Windows, which has no place for them.
+fn own_dictionaries() -> Option<PathBuf> {
+    os::own_folder("XDG_DATA_HOME", ".local/share").map(|d| d.join("dictionaries"))
+}
+
+/// LibreOffice has a folder for the dictionaries of each language, such as share/extensions/dict-en.
+#[cfg(windows)]
+fn of_libreoffice() -> Vec<PathBuf> {
+    let program = crate::office::soffice();
+    let Some(extensions) = program.as_deref().and_then(|p| Some(p.parent()?.parent()?.join("share/extensions"))) else { return vec![] };
+    let mut all: Vec<PathBuf> = fs::read_dir(extensions).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    all.sort();
+    all
 }
 
 /// Names such as "en_US" with the path of their .dic file, sorted.
@@ -80,7 +108,26 @@ fn languages(folders: &[PathBuf]) -> Vec<(String, PathBuf)> {
 
 /// The system's language, such as "de_DE".
 fn env_language() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| env::var(v).ok()).find(|v| !v.is_empty()).unwrap_or_default()
+    let set = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| env::var(v).ok()).find(|v| !v.is_empty());
+    #[cfg(windows)]
+    let set = set.or_else(windows_language);
+    set.unwrap_or_default()
+}
+
+/// The language that Windows itself is shown in.
+#[cfg(windows)]
+fn windows_language() -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+        fn LCIDToLocaleName(locale: u32, name: *mut u16, size: i32, flags: u32) -> i32;
+    }
+    let mut name = [0u16; 85]; // the longest that Windows has
+    // SAFETY: the first takes nothing. The second writes at most as many units as `name` has.
+    let size = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage().into(), name.as_mut_ptr(), name.len() as i32, 0) };
+    // With the zero at its end, and 0 if it failed.
+    let name = name.get(..usize::try_from(size).ok()?.checked_sub(1)?)?;
+    Some(String::from_utf16_lossy(name).replace('-', "_"))
 }
 
 fn preferred(found: &[(String, PathBuf)], system: &str) -> Option<String> {
@@ -88,7 +135,10 @@ fn preferred(found: &[(String, PathBuf)], system: &str) -> Option<String> {
     let language = system.split('_').next().unwrap_or_default();
     let same = |id: &str| id.split(['_', '-']).next() == Some(language);
     let names = || found.iter().map(|(id, _)| id.as_str());
+    // LibreOffice calls the German ones de_AT_frami, de_CH_frami and de_DE_frami.
+    let longer = |id: &str| cfg!(windows) && system.contains('_') && id.strip_prefix(system).is_some_and(|more| more.starts_with('_'));
     names().find(|id| *id == system)
+        .or_else(|| names().find(|id| longer(id)))
         .or_else(|| names().find(|id| !matches!(language, "" | "C" | "POSIX" | "en") && same(id)))
         .or_else(|| names().find(|id| *id == "en_US"))
         .or_else(|| names().find(|id| id.starts_with("en")))
@@ -105,8 +155,8 @@ fn load(language: &str) -> Result<Arc<Dictionary>, String> {
         return Ok(d.clone());
     }
     let read = |path: &Path| match fs::metadata(path) {
-        Ok(m) if m.len() > MAX_FILE => Err(format!("{} is too large for a dictionary.", path.display())),
-        _ => fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display())),
+        Ok(m) if m.len() > MAX_FILE => Err(format!("{} is too large for a dictionary.", os::path_text(path))),
+        _ => fs::read(path).map_err(|e| format!("Could not read {}: {e}", os::path_text(path))),
     };
     *loaded = None; // first, so that two never take memory at once
     let d = Dictionary::parse(&read(&path.with_extension("aff"))?, &read(&path)?)
@@ -123,7 +173,7 @@ fn own_path() -> Result<PathBuf, String> {
 }
 
 fn create(path: &Path) -> Result<(), String> {
-    let fail = |e| format!("Could not create {}: {e}", path.display());
+    let fail = |e| format!("Could not create {}: {e}", os::path_text(path));
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(fail)?;
     }
@@ -148,7 +198,7 @@ fn own(path: &Path) -> Result<Arc<HashSet<String>>, String> {
 fn read_own(path: &Path) -> Result<String, String> {
     match fs::read_to_string(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
-        r => r.map_err(|e| format!("Could not read your dictionary {}: {e}", path.display())),
+        r => r.map_err(|e| format!("Could not read your dictionary {}: {e}", os::path_text(path))),
     }
 }
 
@@ -183,7 +233,7 @@ fn add(path: &Path, word: &str) -> Result<(), String> {
     }
     text.push_str(&word);
     text.push('\n');
-    files::write_atomic(path, text.as_bytes()).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    files::write_atomic(path, text.as_bytes()).map_err(|e| format!("Could not save {}: {e}", os::path_text(path)))?;
     *OWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(())
 }

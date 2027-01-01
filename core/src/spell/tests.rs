@@ -117,6 +117,7 @@ fn finds_dictionaries_and_picks_one() {
     for f in ["de_DE.aff", "de_DE.dic", "en_US.aff", "en_US.dic", "en_GB.aff", "en_GB.dic", "hyph_en_US.dic", "fr_FR.aff"] {
         fs::write(dir.join(f), "").unwrap();
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink("nowhere", dir.join("it_IT.dic")).unwrap();
     let found = languages(&[dir.join("missing"), dir.clone(), dir.clone()]);
     assert_eq!(found.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["de_DE", "en_GB", "en_US"]);
@@ -126,6 +127,20 @@ fn finds_dictionaries_and_picks_one() {
     assert_eq!(preferred(&[], "en_US"), None);
     assert!(handle("check", &obj! { "language" => "../../etc/passwd", "words" => vec!["a"] }).is_err());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn says_where_dictionaries_go_on_windows() {
+    let answer = handle("languages", &Json::Null).unwrap();
+    let folder = os::path_text(&own_dictionaries().unwrap());
+    assert!(answer.get("install").as_str().unwrap().contains(&folder) && folder.ends_with("/dictionaries") && Path::new(&folder).is_dir(), "{answer}");
+    assert!(folders().contains(&PathBuf::from(&folder)));
+    let language = windows_language().unwrap();
+    assert!(language.len() >= 2 && !language.contains(['-', '\0']), "{language:?}");
+    let german = ["de_AT_frami", "de_CH_frami", "de_DE_frami", "en_US"].map(|id| (id.to_owned(), PathBuf::new()));
+    assert_eq!(preferred(&german, "de_DE").as_deref(), Some("de_DE_frami"));
+    assert_eq!(preferred(&german, "de").as_deref(), Some("de_AT_frami"));
 }
 
 #[test]
