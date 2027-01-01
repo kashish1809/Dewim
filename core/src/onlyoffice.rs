@@ -6,7 +6,11 @@ use crate::{desktop_app as app, Json, Res};
 /// packages, onlyoffice-bin (AUR and CachyOS, made from the .deb) and Snap; the
 /// second is an alias in some builds; the last is Flatpak's.
 const NAMES: &[&str] = &["onlyoffice-desktopeditors", "desktopeditors", "org.onlyoffice.desktopeditors"];
-const MISSING: &str = "ONLYOFFICE isn't installed. Install it with: paru -S onlyoffice-bin";
+const MISSING: &str = if cfg!(windows) {
+    "ONLYOFFICE isn't installed. Install it with: winget install ONLYOFFICE.DesktopEditors"
+} else {
+    "ONLYOFFICE isn't installed. Install it with: paru -S onlyoffice-bin"
+};
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
     match cmd {

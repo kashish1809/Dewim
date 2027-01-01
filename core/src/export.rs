@@ -7,7 +7,7 @@
 //! the PDF in trusted folders only, as no filter can stop a formula from
 //! reading files. Elsewhere, and without LaTeX, LibreOffice makes it.
 
-use crate::{desktop_app, files, office, os, results, tool, trust, Json, Res};
+use crate::{desktop_app, files, latex, office, os, results, tool, trust, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -16,6 +16,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+mod font_files;
 mod fonts;
 mod notebook;
 
@@ -23,7 +24,11 @@ const JOB: &str = "export";
 /// Pandoc's Markdown, moved towards what the preview shows.
 const MARKDOWN: &str = "markdown+lists_without_preceding_blankline-blank_before_header-blank_before_blockquote+autolink_bare_uris-simple_tables-multiline_tables-markdown_in_html_blocks";
 const MAX_IMAGE: u64 = 100 * 1024 * 1024;
-const NEED_LATEX: &str = "sudo pacman -S --needed texlive-xetex texlive-latexrecommended texlive-fontsrecommended";
+const NEED_LATEX: &str = if cfg!(windows) {
+    "winget install MiKTeX.MiKTeX"
+} else {
+    "sudo pacman -S --needed texlive-xetex texlive-latexrecommended texlive-fontsrecommended"
+};
 
 /// Front matter that Word and HTML files use. The rest could name files or carry code.
 const META: &[&str] = &[
@@ -79,7 +84,7 @@ fn export(a: &Json) -> Res {
         return Err(format!("unknown format {format}"));
     }
     if !to.is_absolute() || !to.parent().is_some_and(Path::is_dir) {
-        return Err(format!("There is no folder {}.", to.parent().unwrap_or(to).display()));
+        return Err(format!("There is no folder {}.", os::path_text(to.parent().unwrap_or(to))));
     }
     if to.is_dir() || to.extension().is_none_or(|e| !e.eq_ignore_ascii_case(format)) {
         return Err(format!("The file name must end in .{format}."));
@@ -89,17 +94,17 @@ fn export(a: &Json) -> Res {
     }
 
     let root = a.get("root").as_str().and_then(|r| os::canonicalize(r).ok());
-    let trusted = path.parent().is_some_and(|d| trust::is_trusted(&d.to_string_lossy()));
+    let trusted = path.parent().is_some_and(|d| trust::is_trusted(&os::path_text(d)));
     let stem = to.file_stem().unwrap_or_default().to_string_lossy();
     let (data, notes) = make(path, a.str_arg("text")?, format, &stem, a.get("code").as_bool() != Some(false), root, trusted)?;
     save(&data, to, overwrite)?;
-    Ok(obj! { "path" => to.to_string_lossy().into_owned(), "notes" => notes })
+    Ok(obj! { "path" => os::path_text(to), "notes" => notes })
 }
 
 /// The document as a file of that format, and what the user should know about it.
 /// `code`: whether to keep the code of a notebook.
 fn make(path: &Path, text: &str, format: &str, stem: &str, code: bool, root: Option<PathBuf>, trusted: bool) -> Result<(Vec<u8>, Vec<String>), String> {
-    let pandoc = desktop_app::find(&["pandoc"]).ok_or("Pandoc isn't installed. Install it with: sudo pacman -S --needed pandoc-cli")?;
+    let pandoc = desktop_app::find(&["pandoc"]).ok_or_else(|| format!("Pandoc isn't installed. Install it with: {}", os::install("pandoc-cli", "JohnMacFarlane.Pandoc")))?;
     let dir = path.parent().and_then(|d| os::canonicalize(d).ok()).ok_or("The document's folder doesn't exist.")?;
     let notebook = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"));
     let results = if notebook { None } else { results::find(&dir, root.as_deref()) };
@@ -127,7 +132,7 @@ fn private_folder() -> Result<PathBuf, String> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = env::temp_dir().join(format!("dewim-export-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     // Fails if the name is taken, so nobody else can own it.
-    os::new_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    os::new_private_dir(&dir).map_err(|e| format!("{}: {e}", os::path_text(&dir)))?;
     Ok(dir)
 }
 
@@ -136,10 +141,10 @@ fn save(data: &[u8], to: &Path, overwrite: bool) -> Result<(), String> {
         return files::write_atomic(to, data);
     }
     // Made only now, so a file that appeared meanwhile is still safe.
-    let mut file = fs::File::options().write(true).create_new(true).open(to).map_err(|e| format!("Couldn't save {}: {e}", to.display()))?;
+    let mut file = fs::File::options().write(true).create_new(true).open(to).map_err(|e| format!("Couldn't save {}: {e}", os::path_text(to)))?;
     std::io::Write::write_all(&mut file, data).map_err(|e| {
         let _ = fs::remove_file(to);
-        format!("Couldn't save {}: {e}", to.display())
+        format!("Couldn't save {}: {e}", os::path_text(to))
     })
 }
 
@@ -329,6 +334,25 @@ fn is_pointer(csl: &str) -> bool {
         v.get(1..)?.split(v.chars().next()?).next().map(|v| v.contains('&'))
     };
     csl.contains("independent-parent") || csl.contains("<!DOCTYPE") || csl.split("rel").skip(1).any(|after| value(after) == Some(true))
+}
+
+/// What a document asks for, as a path, with its folder in front. None for a place on another
+/// computer or a device, unless the document is there: Windows signs in there as soon as someone looks.
+fn beside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let path = dir.join(name);
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let prefix = |p: &Path| match p.components().next() {
+            Some(Component::Prefix(p)) => Some(p.as_os_str().to_ascii_lowercase().to_string_lossy().replace('/', r"\")),
+            _ => None,
+        };
+        let local = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
+        if !local && prefix(&path) != prefix(dir) {
+            return None;
+        }
+    }
+    Some(path)
 }
 
 fn percent_decoded(s: &str) -> String {
@@ -578,18 +602,20 @@ impl Export {
             return self.picture_data(data.unwrap_or_default(), attr, alt, "image", target);
         }
         let words = plain(&alt);
-        if scheme(url).is_some() || url.starts_with("//") {
+        // C:/a.png is a file on Windows.
+        let drive = cfg!(windows) && Path::new(url).is_absolute() && scheme(url).is_some_and(|s| s.len() == 1);
+        if scheme(url).is_some() && !drive || url.starts_with("//") {
             self.notes.insert("Images on the web aren't downloaded, so the document links to them.".into());
             let label = format!("Image: {}", if words.is_empty() { url } else { &words });
             let web = scheme(url).is_none_or(|s| s == "http" || s == "https");
             return Ok(vec![if web { el("Link", vec![no_attr(), Json::Arr(vec![el("Str", label)]), vec![url, ""].into()]) } else { el("Str", label) }]);
         }
-        let exact = self.dir.join(url);
-        let path = if exact.is_file() { exact } else { self.dir.join(percent_decoded(url.split(['?', '#']).next().unwrap_or(url))) };
-        let allowed = os::canonicalize(&path).ok().filter(|p| self.trusted || p.starts_with(&self.base));
+        let exact = beside(&self.dir, url).filter(|p| p.is_file());
+        let path = exact.or_else(|| beside(&self.dir, &percent_decoded(url.split(['?', '#']).next().unwrap_or(url))));
+        let allowed = path.as_ref().and_then(|p| os::canonicalize(p).ok()).filter(|p| self.trusted || p.starts_with(&self.base));
         match allowed {
             Some(path) => self.picture(&path, attr, alt, url, target),
-            None if path.is_file() => {
+            None if path.is_none_or(|p| p.is_file()) => {
                 self.notes.insert("Images outside this folder were left out, because the folder isn't trusted.".into());
                 Ok(vec![strong(format!("[Image outside this folder: {url}]"))])
             }
@@ -625,20 +651,26 @@ impl Export {
         } else {
             let to = if kind == "svg" && target == Target::Latex { "pdf" } else { "png" };
             let made = self.tmp.join(format!("image-{}-made.{to}", self.images));
-            let (names, package): (&[&str], _) = match kind {
-                "svg" => (&["rsvg-convert"], "librsvg"),
-                "pdf" => (&["pdftocairo"], "poppler"),
-                _ => (&["magick", "convert"], "imagemagick"),
+            let (names, package, id): (&[&str], _, _) = match kind {
+                "svg" => (&["rsvg-convert"], "librsvg", ""),
+                "pdf" => (&["pdftocairo"], "poppler", "oschwartz10612.Poppler"),
+                // Windows has a convert.exe of its own, for disks.
+                _ if cfg!(windows) => (&["magick"], "imagemagick", "ImageMagick.ImageMagick"),
+                _ => (&["magick", "convert"], "imagemagick", ""),
             };
             let Some(program) = desktop_app::find(names) else {
-                self.notes.insert(format!("Some images need another program. Install it with: sudo pacman -S --needed {package}"));
+                self.notes.insert(if cfg!(windows) && id.is_empty() {
+                    format!("Some images need the program {}, which comes with {package}.", names[0])
+                } else {
+                    format!("Some images need another program. Install it with: {}", os::install(package, id))
+                });
                 return Ok(vec![strong(format!("[This image needs {package}: {name}]"))]);
             };
             let mut cmd = os::command(program);
             match kind {
                 "svg" => cmd.args(["-f", to, "-z", if to == "png" { "2" } else { "1" }, "-o"]).arg(&made).arg(&file),
                 "pdf" => cmd.args(["-png", "-singlefile", "-r", "192"]).arg(&file).arg(made.with_extension("")),
-                _ => cmd.arg(format!("{kind}:{}[0]", file.display())).arg(format!("png:{}", made.display())),
+                _ => cmd.arg(format!("{kind}:{}[0]", os::path_text(&file))).arg(format!("png:{}", os::path_text(&made))),
             };
             let done = self.run(&mut cmd, 60);
             if done.as_ref().is_err_and(|e| e == tool::STOPPED) {
@@ -715,7 +747,7 @@ impl Export {
         // Not in the sandbox: distributions keep Pandoc's own templates in files, which it couldn't
         // read then. Nothing in the document names a file any more.
         let mut cmd = self.pandoc();
-        cmd.args(["-f", "json", "-t", format, "--standalone", "--mathml", "--highlight-style=tango", "-o", file]).args(&args).arg("doc.json");
+        cmd.args(["-f", "json", "-t", format, "--standalone", "--mathml", "--highlight-style=tango", "--eol=lf", "-o", file]).args(&args).arg("doc.json");
         self.run(&mut cmd, 120).map_err(|e| if e == tool::STOPPED { e } else { format!("Pandoc couldn't write this document. {e}") })?;
         Ok(self.tmp.join(file))
     }
@@ -742,7 +774,7 @@ impl Export {
             return Ok(args);
         }
         if let Some(path) = style.first().and_then(|name| self.own_file(name)) {
-            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", os::path_text(&path)))?;
             if is_pointer(&text) {
                 self.notes.insert("The citation style only points to another one on the web, so the usual style was used.".into());
             } else {
@@ -756,7 +788,7 @@ impl Export {
 
     /// A file that the front matter names, if it may be read.
     fn own_file(&mut self, name: &str) -> Option<PathBuf> {
-        let path = os::canonicalize(self.dir.join(name)).ok().filter(|p| p.is_file() && (self.trusted || p.starts_with(&self.base)));
+        let path = beside(&self.dir, name).and_then(|p| os::canonicalize(p).ok()).filter(|p| p.is_file() && (self.trusted || p.starts_with(&self.base)));
         if path.is_none() {
             self.notes.insert(format!("{name}, named at the top of the document, can't be used."));
         }
@@ -766,7 +798,7 @@ impl Export {
     // ---------- PDF ----------
 
     fn pdf(&mut self, mut doc: Json, stem: &str) -> Result<PathBuf, String> {
-        let latex = desktop_app::find(&["xelatex"]);
+        let latex = latex::program("xelatex");
         let why = if !self.trusted {
             "LibreOffice made this PDF, because LaTeX only runs in folders you trust.".to_string()
         } else if let Some(xelatex) = latex {
@@ -790,7 +822,7 @@ impl Export {
         let pdf = office::to_pdf(&docx, &self.tmp.join("pdf"), JOB).map_err(|e| {
             if e.contains("is not installed") {
                 let why = why.replace("LibreOffice made this PDF. ", "").replace("LibreOffice made this PDF, because ", "");
-                format!("{why}\nLibreOffice can make PDFs too: sudo pacman -S --needed libreoffice-fresh")
+                format!("{why}\nLibreOffice can make PDFs too: {}", os::install("libreoffice-fresh", "TheDocumentFoundation.LibreOffice"))
             } else {
                 e
             }
@@ -802,7 +834,7 @@ impl Export {
     fn latex(&mut self, doc: Json, xelatex: &Path, stem: &str) -> Result<PathBuf, String> {
         let tex = self.write(doc, Target::Latex, stem)?;
         let text = fs::read_to_string(&tex).map_err(|e| e.to_string())?;
-        if text.chars().any(fonts::needs_shaping) && desktop_app::find(&["soffice"]).is_some() {
+        if text.chars().any(fonts::needs_shaping) && office::soffice().is_some() {
             return Err("LaTeX needs a set-up of its own for one of the scripts in this text.".into());
         }
         let (head, body) = text.split_once("\\begin{document}").ok_or("Pandoc wrote no LaTeX document.")?;
@@ -813,10 +845,11 @@ impl Export {
         let pdf = tex.with_extension("pdf");
         let mut log = String::new();
         for _ in 0..4 {
-            let mut cmd = os::command(xelatex);
-            cmd.args(["-interaction=nonstopmode", "-no-shell-escape", "doc.tex"])
+            let mut cmd = latex::command(xelatex);
+            let between = if cfg!(windows) { ';' } else { ':' };
+            cmd.args(["-interaction=nonstopmode", "-no-shell-escape"]).args(latex::long_lines(xelatex)).arg("doc.tex")
                 // Files that raw LaTeX in the document asks for are beside the document.
-                .env("TEXINPUTS", format!(".:{}:", self.dir.display()))
+                .env("TEXINPUTS", format!(".{between}{}{between}", os::path_text(&self.dir)))
                 .env("max_print_line", "10000");
             let done = self.run(&mut cmd, 180);
             log = fs::read(tex.with_extension("log")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -844,7 +877,11 @@ impl Export {
         let missing: BTreeSet<char> = missing.filter(|c| !fonts::invisible(*c)).collect();
         if !missing.is_empty() {
             let list: String = missing.iter().take(20).map(|c| format!(" {c}")).collect();
-            self.notes.insert(format!("No installed font that LaTeX can use has:{list}. The noto-fonts and ttf-dejavu packages have many symbols."));
+            self.notes.insert(format!("No installed font that LaTeX can use has:{list}. {}", if cfg!(windows) {
+                "Google's Noto fonts have many symbols."
+            } else {
+                "The noto-fonts and ttf-dejavu packages have many symbols."
+            }));
         }
         Ok(pdf)
     }

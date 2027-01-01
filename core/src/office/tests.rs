@@ -15,14 +15,28 @@ fn setup() -> PathBuf {
 }
 
 #[test]
+fn folders_as_addresses() {
+    #[cfg(unix)]
+    assert_eq!(address(Path::new("/home/me/é a:b")), "file:///home/me/%C3%A9%20a%3Ab");
+    #[cfg(windows)]
+    {
+        assert_eq!(address(Path::new(r"C:\Users\é b")), "file:///C:/Users/%C3%A9%20b");
+        assert_eq!(address(Path::new("//server/share/x")), "file://server/share/x");
+        // Windows has this one everywhere.
+        assert!(registered(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\nothing like this").is_none());
+        assert!(registered(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WORDPAD.EXE").is_none_or(|p| p.is_absolute()));
+    }
+}
+
+#[test]
 fn converts_and_caches() {
-    if !on_path("soffice") {
+    if soffice().is_none() {
         return;
     }
     let dir = setup();
     let file = dir.join("-t é.rtf");
     fs::write(&file, r"{\rtf1\ansi Hello from Dewim}").unwrap();
-    let arg = obj! { "path" => file.to_string_lossy().into_owned() };
+    let arg = obj! { "path" => os::path_text(&file) };
     let out = handle("preview", &arg).unwrap();
     let pdf = PathBuf::from(out.get("pdf").as_str().unwrap());
     assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF"));

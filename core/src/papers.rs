@@ -42,7 +42,7 @@ fn paths(a: &Json) -> Vec<PathBuf> {
 }
 
 fn text(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    os::path_text(p)
 }
 
 /// A file's text in the editor, if it is open there, or else on disk.
@@ -73,7 +73,7 @@ fn get(host: &str, path: &str, accept: &str) -> Result<(u16, String), String> {
             .args(["--write-out", "\n%{http_code} %{redirect_url}", "--url", &format!("{base}{path}")]);
         let out = tool::run(&mut curl, JOB, 25).map_err(|e| {
             if e.contains("is not installed") {
-                "curl isn't installed. Install it with: sudo pacman -S --needed curl".into()
+                format!("curl isn't installed. Install it with: {}", os::install("curl", "cURL.cURL"))
             } else if e == tool::STOPPED {
                 e
             } else {
@@ -445,13 +445,13 @@ fn add(a: &Json) -> Res {
     let bibs = paths(a);
     let file = bibs.first().ok_or("missing argument 'bibs'")?;
     if file.extension().is_none_or(|e| !e.eq_ignore_ascii_case("bib")) {
-        return Err(format!("Dewim can only add papers to .bib files, not to {}.", file.display()));
+        return Err(format!("Dewim can only add papers to .bib files, not to {}.", text(file)));
     }
     let open = a.get("open");
     let old = match read(file, open) {
         Some(old) => old,
         None if a.get("create").as_bool() == Some(true) => String::new(),
-        None => return Err(format!("{} doesn't exist.", file.display())),
+        None => return Err(format!("{} doesn't exist.", text(file))),
     };
     let p = a.get("paper");
     let mut new = Entry { kind: p.str_arg("kind")?.to_owned(), key: p.get("key").as_str().unwrap_or("").to_owned(), fields: vec![] };

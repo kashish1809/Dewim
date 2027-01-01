@@ -1,8 +1,9 @@
 //! LaTeX: build with latexmk, read the log, and SyncTeX jumps in both directions.
 
-use crate::{os::{self, Start}, Json, Res};
+use crate::{os::{self, Start}, tool::Group, Json, Res};
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsString,
     fs,
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
@@ -13,7 +14,8 @@ use std::{
 };
 
 struct Running {
-    pid: u32,
+    /// latexmk and all it started, such as pdflatex.
+    group: Group,
     cancelled: bool,
 }
 
@@ -49,9 +51,58 @@ pub fn shutdown() {
     let _ = cancel(None);
 }
 
+/// A program of TeX Live or MiKTeX, in PATH or, on Windows, where they are installed: a Dewim that
+/// was open during that doesn't know the new PATH yet.
+pub(crate) fn program(name: &str) -> Option<PathBuf> {
+    let found = os::find(name);
+    #[cfg(windows)]
+    let found = found.or_else(|| {
+        let base = |variable: &str| std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute());
+        let mut dirs: Vec<PathBuf> = base("LOCALAPPDATA").map(|b| b.join("Programs")).into_iter().chain(base("ProgramFiles"))
+            .map(|b| b.join("MiKTeX/miktex/bin/x64")).collect();
+        let mut years: Vec<PathBuf> = fs::read_dir("C:/texlive").into_iter().flatten().flatten().map(|e| e.path()).collect();
+        years.sort();
+        dirs.extend(years.iter().rev().map(|y| y.join("bin/windows")));
+        os::find_in(name, &dirs)
+    });
+    found
+}
+
+/// To run such a program. On Windows the others beside it may be missing from PATH, and it needs them.
+pub(crate) fn command(program: &Path) -> Command {
+    let mut c = os::command(program);
+    if let (true, Some(dir)) = (cfg!(windows), program.parent().filter(|d| d.is_absolute())) {
+        let mut dirs = os::search_path();
+        dirs.insert(0, dir.to_owned());
+        if let Ok(path) = std::env::join_paths(dirs) {
+            c.env("PATH", path);
+        }
+    }
+    c
+}
+
+/// The same by name. A script, which MiKTeX leaves to a Perl that it doesn't have, says what is missing.
+fn script(name: &str) -> Result<Command, String> {
+    let Some(path) = program(name).filter(|_| cfg!(windows)) else { return Ok(os::command(name)) };
+    if is_miktex(&path) && os::find("perl").is_none() {
+        return Err(format!("MiKTeX's {name} needs Perl, which isn't installed. Install it with: {} and start Dewim again.", os::install("perl", "StrawberryPerl.StrawberryPerl")));
+    }
+    Ok(command(&path))
+}
+
+/// TeX wraps the lines of its log at 79 columns, unless the variable max_print_line says otherwise.
+/// MiKTeX has an option for that instead, which others don't know.
+pub(crate) fn long_lines(program: &Path) -> Option<&'static str> {
+    is_miktex(program).then_some("--max-print-line=10000")
+}
+
+fn is_miktex(program: &Path) -> bool {
+    cfg!(windows) && program.iter().any(|d| d.eq_ignore_ascii_case("miktex"))
+}
+
 fn start_error(prog: &str, package: &str, e: std::io::Error) -> String {
     if e.kind() == ErrorKind::NotFound {
-        format!("{prog} is not installed. Install it with: sudo pacman -S {package}")
+        format!("{prog} is not installed. Install it with: {}", os::install(package, "MiKTeX.MiKTeX"))
     } else {
         format!("Could not start {prog}: {e}")
     }
@@ -60,8 +111,8 @@ fn start_error(prog: &str, package: &str, e: std::io::Error) -> String {
 /// latexmk in the document's folder. It would run any Perl in a latexmkrc of
 /// that folder, so opening a stranger's project could run code: only the
 /// user's own rc file is read.
-fn latexmk(root: &Path) -> Command {
-    let mut c = os::command("latexmk");
+fn latexmk(root: &Path) -> Result<Command, String> {
+    let mut c = script("latexmk")?;
     c.arg("-norc");
     if let Some(home) = os::home() {
         let rc = [home.join(".config/latexmk/latexmkrc"), home.join(".latexmkrc")];
@@ -70,12 +121,14 @@ fn latexmk(root: &Path) -> Command {
         }
     }
     c.current_dir(root.parent().unwrap_or(Path::new("/"))).stdin(Stdio::null());
-    c
+    Ok(c)
 }
 
 /// "./name.tex", so a name starting with "-" is not read as an option.
-fn dot_name(root: &Path) -> PathBuf {
-    Path::new(".").join(root.file_name().unwrap_or_default())
+fn dot_name(root: &Path) -> OsString {
+    let mut name = OsString::from("./"); // TeX wants this slash on Windows too
+    name.push(root.file_name().unwrap_or_default());
+    name
 }
 
 fn build(path: &str, engine: &str) -> Res {
@@ -86,11 +139,11 @@ fn build(path: &str, engine: &str) -> Res {
         _ => return Err(format!("unknown LaTeX engine {engine}")),
     };
     let root = find_root(Path::new(path))?;
-    let mut cmd = latexmk(&root);
+    let mut cmd = latexmk(&root)?;
     cmd.args([engine, "-interaction=nonstopmode", "-file-line-error", "-synctex=1"])
-        .arg("-latexoption=-no-shell-escape")
-        .arg(dot_name(&root))
-        // Otherwise TeX wraps log lines at 79 columns.
+        .arg("-latexoption=-no-shell-escape");
+    let long = long_lines(Path::new(cmd.get_program())).map(|o| format!("-latexoption={o}"));
+    cmd.args(long).arg(dot_name(&root))
         .env("max_print_line", "10000")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -102,7 +155,7 @@ fn build(path: &str, engine: &str) -> Res {
             return Err("This document is already being built.".into());
         }
         let child = cmd.spawn().map_err(|e| start_error("latexmk", "texlive-binextra", e))?;
-        running.insert(root.clone(), Running { pid: child.id(), cancelled: false });
+        running.insert(root.clone(), Running { group: Group::of(&child), cancelled: false });
         child
     };
     let stderr = child.stderr.take().map(|s| thread::spawn(move || read_all(s)));
@@ -165,7 +218,7 @@ fn read_all(mut r: impl Read) -> String {
 }
 
 fn text(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    os::path_text(p)
 }
 
 fn tail(s: &str, max: usize) -> &str {
@@ -182,7 +235,7 @@ fn cancel(path: Option<&str>) -> Res {
     let mut stopped = 0;
     for (_, r) in builds().iter_mut().filter(|(k, _)| root.as_ref().is_none_or(|r| r == *k)) {
         r.cancelled = true;
-        os::kill_tree(r.pid); // the whole group, so pdflatex stops with latexmk
+        r.group.kill();
         stopped += 1;
     }
     Ok(stopped.into())
@@ -221,7 +274,7 @@ fn clean(path: &str) -> Res {
 // ---------- Main document ----------
 
 pub(crate) fn find_root(path: &Path) -> Result<PathBuf, String> {
-    let start = os::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let start = os::canonicalize(path).map_err(|e| format!("{}: {e}", text(path)))?;
     let mut file = start.clone();
     let mut seen = HashSet::new();
     while seen.insert(file.clone()) {
@@ -231,7 +284,7 @@ pub(crate) fn find_root(path: &Path) -> Result<PathBuf, String> {
             let p = dir.join(root);
             return os::canonicalize(&p)
                 .or_else(|_| os::canonicalize(with_tex(&p)))
-                .map_err(|_| format!("The main document {root}, named in {}, does not exist.", file.display()));
+                .map_err(|_| format!("The main document {root}, named in {}, does not exist.", text(&file)));
         }
         if has_class(&src) {
             return Ok(file);
@@ -342,6 +395,11 @@ struct Problem {
 }
 
 fn parse_log(log: &str, root: &Path) -> Vec<Problem> {
+    read_log(log, root, cfg!(windows))
+}
+
+/// `bare`: whether names may start with a letter: MiKTeX writes "(main.tex" for "(./main.tex", and "(C:\\…".
+fn read_log(log: &str, root: &Path, bare: bool) -> Vec<Problem> {
     let dir = root.parent().unwrap_or(Path::new("/"));
     let mut out: Vec<Problem> = vec![];
     let mut open: Vec<Option<PathBuf>> = vec![]; // files TeX has open, one entry per "("
@@ -356,7 +414,7 @@ fn parse_log(log: &str, root: &Path) -> Vec<Problem> {
                     message = format!("Undefined control sequence: {}", at[i..].trim());
                 }
             }
-            out.push(Problem { error: true, file: clean_path(&dir.join(file)), line: n, message });
+            out.push(Problem { error: true, file: real(&dir.join(file)), line: n, message });
         } else if let Some(msg) = line.strip_prefix("! ") {
             let n = skip_context(&mut lines).map_or(1, |(n, _)| n);
             // "==> Fatal error" only repeats that an earlier error stopped TeX.
@@ -385,7 +443,7 @@ fn parse_log(log: &str, root: &Path) -> Vec<Problem> {
                 lines.next();
             }
         } else {
-            track_files(line, dir, &mut open);
+            track_files(line, dir, bare, &mut open);
         }
     }
     let mut seen = HashSet::new();
@@ -404,7 +462,7 @@ fn parse_blg(blg: &str, root: &Path) -> Vec<Problem> {
     for line in blg.lines() {
         let named = line.strip_prefix("Database file #").and_then(|l| l.split_once(": ")).map(|(_, f)| f);
         if let Some(f) = named.or_else(|| line.split_once("data source '").and_then(|(_, f)| f.split('\'').next())) {
-            bibs.push(clean_path(&dir.join(f.trim())));
+            bibs.push(real(&dir.join(f.trim())));
         } else if let Some(((_, level), msg)) = line.split_once(" - ").and_then(|(head, msg)| Some((head.split_once("> ")?, msg))) {
             // Biber: "[70] Utils.pm:410> WARN - text"
             if level == "WARN" || level == "ERROR" {
@@ -419,7 +477,7 @@ fn parse_blg(blg: &str, root: &Path) -> Vec<Problem> {
         } else if let Some((msg, place)) = line.split_once("--line ") {
             // "text---line 5 of file refs.bib", or the place on a line of its own after the text.
             let Some((n, file)) = place.split_once(" of file ") else { continue };
-            let (n, file) = (n.parse().unwrap_or(1), clean_path(&dir.join(file.trim())));
+            let (n, file) = (n.parse().unwrap_or(1), real(&dir.join(file.trim())));
             let msg = msg.trim_end_matches('-');
             if !msg.is_empty() {
                 out.push(Problem { error: true, file, line: n, message: msg.to_string() });
@@ -493,7 +551,7 @@ fn number_after(s: &str, key: &str) -> Option<u32> {
 }
 
 /// TeX prints "(file" when it opens a file and ")" when it closes it.
-fn track_files(line: &str, dir: &Path, open: &mut Vec<Option<PathBuf>>) {
+fn track_files(line: &str, dir: &Path, bare: bool, open: &mut Vec<Option<PathBuf>>) {
     let mut i = 0;
     while let Some(j) = line[i..].find(['(', ')']) {
         i += j + 1;
@@ -503,10 +561,14 @@ fn track_files(line: &str, dir: &Path, open: &mut Vec<Option<PathBuf>>) {
         }
         let rest = &line[i..];
         // Names may contain spaces and brackets, so try each possible end.
-        let found = rest.starts_with(['.', '/', '"']).then(|| {
+        let marked = rest.starts_with(['.', '/', '"']);
+        // On Windows a path that starts like this is on another computer, and looking there takes long.
+        let far = bare && (rest.starts_with("//") || rest.starts_with(r"\\"));
+        let found = (!far && (marked || bare)).then(|| {
             rest.char_indices().map(|(k, c)| (k, " )(\"".contains(c))).chain([(rest.len(), true)]).filter(|&(k, end)| end && k > 0).find_map(|(k, _)| {
-                let p = dir.join(rest[..k].trim_matches('"'));
-                p.is_file().then(|| (k, clean_path(&p)))
+                let name = rest[..k].trim_matches('"');
+                let p = dir.join(name);
+                ((marked || name.contains('.')) && p.is_file()).then(|| (k, real(&p)))
             })
         }).flatten();
         if let Some((k, _)) = &found {
@@ -514,6 +576,13 @@ fn track_files(line: &str, dir: &Path, open: &mut Vec<Option<PathBuf>>) {
         }
         open.push(found.map(|(_, p)| p));
     }
+}
+
+/// A file that another program names. Windows finds it also by other capital letters, which the
+/// page would take for another file.
+fn real(p: &Path) -> PathBuf {
+    let p = clean_path(p);
+    if cfg!(windows) { os::canonicalize(&p).unwrap_or(p) } else { p }
 }
 
 /// Drops "." and resolves ".." in "/dir/./a.tex".
@@ -534,7 +603,7 @@ fn clean_path(p: &Path) -> PathBuf {
 /// Words in the whole document that `path` belongs to.
 fn word_count(path: &str) -> Res {
     let root = find_root(Path::new(path))?;
-    let mut child = os::command("texcount")
+    let mut child = script("texcount")?
         .args(["-inc", "-total", "-q", "-utf8"])
         .arg(dot_name(&root))
         .current_dir(root.parent().unwrap_or(Path::new("/")))
@@ -575,7 +644,7 @@ fn synctex(mode: &str, args: &[(&str, String)], pdf: &Path) -> Result<String, St
     if !["synctex.gz", "synctex"].iter().any(|e| pdf.with_extension(e).is_file()) {
         return Err("There is no SyncTeX data for this PDF. Build the document first.".into());
     }
-    let mut c = os::command("synctex");
+    let mut c = program("synctex").filter(|_| cfg!(windows)).map_or_else(|| os::command("synctex"), |p| command(&p));
     c.arg(mode).stdin(Stdio::null()).current_dir(pdf.parent().unwrap_or(Path::new("/")));
     for (flag, value) in args {
         c.arg(flag).arg(value);
@@ -592,7 +661,7 @@ fn field<'a>(out: &'a str, key: &str) -> Option<&'a str> {
 fn forward(tex: &str, line: i64, col: i64, pdf: &str) -> Res {
     let abs = |p: &str| os::canonicalize(p).map_err(|e| format!("{p}: {e}"));
     let (tex, pdf) = (abs(tex)?, abs(pdf)?);
-    let out = synctex("view", &[("-i", format!("{line}:{col}:{}", tex.display())), ("-o", text(&pdf))], &pdf)?;
+    let out = synctex("view", &[("-i", format!("{line}:{col}:{}", text(&tex))), ("-o", text(&pdf))], &pdf)?;
     let num = |k| field(&out, k).and_then(|v| v.parse::<f64>().ok());
     match (num("Page"), num("h"), num("v"), num("W"), num("H")) {
         // "v" is the bottom of the box, measured from the top of the page.
@@ -605,10 +674,10 @@ fn forward(tex: &str, line: i64, col: i64, pdf: &str) -> Res {
 
 fn inverse(pdf: &str, page: i64, x: f64, y: f64) -> Res {
     let pdf = os::canonicalize(pdf).map_err(|e| format!("{pdf}: {e}"))?;
-    let out = synctex("edit", &[("-o", format!("{page}:{x:.2}:{y:.2}:{}", pdf.display()))], &pdf)?;
+    let out = synctex("edit", &[("-o", format!("{page}:{x:.2}:{y:.2}:{}", text(&pdf)))], &pdf)?;
     match (field(&out, "Input"), field(&out, "Line").and_then(|l| l.parse::<i64>().ok())) {
         (Some(file), Some(line)) => {
-            let file = clean_path(&pdf.parent().unwrap_or(Path::new("/")).join(file));
+            let file = real(&pdf.parent().unwrap_or(Path::new("/")).join(file));
             Ok(obj! { "file" => text(&file), "line" => line.max(1) })
         }
         _ => Err("This place in the PDF has no matching source line.".into()),
@@ -679,6 +748,32 @@ mod tests {
 
         clean(&text(&part)).unwrap();
         assert!(!d.join("my paper.aux").exists() && d.join("my paper.pdf").exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn knows_which_file_a_log_is_about() {
+        let d = project("log", &[("my main.tex", ""), ("parts/one.tex", ""), ("size10.clo", "")]);
+        let warn = "LaTeX Warning: Reference `x' on page 1 undefined on input line 7.\n";
+        for (main, one, bare) in [("./my main.tex", "./parts/one.tex", false), ("./my main.tex", "./parts/one.tex", true), ("my main.tex", "parts/one.tex", true)] {
+            let clo = d.join("size10.clo");
+            let log = format!("**./my main.tex\n({main}\nLaTeX2e <2026-06-01> (see 1.2) (\"{}\"\nFile: size10.clo (size option)\n)\n({one} (//host/a.tex)\n{warn}) [1]\n{warn})\n", text(&clo));
+            let found: Vec<_> = read_log(&log, &d.join("my main.tex"), bare).into_iter().map(|p| (text(&p.file), p.line)).collect();
+            assert_eq!(found, [(text(&d.join("parts/one.tex")), 7), (text(&d.join("my main.tex")), 7)], "{log}");
+        }
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What TeX Live and MiKTeX write on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn reads_logs_with_the_paths_of_windows() {
+        let d = project("windows", &[("main.tex", ""), ("Parts/One.tex", "")]);
+        let native = text(&d).replace('/', "\\");
+        let log = format!("({native}\\main.tex\n(parts\\one.tex\nLaTeX Warning: Citation `a' undefined on input line 3.\n)\n{native}\\parts\\one.tex:12: Undefined control sequence.\nl.12 \\nope\n\n)\n");
+        let found: Vec<_> = parse_log(&log, &d.join("main.tex")).into_iter().map(|p| (p.error, text(&p.file), p.line)).collect();
+        let one = text(&d.join("Parts/One.tex"));
+        assert_eq!(found, [(true, one.clone(), 12), (false, one, 3)]);
         fs::remove_dir_all(d).unwrap();
     }
 

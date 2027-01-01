@@ -199,7 +199,7 @@ fn finds_the_files_of_a_document() {
     let files = |name: &str, open: Json| {
         let r = bibliographies(&d.join(name), &open).unwrap();
         let bibs: Vec<_> = r.get("bibs").as_arr().unwrap().iter().map(|b| {
-            let path = Path::new(b.get("path").as_str().unwrap()).strip_prefix(&d).unwrap().display().to_string();
+            let path = Path::new(b.get("path").as_str().unwrap()).strip_prefix(&d).map(text).unwrap();
             path + if b.get("exists").as_bool().unwrap() { "" } else { "?" }
         }).collect();
         let edits: Vec<_> = r.get("edits").as_arr().unwrap().iter().map(|e| format!("{}: {}", e.get("line"), e.get("text").as_str().unwrap())).collect();

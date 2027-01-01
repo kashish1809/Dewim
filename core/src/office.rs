@@ -2,7 +2,7 @@
 //! Editing happens in the ONLYOFFICE desktop app (see onlyoffice.rs), and the
 //! view follows the file when it is saved there.
 
-use crate::{files, os, tool, Json, Res};
+use crate::{desktop_app, files, os, tool, Json, Res};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -25,16 +25,56 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(test)]
-fn on_path(prog: &str) -> bool {
-    os::find(prog).is_some()
-}
-
-
 fn home(var: &str, fallback: &str) -> Result<PathBuf, String> {
-    Ok(os::folder(var, fallback).ok_or("HOME is not set")?.join("dewim"))
+    os::own_folder(var, fallback).ok_or("HOME is not set".into())
 }
 
+/// LibreOffice's program. On Windows its installer leaves PATH alone, but notes the folder.
+pub(crate) fn soffice() -> Option<PathBuf> {
+    let found = desktop_app::find(&["soffice"]);
+    #[cfg(windows)]
+    let found = found.or_else(|| os::find_in("soffice.com", &[registered(r"SOFTWARE\LibreOffice\UNO\InstallPath")?]));
+    found
+}
+
+/// The text that a program's installer left in the registry, for this user or for all.
+#[cfg(windows)]
+fn registered(key: &str) -> Option<PathBuf> {
+    use std::{ffi::{c_void, OsString}, os::windows::ffi::OsStringExt, ptr};
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(root: *mut c_void, key: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
+    }
+    const USER: u32 = 0x8000_0001;
+    const MACHINE: u32 = 0x8000_0002;
+    const TEXT: u32 = 2; // RRF_RT_REG_SZ
+    let key: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    [USER, MACHINE].into_iter().find_map(|root| {
+        let mut data = [0u16; 1024];
+        let mut size = size_of_val(&data) as u32;
+        // These two roots are fixed numbers, which Windows extends with their sign.
+        let root = root as i32 as isize as *mut c_void;
+        // SAFETY: `key` ends in a zero and a null value asks for the key's own. `data` has room for
+        // `size` bytes, and both live until the call returns.
+        let failed = unsafe { RegGetValueW(root, key.as_ptr(), ptr::null(), TEXT, ptr::null_mut(), data.as_mut_ptr().cast(), &mut size) };
+        let text = data.split(|u| *u == 0).next().filter(|t| failed == 0 && !t.is_empty())?;
+        Some(PathBuf::from(OsString::from_wide(text))).filter(|p| p.is_absolute())
+    })
+}
+
+/// A folder as an address: file:///home/me or file:///C:/Users/me.
+fn address(path: &Path) -> String {
+    let text = if cfg!(windows) { os::path_text(path).into_bytes() } else { path.as_os_str().as_encoded_bytes().to_vec() };
+    let drive = cfg!(windows) && text.get(1) == Some(&b':');
+    let share = cfg!(windows) && text.starts_with(b"//"); // the other computer's name follows
+    let start = if drive { "file:///" } else if share { "file:" } else { "file://" };
+    let rest = text.iter().enumerate().map(|(i, b)| match b {
+        b'/' | b'.' | b'-' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => (*b as char).to_string(),
+        b':' if drive && i == 1 => ":".into(),
+        b => format!("%{b:02X}"),
+    });
+    start.to_owned() + &rest.collect::<String>()
+}
 
 fn ext(p: &Path) -> String {
     p.extension().unwrap_or_default().to_string_lossy().to_lowercase()
@@ -56,7 +96,7 @@ fn preview(path: &str) -> Res {
     let dir = home("XDG_CACHE_HOME", ".cache")?.join("office");
     let name = crypto::hex(&crypto::sha256(path.as_os_str().as_encoded_bytes())[..12]);
     let pdf = dir.join(format!("{name}-{}.pdf", files::mtime(&path).unwrap_or(0)));
-    let done = obj! { "pdf" => pdf.to_string_lossy().into_owned() };
+    let done = obj! { "pdf" => os::path_text(&pdf) };
     let _one = lock(&CONVERT);
     if pdf.is_file() {
         return Ok(done);
@@ -86,22 +126,19 @@ fn convert(doc: &Path, out: &Path, job: &'static str) -> Result<PathBuf, String>
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let profile = home("XDG_CACHE_HOME", ".cache")?.join("office/profile");
     fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
-    let profile: String = profile.as_os_str().as_encoded_bytes().iter().map(|b| match b {
-        b'/' | b'.' | b'-' | b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => (*b as char).to_string(),
-        b => format!("%{b:02X}"),
-    }).collect();
+    let program = if cfg!(windows) { soffice() } else { None };
     let res = tool::run(
-        os::command("soffice")
-            .arg(format!("-env:UserInstallation=file://{profile}"))
+        os::command(program.unwrap_or("soffice".into()))
+            .arg(format!("-env:UserInstallation={}", address(&profile)))
             .args(["--headless", "--norestore", "--convert-to", "pdf", "--outdir"])
-            .arg(out)
-            .arg(doc), // absolute, so never taken for an option
+            .arg(desktop_app::native(out))
+            .arg(desktop_app::native(doc)), // absolute, so never taken for an option
         job,
         120,
     );
     let made = fs::read_dir(out).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| ext(p) == "pdf"));
     match (res, made) {
-        (Err(e), _) if e.contains("is not installed") => Err("LibreOffice is not installed. Run: sudo pacman -S libreoffice-fresh".into()),
+        (Err(e), _) if e.contains("is not installed") => Err(format!("LibreOffice is not installed. Run: {}", os::install("libreoffice-fresh", "TheDocumentFoundation.LibreOffice"))),
         (Err(e), _) => Err(format!("LibreOffice could not convert this document. {e}")),
         // It also reports success when it couldn't read the file.
         (Ok(_), None) => Err("LibreOffice could not read this document.".into()),

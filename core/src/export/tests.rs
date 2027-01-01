@@ -103,18 +103,24 @@ fn a_strange_document_reaches_nothing() {
     let d = folder("strange");
     fs::write(d.join("secret.txt"), "TOPSECRET").unwrap();
     fs::write(d.join("secret.png"), from_base64(PNG).unwrap()).unwrap();
-    std::os::unix::fs::symlink(d.join("secret.png"), d.join("doc/link.png")).unwrap();
+    let link = |to: &str| {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.join("secret.png"), d.join(to)).unwrap();
+        #[cfg(windows)] // where only some users may make links
+        let _ = std::os::windows::fs::symlink_file(d.join("secret.png"), d.join(to));
+    };
+    link("doc/link.png");
     fs::create_dir(d.join("doc/results")).unwrap();
-    std::os::unix::fs::symlink(d.join("secret.png"), d.join("doc/results/f.png")).unwrap();
+    link("doc/results/f.png");
     fs::write(d.join("doc/results/dewim.json"), r#"{"f": {"type": "figure", "files": ["f.png"]}}"#).unwrap();
-    let secret = d.join("secret.txt").display().to_string();
+    let secret = os::path_text(&d.join("secret.txt"));
     fs::write(d.join("doc/bad.bib"), format!("@article{{k, title={{\\input{{{secret}}} \\include{{{secret}}}}}, author={{A}}, year=2020}}")).unwrap();
     let text = format!("---\ntitle: x\nbibliography: bad.bib\ncsl: {secret}\ncss: {secret}\ntemplate: {secret}\ninclude-before: {secret}\nheader-includes: |\n  \\input{{{secret}}}\n---\n\n\
         \\input{{{secret}}} $\\input{{{secret}}}$ [@k] \\immediate\\write18{{touch {0}/ran}} $\\directlua{{os.execute('touch {0}/ran')}}$\n\n\
         ![a](../secret.png) ![b](link.png) ![c]({0}/secret.png) ![d](file://{secret}) ![e]({secret})\n\n\
         <iframe src=\"{secret}\"></iframe>\n\n<table><tr><td><iframe src=\"{secret}\"></iframe><script>alert(1)</script>cell</td></tr></table>\n\n<object data=\"{secret}\"></object>\n\n\
         {{{{f}}}} [click](javascript:alert(1)) [click](&#1;javascript:alert(1)) <a href=\"javascript:alert(2)\" onclick=\"alert(3)\">raw</a> [span]{{onclick=alert(4) style=\"background:url(http://x)\"}}\n\n\
-        # Head {{onmouseover=alert(5)}}\n\n```{{=html}}\n<script>alert(6)</script>\n```\n\n```{{=openxml}}\n<w:p/>\n```\n\n```{{.include file=\"{secret}\"}}\n```\n", d.display());
+        # Head {{onmouseover=alert(5)}}\n\n```{{=html}}\n<script>alert(6)</script>\n```\n\n```{{=openxml}}\n<w:p/>\n```\n\n```{{.include file=\"{secret}\"}}\n```\n", os::path_text(&d));
     let file = d.join("doc/x.md");
     let mut all = vec![];
     for format in ["html", "docx", "pdf"] {
@@ -139,7 +145,13 @@ fn a_strange_document_reaches_nothing() {
     }
     assert_eq!((scheme("my notes: a.md"), scheme("a/b:c")), (None, None));
     // In a trusted folder the same images are fine.
-    assert!(html(&file, "![b](link.png)", true).0.contains("data:image/png"));
+    assert!(html(&file, "![b](../secret.png)", true).0.contains("data:image/png"));
+    #[cfg(windows)]
+    {
+        let native = os::path_text(&d.join("secret.png")).replace('/', "%5C");
+        let (page, notes) = html(&file, &format!("![a]({}) ![b]({native})", os::path_text(&d.join("secret.png")).replace(' ', "%20")), true);
+        assert_eq!(page.matches("data:image/png").count(), 2, "{page} {notes:?}");
+    }
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -187,7 +199,7 @@ fn never_replaces_a_file_without_asking() {
     let run = |to: &Path, overwrite: bool| {
         handle("run", &obj! { "path" => from.to_str(), "to" => to.to_str(), "text" => "# é", "format" => "html", "overwrite" => overwrite })
     };
-    assert_eq!(run(&to, false).unwrap().get("path").as_str(), to.to_str());
+    assert_eq!(run(&to, false).unwrap().get("path").as_str(), Some(&*os::path_text(&to)));
     fs::write(&to, "mine").unwrap();
     assert_eq!(run(&to, false).unwrap(), obj! { "exists" => true });
     assert_eq!(fs::read_to_string(&to).unwrap(), "mine");
@@ -229,6 +241,23 @@ fn a_deep_document_cannot_take_the_app_down() {
     let (page, _) = html(&file, &format!("{}*x*{} <b>y</b>", "<b>".repeat(20000), "</b>".repeat(20000)), false);
     assert!(page.contains("<strong><strong>") && page.contains("<em>x</em>") && page.contains("<strong>y</strong>"));
     fs::remove_dir_all(d).unwrap();
+}
+
+/// Windows would sign in on that computer, and so tell it who the user is.
+#[test]
+fn other_computers_are_not_asked() {
+    let here = env::temp_dir();
+    assert_eq!(beside(&here, "a/b.png"), Some(here.join("a/b.png")));
+    #[cfg(windows)]
+    {
+        for name in ["//host/share/a.png", r"\\host\share\a.png", r"\\?\UNC\host\share\a.png", r"\\.\pipe\a"] {
+            assert_eq!(beside(&here, name), None, "{name}");
+            assert_eq!(beside(Path::new("//other/share/doc"), name), None, "{name}");
+        }
+        assert!(beside(Path::new(r"\\HOST\share\doc"), "//host/share/a.png").is_some());
+        assert!(beside(Path::new("//host/share/doc"), "../a.png").is_some());
+        assert!(beside(&here, "D:/a.png").is_some() && beside(&here, r"\a.png").is_some());
+    }
 }
 
 #[test]
