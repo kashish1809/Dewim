@@ -30,6 +30,23 @@ jobs:
         shell: bash
         working-directory: core
 
+  page:
+    name: Page with the real backend
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true  # GitPilot, in vendor/gitpilot
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: choco install neovim ripgrep pandoc --no-progress -y
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      # Chocolatey's Neovim is in Program Files, where Dewim looks for it too.
+      - run: npm test
+
   window:
     name: Window
     runs-on: windows-latest
