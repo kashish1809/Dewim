@@ -71,7 +71,7 @@ pub fn run(run: &Run, dir: &Path, items: Items) -> Result<(), String> {
     let all: Vec<Test> = walk(dir).iter().filter(|f| f.to_string_lossy().ends_with("_test.go") && module(dir, f).is_some_and(|m| m == dir)).flat_map(|f| tests(f)).collect();
     let mut packages: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (file, names) in items.iter().flatten() {
-        let folder = file.parent().and_then(|d| d.strip_prefix(dir).ok()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = file.parent().and_then(|d| d.strip_prefix(dir).ok()).map(os::path_text).unwrap_or_default();
         let list = packages.entry(if folder.is_empty() { ".".into() } else { format!("./{folder}") }).or_default();
         if names.is_empty() {
             list.extend(all.iter().filter(|t| t.file == *file).map(|t| pattern(&t.names)));

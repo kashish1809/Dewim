@@ -3,7 +3,8 @@ unittest if not. Needs only the standard library.
 
 What to do comes as JSON on standard input, or as an argument while debugging:
 {"do": "find" | "run", "files": [...], "items": [[file, [name, ...]], ...] | null}.
-What it finds goes as lines of JSON to the pipe DEWIM_TEST_FD (see core/src/testing.rs).
+What it finds goes as lines of JSON to the pipe DEWIM_TEST_FD, or on Windows to the file
+with this name (see core/src/testing.rs).
 """
 
 import inspect  # and what it loads, before the project's folder is searched for modules
@@ -295,8 +296,13 @@ def main():
     if len(sys.argv) > 1:
         channel, ask = None, json.loads(sys.argv[1])
     else:
-        channel = os.fdopen(int(os.environ.pop("DEWIM_TEST_FD")), "w", encoding="utf-8")
+        where = os.environ.pop("DEWIM_TEST_FD")
+        channel = os.fdopen(int(where), "w", encoding="utf-8") if where.isdigit() else open(where, "a", encoding="utf-8")
         ask = json.loads(sys.stdin.buffer.read())
+    if os.name == "nt":  # Dewim writes paths with /, and Python compares them as text
+        for key in ("files", "only"):
+            ask[key] = [os.path.normpath(file) for file in ask.get(key) or []]
+        ask["items"] = ask.get("items") and [[os.path.normpath(file), names] for file, names in ask["items"]]
     # As with "python -m": the project's folder comes first.
     if HERE not in sys.path:
         sys.path.insert(0, HERE)

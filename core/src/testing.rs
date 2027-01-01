@@ -8,13 +8,13 @@ mod python;
 mod rust;
 mod source;
 
-use crate::{files, os::{self, Start}, trust, Json, Res};
+use crate::{files, os::{self, Start}, tool, trust, Json, Res};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{self, RecvTimeoutError},
@@ -85,12 +85,6 @@ struct Run {
 static RUN: Mutex<Option<Arc<Run>>> = Mutex::new(None);
 /// Process groups that are looking for tests.
 static FINDING: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
-
-#[cfg(unix)]
-extern "C" {
-    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
-    fn waitid(kind: i32, id: u32, info: *mut [u64; 16], options: i32) -> i32;
-}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -175,7 +169,7 @@ fn root(a: &Json) -> Result<PathBuf, String> {
 }
 
 fn suite_json(s: &Suite) -> Json {
-    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let text = os::path_text;
     let tests: Vec<Json> = s.tests.iter().map(|t| obj! { "file" => text(&t.file), "names" => t.names.clone(), "line" => t.line, "group" => t.group }).collect();
     let broken: Vec<Json> = s.broken.iter().map(|(f, why, line)| obj! { "file" => text(f), "message" => why.as_str(), "line" => *line }).collect();
     obj! { "runner" => s.runner, "dir" => text(&s.dir), "tests" => tests, "broken" => broken, "problem" => s.problem.clone() }
@@ -327,9 +321,9 @@ impl Run {
 
     fn outcome(&self, o: Outcome) {
         crate::emit("test-result", &obj! {
-            "run" => self.id, "file" => o.file.to_string_lossy().into_owned(), "names" => o.names, "line" => o.line, "state" => o.state,
+            "run" => self.id, "file" => os::path_text(&o.file), "names" => o.names, "line" => o.line, "state" => o.state,
             "ms" => o.ms, "message" => cut(plain(&o.message).trim_end()),
-            "at" => o.at.map(|(path, line)| obj! { "path" => path.to_string_lossy().into_owned(), "line" => line }),
+            "at" => o.at.map(|(path, line)| obj! { "path" => os::path_text(&path), "line" => line }),
         });
     }
 
@@ -392,36 +386,129 @@ fn look(cmd: &mut Command, input: &str) -> Result<(Option<i32>, String, Vec<Json
     Ok((code, out, notes))
 }
 
-#[cfg(not(unix))]
-fn program(cmd: &mut Command, _: &str, _: Option<Duration>, _: &dyn Fn(Option<i32>), _: &mut dyn FnMut(Said)) -> Result<Option<i32>, String> {
-    Err(format!("{} can't be run for tests on this system yet.", cmd_name(cmd)))
-}
-
-/// Runs `cmd` in a process group of its own. Standard output and errors come as one
-/// stream, in the order they were written. The helper's messages come through a pipe
-/// whose number is in DEWIM_TEST_FD, so that nothing a test prints can be taken for one.
-/// `set` is told the group while it can be signalled.
+/// Where the messages of Dewim's helper come out, and what keeps that open. What a test prints
+/// goes elsewhere, so nothing in it can be taken for a message. This is a pipe, whose number is
+/// in DEWIM_TEST_FD.
 #[cfg(unix)]
-fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn(Option<i32>), said: &mut dyn FnMut(Said)) -> Result<Option<i32>, String> {
-    let broken = |e: std::io::Error| format!("Couldn't start {}: {e}", cmd_name(cmd));
-    let (out, out_end) = std::io::pipe().map_err(broken)?;
-    let (notes, notes_end) = std::io::pipe().map_err(broken)?;
-    let fd = std::os::fd::AsRawFd::as_raw_fd(&notes_end);
-    let name = cmd_name(cmd);
-    cmd.stdin(Stdio::piped()).stdout(out_end.try_clone().map_err(|e| e.to_string())?).stderr(out_end).own_group()
-        .env("DEWIM_TEST_FD", fd.to_string()).env("NO_COLOR", "1").env_remove("FORCE_COLOR");
+fn notes(cmd: &mut Command) -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    extern "C" {
+        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+    }
+    let (notes, end) = std::io::pipe()?;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&end);
+    cmd.env("DEWIM_TEST_FD", fd.to_string());
     // Safe: fcntl may be called between fork and exec. It keeps this one pipe open in the program.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(cmd, move || if fcntl(fd, 2, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
     }
+    Ok((notes, end))
+}
+
+/// On Windows, Node can't open a pipe by a number that another program gives it. There it is a
+/// file, whose path is in DEWIM_TEST_FD: the helper adds to it, and it is read as it grows.
+#[cfg(windows)]
+fn notes(cmd: &mut Command) -> std::io::Result<(Growing, mpsc::Sender<()>)> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let path = std::env::temp_dir().join(format!("dewim-tests-{}-{}.jsonl", std::process::id(), NEXT.fetch_add(1, SeqCst)));
+        match fs::File::options().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => {
+                cmd.env("DEWIM_TEST_FD", &path);
+                let (end, open) = mpsc::channel();
+                return Ok((Growing { file, path, open }, end));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// A file that another program adds to. It ends when nothing can add to it any more, which is
+/// when the other side of `open` is gone.
+#[cfg(windows)]
+struct Growing {
+    file: fs::File,
+    path: PathBuf,
+    open: mpsc::Receiver<()>,
+}
+
+#[cfg(windows)]
+impl Read for Growing {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let n = self.file.read(into)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            if self.open.recv_timeout(Duration::from_millis(20)) == Err(RecvTimeoutError::Disconnected) {
+                return self.file.read(into); // what came since the last look
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Growing {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Something that waits until the program has ended, and leaves its number its own, so that
+/// this still means its group.
+#[cfg(unix)]
+fn end_of(child: &Child) -> std::io::Result<impl FnOnce() + Send> {
+    extern "C" {
+        fn waitid(kind: i32, id: u32, info: *mut [u64; 16], options: i32) -> i32;
+    }
+    let pid = child.id();
+    // Safe: `info` is bigger than a siginfo_t. WEXITED | WNOWAIT leaves the program unreaped.
+    Ok(move || while unsafe { waitid(1, pid, &mut [0; 16], 4 | 0x0100_0000) } != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {})
+}
+
+/// On Windows the number stays as long as there is a handle, such as the one in `child`.
+#[cfg(windows)]
+fn end_of(child: &Child) -> std::io::Result<impl FnOnce() + Send> {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+    }
+    let process = child.as_handle().try_clone_to_owned()?;
+    Ok(move || {
+        // SAFETY: the closure owns the handle, so it is open. 0xffffffff waits without a limit.
+        unsafe { WaitForSingleObject(process.as_raw_handle(), u32::MAX) };
+    })
+}
+
+/// Runs `cmd` in a process group of its own. Standard output and errors come as one
+/// stream, in the order they were written, and the helper's messages on their own.
+/// `set` is told the group while it can be signalled.
+fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn(Option<i32>), said: &mut dyn FnMut(Said)) -> Result<Option<i32>, String> {
+    let name = cmd_name(cmd);
+    let broken = |e: std::io::Error| format!("Couldn't start {name}: {e}");
+    let (out, out_end) = std::io::pipe().map_err(broken)?;
+    let (notes, notes_end) = notes(cmd).map_err(broken)?;
+    cmd.stdin(Stdio::piped()).stdout(out_end.try_clone().map_err(|e| e.to_string())?).stderr(out_end).own_group()
+        .env("NO_COLOR", "1").env_remove("FORCE_COLOR");
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => format!("{name} isn't installed."),
         _ => format!("Couldn't start {name}: {e}"),
     })?;
+    let group = tool::Group::of(&child);
     // Our copies of its ends, or the pipes would never close.
+    #[cfg(unix)]
     drop(notes_end);
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     let pid = child.id() as i32;
+    let wait = match end_of(&child) {
+        Ok(wait) => wait,
+        Err(e) => {
+            group.kill();
+            let _ = child.wait();
+            return Err(broken(e));
+        }
+    };
     set(Some(pid));
 
     if let Some(mut stdin) = child.stdin.take() {
@@ -434,11 +521,11 @@ fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn
     thread::spawn(move || lines(notes, |l| Json::parse(&l).map_or(true, |n| tx.send(Said::Note(n)).is_ok())));
     let (ended, end) = mpsc::channel();
     thread::spawn(move || {
-        // Safe: `info` is bigger than a siginfo_t. WEXITED | WNOWAIT leaves the program
-        // unreaped, so that its number still means its group.
-        while unsafe { waitid(1, pid as u32, &mut [0; 16], 4 | 0x0100_0000) } != 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
+        wait();
         // What it left running would keep the pipes open.
-        os::kill_tree(pid as u32);
+        group.kill();
+        #[cfg(windows)]
+        drop(notes_end);
         let _ = ended.send(());
     });
 
@@ -471,14 +558,17 @@ fn program(cmd: &mut Command, input: &str, limit: Option<Duration>, set: &dyn Fn
     if late {
         return Err(format!("{name} took longer than {} seconds to list the tests, so it was stopped.", FIND_LIMIT.as_secs()));
     }
-    Ok(status.code())
+    // Windows has no signals: a program that crashed has the number of an error as its exit code.
+    Ok(status.code().filter(|c| !cfg!(windows) || *c as u32 >> 28 != 0xC))
 }
 
 fn cmd_name(cmd: &Command) -> String {
-    Path::new(cmd.get_program()).file_name().unwrap_or_default().to_string_lossy().into_owned()
+    let path = Path::new(cmd.get_program());
+    let name = if cfg!(windows) { path.file_stem() } else { path.file_name() };
+    name.unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Lines with their ends. One that never ends comes in pieces.
+/// Lines with their ends, which are always \n. One that never ends comes in pieces.
 fn lines(from: impl Read, mut each: impl FnMut(String) -> bool) {
     let mut from = BufReader::new(from);
     let mut line = Vec::new();
@@ -486,6 +576,10 @@ fn lines(from: impl Read, mut each: impl FnMut(String) -> bool) {
         line.clear();
         match (&mut from).take(MAX_LINE as u64).read_until(b'\n', &mut line) {
             Ok(n) if n > 0 => {
+                if cfg!(windows) && line.ends_with(b"\r\n") {
+                    line.truncate(line.len() - 2);
+                    line.push(b'\n');
+                }
                 if !each(String::from_utf8_lossy(&line).into_owned()) {
                     return;
                 }
@@ -551,7 +645,7 @@ mod tests {
     fn listed(root: &Path, only: Option<&Path>) -> Vec<String> {
         find(root, only).iter().flat_map(|s| {
             assert_eq!(s.problem, None);
-            let name = |f: &Path| f.strip_prefix(root).unwrap().display().to_string();
+            let name = |f: &Path| os::path_text(f.strip_prefix(root).unwrap());
             let tests = s.tests.iter().map(move |t| format!("{} > {}:{}{}", name(&t.file), t.names.join(" > "), t.line.unwrap_or(0), if t.group { "+" } else { "" }));
             tests.chain(s.broken.iter().map(move |(f, why, line)| format!("{} broken:{} {why}", name(f), line.unwrap_or(0)))).collect::<Vec<_>>()
         }).collect()
@@ -581,7 +675,7 @@ mod tests {
                 output += e.get("text").as_str().unwrap();
                 continue;
             }
-            let short = |p: &Json| p.as_str().unwrap().replace(&format!("{}/", root.display()), "");
+            let short = |p: &Json| p.as_str().unwrap().replace(&format!("{}/", os::path_text(root)), "");
             let names: Vec<&str> = e.get("names").as_arr().unwrap().iter().filter_map(Json::as_str).collect();
             let key = [&[&*short(e.get("file"))], &names[..]].concat().join(" > ");
             let mut text = format!(" = {}", e.get("state").as_str().unwrap());
@@ -635,16 +729,18 @@ class SetUp(unittest.TestCase):
         pass
 "#;
 
+    const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
     fn python(dir: &Path, pytest: bool) -> bool {
-        if missing("python3") {
+        if missing(PYTHON) {
             return false;
         }
         if !pytest {
             // An environment of its own, without pytest.
-            let made = os::command("python3").args(["-m", "venv", "--without-pip"]).arg(dir.join(".venv")).status();
+            let made = os::command(PYTHON).args(["-m", "venv", "--without-pip"]).arg(dir.join(".venv")).status();
             return made.is_ok_and(|s| s.success());
         }
-        os::command("python3").args(["-c", "import pytest"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        os::command(PYTHON).args(["-c", "import pytest"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     }
 
     #[test]
@@ -654,12 +750,13 @@ class SetUp(unittest.TestCase):
             return eprintln!("skipped: python3 -m venv doesn't work");
         }
         let all = listed(&dir, None);
+        let init = dir.join("pkg/__init__.py").to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR); // as Python writes it
         assert_eq!(strs(&all), [
             "test_app.py > T:3+", "test_app.py > T > test_é:4",
             "tests/test_math.py > Math:3+", "tests/test_math.py > Math > test_add:4", "tests/test_math.py > Math > test_known:15",
             "tests/test_math.py > Math > test_later:11", "tests/test_math.py > Math > test_parts:18", "tests/test_math.py > Math > test_wrong:7",
             "tests/test_math.py > SetUp:23+", "tests/test_math.py > SetUp > test_a:28",
-            "pkg/test_in.py broken:2 ImportError: cannot import name 'nothing_here' from 'pkg' (DIR/pkg/__init__.py)".replace("DIR", dir.to_str().unwrap()).as_str(),
+            "pkg/test_in.py broken:2 ImportError: cannot import name 'nothing_here' from 'pkg' (INIT)".replace("INIT", &init).as_str(),
         ]);
         let (results, problem, output) = ran(&dir, None);
         assert_eq!(problem, "");
@@ -797,7 +894,7 @@ def helper():
         assert!(results.is_empty() && problem.contains("mismatched types"), "{problem}");
         fs::write(dir.join("b-b/tests/it.rs"), "#[test]\nfn aborts() { std::process::abort() }\n").unwrap();
         let (_, problem, _) = ran(&dir, Some(&[("b-b/tests/it.rs", &[])]));
-        assert!(problem.contains("crashed") && problem.contains("SIGABRT"), "{problem}");
+        assert!(problem.contains("crashed") && problem.contains(if cfg!(windows) { "0xc0000409" } else { "SIGABRT" }), "{problem}");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -816,7 +913,8 @@ def helper():
         assert_eq!(strs(&listed(&dir, None)), ["a_test.go > TestParts:10", "a_test.go > TestLater:20", "a_test.go > Example:27", "bad/c_test.go > TestNope:5", "sub/b_test.go > TestPanics:5"]);
         let (results, problem, output) = ran(&dir, None);
         assert_eq!(problem, "", "{output}");
-        let has = |line: &str| assert!(results.iter().any(|r| r.starts_with(line)), "{line}\n{results:#?}\n{output}");
+        // The compiler may write its paths with the other slash.
+        let has = |line: &str| assert!(results.iter().any(|r| r.replace('\\', "/").starts_with(line)), "{line}\n{results:#?}\n{output}");
         has("a_test.go > TestParts > one = passed");
         has("a_test.go > TestParts > a_b_(c) = failed a_test.go:14: bad a b (c) @ a_test.go:14");
         has("a_test.go > TestLater = skipped a_test.go:20: not yet");
@@ -913,9 +1011,28 @@ const s = "test('string', () => {})";
         let run = Run { id: 2, group: Mutex::new(None), stopped: AtomicBool::new(false), shown: Mutex::new(0) };
         let mut n = 0;
         let mut cmd = os::command("sh");
-        cmd.args(["-c", "head -c 3000000 /dev/zero | tr '\\0' x; printf 'é'; exit 3"]);
+        cmd.args(["-c", "head -c 3000000 /dev/zero | tr '\\0' x; printf '\\303\\251'; exit 3"]);
         assert_eq!(run.program(&mut cmd, "", false, |s| if let Said::Line(l) = s { n += l.len() }).unwrap(), Some(3));
         assert_eq!(n, 3_000_002);
         assert!(run.program(&mut os::command("/no/such-program"), "", false, |_| {}).unwrap_err().contains("such-program isn't installed"));
+    }
+
+    #[test]
+    fn messages_are_only_what_the_helper_says() {
+        let run = Run { id: 3, group: Mutex::new(None), stopped: AtomicBool::new(false), shown: Mutex::new(0) };
+        // DEWIM_TEST_FD is a number, or on Windows a file.
+        let script = r#"echo "$DEWIM_TEST_FD"
+case $DEWIM_TEST_FD in *[!0-9]*) exec 9>>"$DEWIM_TEST_FD";; *) exec 9>"/proc/self/fd/$DEWIM_TEST_FD";; esac
+echo '{"n":0}'
+for n in 1 2 3; do printf '{"n":' >&9; sleep 0.1; printf "$n}\n" >&9; done
+echo '{"n":0}' >&2"#;
+        let (mut notes, mut text) = (vec![], String::new());
+        let code = run.program(os::command("sh").args(["-c", script]), "", false, |s| match s {
+            Said::Note(n) => notes.push(n.get("n").as_i64().unwrap()),
+            Said::Line(l) => text += &l,
+        });
+        let (place, rest) = text.split_once('\n').unwrap();
+        assert_eq!((code, notes, rest), (Ok(Some(0)), vec![1, 2, 3], "{\"n\":0}\n{\"n\":0}\n"));
+        assert!(!Path::new(place).exists());
     }
 }

@@ -3,7 +3,6 @@
 
 use crate::os;
 use super::*;
-use crate::jupyter;
 
 pub const HELPER: &str = include_str!("python.py");
 /// Without the empty path, a token.py in the project isn't taken for the one the helper needs.
@@ -26,7 +25,7 @@ fn project(root: &Path, file: &Path) -> PathBuf {
 }
 
 fn command(dir: &Path) -> Command {
-    let mut cmd = os::command(jupyter::find_python(&dir.join("x.py")));
+    let mut cmd = os::command(crate::run::python(&dir.join("x.py")));
     cmd.args(["-c", BOOT, HELPER]).current_dir(dir).env("PYTHONIOENCODING", "utf-8").env("PYTHONUNBUFFERED", "1");
     cmd
 }
@@ -59,7 +58,7 @@ pub fn find(root: &Path, files: &[PathBuf], only: Option<&Path>) -> Vec<Suite> {
         }
     }
     projects.into_iter().map(|(dir, files)| {
-        let files: Vec<Json> = files.iter().map(|f| f.to_string_lossy().into_owned().into()).collect();
+        let files: Vec<Json> = files.iter().map(|f| os::path_text(f).into()).collect();
         let mut ask = obj! { "do" => "find", "files" => files.clone() };
         if let (Json::Obj(m), true) = (&mut ask, only.is_some()) {
             m.insert("only".into(), files.into());
@@ -86,14 +85,14 @@ pub fn find(root: &Path, files: &[PathBuf], only: Option<&Path>) -> Vec<Suite> {
                     suite.problem = Some(format!("Python couldn't list the tests:\n{}", tail(&out)));
                 }
             }
-            Err(e) => suite.problem = Some(if e.ends_with("isn't installed.") { "Python 3 was not found. Install it with: sudo pacman -S python".into() } else { e }),
+            Err(e) => suite.problem = Some(if e.ends_with("isn't installed.") { format!("Python 3 was not found. Install it with: {}", os::install("python", "Python.Python.3.13")) } else { e }),
         }
         suite
     }).collect()
 }
 
 pub fn run(run: &Run, root: &Path, dir: &Path, items: Items) -> Result<(), String> {
-    let text = |p: &Path| Json::from(p.to_string_lossy().into_owned());
+    let text = |p: &Path| Json::from(os::path_text(p));
     let all: Vec<Json> = walk(dir).iter().filter(|f| is_test(f) && project(root, f) == dir).map(|f| text(f)).collect();
     let items = items.map_or(Json::Null, |list| list.into_iter().map(|(f, n)| Json::Arr(vec![text(&f), n.into()])).collect::<Vec<_>>().into());
     let ask = obj! { "do" => "run", "files" => all, "items" => items };

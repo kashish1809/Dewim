@@ -341,8 +341,8 @@ pub fn run(run: &Run, root: &Path, runner: &str, dir: &Path, items: Items) -> Re
             }
         }
     }
-    if !whole.is_empty() {
-        commands.insert(0, (whole, vec![]));
+    for files in runs(whole, runner).into_iter().rev() {
+        commands.insert(0, (files, vec![]));
     }
     for (files, names) in commands {
         if run.stopped.load(SeqCst) {
@@ -356,6 +356,24 @@ pub fn run(run: &Run, root: &Path, runner: &str, dir: &Path, items: Items) -> Re
         }
     }
     Ok(())
+}
+
+/// Files that fit in one command line together. On Windows many files take more than one run:
+/// a command line has 32,767 characters there, and 8,191 for a script such as vitest.cmd.
+fn runs(files: Vec<PathBuf>, runner: &str) -> Vec<Vec<PathBuf>> {
+    let room = if !cfg!(windows) { usize::MAX } else if runner == "node" { 24_000 } else { 6_000 };
+    let mut out: Vec<Vec<PathBuf>> = Vec::new();
+    let mut left = 0;
+    for file in files {
+        let size = file.as_os_str().len() + 3; // a space and quotes
+        if out.is_empty() || left < size {
+            out.push(vec![]);
+            left = room;
+        }
+        left = left.saturating_sub(size);
+        out.last_mut().unwrap().push(file);
+    }
+    out
 }
 
 fn kind(runner: &str) -> &'static str {
@@ -383,7 +401,7 @@ fn node_options(dir: &Path) -> Vec<String> {
 
 /// Node takes file names as patterns, so that [id].test.js would match nothing.
 fn literal(path: &Path) -> String {
-    path.to_string_lossy().chars().map(|c| if "[]*?{}".contains(c) { format!("[{c}]") } else { c.to_string() }).collect()
+    os::path_text(path).chars().map(|c| if "[]*?{}".contains(c) { format!("[{c}]") } else { c.to_string() }).collect()
 }
 
 fn node(run: &Run, dir: &Path, files: &[PathBuf], only: Option<&str>, found: &BTreeMap<PathBuf, Vec<Found>>) -> Result<(), String> {
@@ -451,7 +469,7 @@ fn stack_place(stack: &str, file: &Path, real: &Path, dir: &Path) -> Option<(Pat
     let places: Vec<(PathBuf, i64)> = stack.lines().filter_map(|l| {
         let l = l.trim().trim_end_matches(')');
         let l = l.rsplit_once('(').map_or(l, |(_, p)| p).trim_start_matches("at ").trim_start_matches("async ");
-        let l = l.strip_prefix("file://").unwrap_or(l);
+        let l = l.strip_prefix(if cfg!(windows) { "file:///" } else { "file://" }).unwrap_or(l);
         // path:line:column, or path:line above a syntax error
         let mut parts = l.rsplitn(3, ':');
         let (last, middle, first) = (parts.next()?, parts.next()?, parts.next());
@@ -481,8 +499,10 @@ fn percent(text: &str) -> String {
 
 /// Vitest and Jest write the same kind of report when they are done.
 fn other(run: &Run, root: &Path, runner: &str, dir: &Path, files: &[PathBuf], only: Option<&str>, names: &[&[String]], found: &BTreeMap<PathBuf, Vec<Found>>) -> Result<(), String> {
-    let program = dir.ancestors().take_while(|d| d.starts_with(root)).map(|d| d.join("node_modules/.bin").join(runner)).find(|p| p.is_file());
-    let program = program.ok_or_else(|| format!("{runner} isn't installed in {}. Install the project's packages first, for example with: npm install", dir.display()))?;
+    // On Windows the one without an ending is a script for sh.
+    let installed = |bin: PathBuf| if cfg!(windows) { os::find_in(runner, &[bin]) } else { Some(bin.join(runner)).filter(|p| p.is_file()) };
+    let program = dir.ancestors().take_while(|d| d.starts_with(root)).find_map(|d| installed(d.join("node_modules/.bin")));
+    let program = program.ok_or_else(|| format!("{runner} isn't installed in {}. Install the project's packages first, for example with: npm install", os::path_text(dir)))?;
     let report = std::env::temp_dir().join(format!("dewim-tests-{}-{}.json", std::process::id(), run.id));
     let _ = fs::remove_file(&report);
     let mut cmd = os::command(program);
@@ -491,7 +511,7 @@ fn other(run: &Run, root: &Path, runner: &str, dir: &Path, files: &[PathBuf], on
         "vitest" => cmd.args(["run", "--includeTaskLocation", "--reporter=default", "--reporter=json"]).arg(format!("--outputFile.json={}", report.display())),
         _ => cmd.args(["--json", "--testLocationInResults"]).arg(format!("--outputFile={}", report.display())).arg("--runTestsByPath"),
     };
-    cmd.args(files);
+    cmd.args(files.iter().map(|f| os::path_text(f)));
     if let Some(only) = only {
         cmd.arg(format!("--testNamePattern={only}"));
     }
@@ -630,10 +650,30 @@ xit(`plain ${"$"}`, () => {});
         assert_eq!(report_outcomes(&json, real, dir, &found, &picked).len(), 4); // without "1 + 2"
     }
 
+    #[cfg(unix)]
+    fn stand_in(bin: &Path, tool: &str) {
+        let program = bin.join(tool);
+        fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\nfor a; do case $a in --outputFile*=*) out=${a#*=};; esac; done\n[ -e quiet ] || printf '{\"testResults\":[{\"name\":\"%s\",\"assertionResults\":[{\"ancestorTitles\":[],\"title\":\"two\",\"status\":\"passed\"}]}]}' \"$PWD/src/a.test.ts\" > \"$out\"\n[ ! -e quiet ] || echo 'Cannot find config'\nexit 1\n").unwrap();
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    /// As npm makes them: one script for sh, which Windows can't start, and one for cmd.
+    #[cfg(windows)]
+    fn stand_in(bin: &Path, tool: &str) {
+        fs::write(bin.join(tool), "#!/bin/sh\nexit 9\n").unwrap();
+        fs::write(bin.join(format!("{tool}.cmd")), format!("@ECHO off\r\nnode \"%~dp0\\{tool}.cjs\" %*\r\n")).unwrap();
+        fs::write(bin.join(format!("{tool}.cjs")), r#"const fs = require("fs"), args = process.argv.slice(2);
+fs.writeFileSync("args", args.join("\n") + "\n");
+const out = args.find((a) => a.startsWith("--outputFile")).replace(/^.*?=/, "");
+if (fs.existsSync("quiet")) console.log("Cannot find config");
+else fs.writeFileSync(out, JSON.stringify({ testResults: [{ name: process.cwd() + "/src/a.test.ts", assertionResults: [{ ancestorTitles: [], title: "two", status: "passed" }] }] }));
+process.exitCode = 1;
+"#).unwrap();
+    }
+
     /// Stand-ins for the programs, as neither is installed where this was written.
     #[test]
     fn asks_jest_and_vitest_for_a_report() {
-        use std::os::unix::fs::PermissionsExt;
         for tool in ["jest", "vitest"] {
             let dir = std::env::temp_dir().join(format!("dewim {tool}-{}", std::process::id()));
             fs::create_dir_all(dir.join("web/src")).unwrap();
@@ -650,9 +690,7 @@ xit(`plain ${"$"}`, () => {});
                 super::run(&run, &dir, tool, &dir.join("web"), Some(vec![(dir.join("web/src/a.test.ts"), vec!["two".into()])]))
             };
             assert!(go(77).unwrap_err().contains("npm install"));
-            let program = dir.join("node_modules/.bin").join(tool);
-            fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > args\nfor a; do case $a in --outputFile*=*) out=${a#*=};; esac; done\n[ -e quiet ] || printf '{\"testResults\":[{\"name\":\"%s\",\"assertionResults\":[{\"ancestorTitles\":[],\"title\":\"two\",\"status\":\"passed\"}]}]}' \"$PWD/src/a.test.ts\" > \"$out\"\n[ ! -e quiet ] || echo 'Cannot find config'\nexit 1\n").unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            stand_in(&dir.join("node_modules/.bin"), tool);
             go(78).unwrap();
             let got = events.try_iter().find(|(n, e)| n == "test-result" && e.get("run").as_i64() == Some(78)).unwrap().1;
             assert_eq!((got.get("names").to_string().as_str(), got.get("state").as_str()), ("[\"two\"]", Some("passed")));

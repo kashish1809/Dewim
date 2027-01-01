@@ -89,7 +89,8 @@ fn metadata(dir: &Path) -> Result<Json, String> {
         (Some(0), Some(json)) => {
             // cargo resolves links; Dewim's paths are those the user opened.
             let real = os::canonicalize(dir).map_err(|e| e.to_string())?;
-            let (real, shown) = (Json::from(&*real.to_string_lossy()).to_string(), Json::from(&*dir.to_string_lossy()).to_string());
+            let native = |p: &Path| Json::from(p.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR)).to_string(); // as cargo writes them
+            let (real, shown) = (native(&real), native(dir));
             let inner = |s: &str| s[1..s.len() - 1].to_owned();
             Json::parse(&if real == shown { json.to_owned() } else { json.replace(&inner(&real), &inner(&shown)) })
         }
@@ -333,10 +334,10 @@ pub fn run(run: &Run, dir: &Path, wanted: Items) -> Result<(), String> {
                     continue;
                 }
                 let mut c = words(&["test", "--no-fail-fast", "--manifest-path"]);
-                c.push(target.manifest.to_string_lossy().into_owned());
+                c.push(os::path_text(&target.manifest));
                 c.extend(target.select.iter().cloned());
                 // The system limits how long a command line may be.
-                if paths.iter().map(String::len).sum::<usize>() < 100_000 {
+                if paths.iter().map(|p| p.len() + 1).sum::<usize>() < if cfg!(windows) { 30_000 } else { 100_000 } {
                     c.push("--".into());
                     c.extend(exact.then(|| "--exact".into()));
                     c.extend(paths);
@@ -348,7 +349,7 @@ pub fn run(run: &Run, dir: &Path, wanted: Items) -> Result<(), String> {
                 .filter_map(|(f, _)| p.modules.iter().find(|m| m.2 == **f)).map(|m| &p.targets[m.0].manifest).collect();
             for manifest in docs {
                 let mut c = words(&["test", "--doc", "--manifest-path"]);
-                c.push(manifest.to_string_lossy().into_owned());
+                c.push(os::path_text(manifest));
                 commands.push(c);
             }
         }
@@ -438,7 +439,8 @@ impl<'a> Reader<'a> {
         } else if self.errors.len() < 200 && !line.starts_with("For more information about ") && (line.starts_with("error") || !self.errors.is_empty()) {
             self.errors.push(line.to_owned());
             if let Some(how) = trimmed.strip_prefix("process didn't exit successfully: ").and_then(|l| l.rsplit_once("` ")).map(|(_, how)| how) {
-                if how.contains("signal: ") {
+                // Windows has an error's number in place of a signal, as in "exit code: 0xc0000005, STATUS_ACCESS_VIOLATION".
+                if how.contains("signal: ") || how.contains("exit code: 0xc") {
                     self.crash = Some(format!("The test program crashed {how}. Tests without a result didn't finish."));
                 }
             }

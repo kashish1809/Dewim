@@ -1,10 +1,12 @@
 // A reporter for Node's own test runner that tells Dewim how each test went, as
-// lines of JSON to the pipe DEWIM_TEST_FD (see core/src/testing/javascript.rs).
-import { writeFileSync } from "node:fs";
+// lines of JSON to the pipe DEWIM_TEST_FD, or on Windows to the file with this name
+// (see core/src/testing.rs).
+import { appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const fd = Number(process.env.DEWIM_TEST_FD);
-const say = (message) => writeFileSync(fd, `${JSON.stringify(message)}\n`);
+const place = process.env.DEWIM_TEST_FD;
+const to = /^\d+$/.test(place) ? Number(place) : place;
+const say = (message) => appendFileSync(to, `${JSON.stringify(message)}\n`);
 
 export default async function* (events) {
   const open = new Map(); // by file, the names of the tests that are open, from the outside in
