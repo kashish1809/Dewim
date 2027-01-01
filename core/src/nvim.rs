@@ -7,11 +7,14 @@ mod msgpack;
 
 #[cfg(not(test))]
 use crate::emit;
+#[cfg(windows)]
+use crate::desktop_app;
 use crate::{os, Json, Res};
 use msgpack::Value;
 use std::{
     collections::HashMap,
     io::{BufReader, Write},
+    path::Path,
     process::{Child, ChildStdout, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -32,8 +35,9 @@ struct Nvim {
     /// Tells the frontend which start an exit event belongs to.
     id: i64,
     stopping: AtomicBool,
-    /// Messages for the writer thread, so nobody ever blocks on a full pipe.
-    out: Mutex<Sender<Vec<u8>>>,
+    /// Messages for the writer thread, so nobody ever blocks on a full pipe. Without it, Neovim's
+    /// input is closed.
+    out: Mutex<Option<Sender<Vec<u8>>>>,
     pending: Mutex<HashMap<i64, Sender<Result<Value, String>>>>,
     next_id: AtomicI64,
     child: Mutex<Child>,
@@ -85,13 +89,14 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         // The file it shows now, which can be another than the last one Dewim opened.
         "path" => {
             let name = nvim.call("nvim_buf_get_name", vec![0.into()], TIMEOUT)?;
-            Ok(name.map(|n| n.text()).filter(|n| n.starts_with('/')).into())
+            Ok(name.map(|n| slashes(&n.text())).filter(|n| Path::new(n).is_absolute()).into())
         }
         // Files with changes that aren't saved yet.
         "unsaved" => {
             let names = "map(getbufinfo({'bufmodified': 1}), 'v:val.name')";
             let list = nvim.call("nvim_eval", vec![names.into()], PROMPT_TIMEOUT)?;
-            Ok(list.map_or(Json::Null, |l| l.to_json()))
+            let list = list.map_or(Json::Null, |l| l.to_json());
+            Ok(list.as_arr().map_or(Json::Null, |l| l.iter().map(|n| slashes(n.as_str().unwrap_or(""))).collect::<Vec<_>>().into()))
         }
         // What it shows now, saved or not.
         "text" => {
@@ -123,6 +128,11 @@ fn finished(done: bool) -> Json {
     obj! { "pending" => !done }
 }
 
+/// A file's name from Neovim, which writes it as the system does.
+fn slashes(name: &str) -> String {
+    os::path_text(Path::new(name))
+}
+
 fn size(a: &Json, key: &str) -> Result<i64, String> {
     Ok(a.int_arg(key)?.clamp(1, 10_000))
 }
@@ -141,18 +151,21 @@ fn start(cols: i64, rows: i64, cwd: Option<&str>) -> Res {
             return Ok(running.id.into());
         }
         // DEWIM_NVIM picks another binary, e.g. a nightly build.
-        let program = std::env::var_os("DEWIM_NVIM").unwrap_or_else(|| "nvim".into());
+        let program = std::env::var_os("DEWIM_NVIM");
+        #[cfg(windows)]
+        let program = program.or_else(|| desktop_app::find(&["nvim"]).map(Into::into));
+        let program = program.unwrap_or_else(|| "nvim".into());
         let mut cmd = os::command(program);
         cmd.arg("--embed").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         if let Some(dir) = cwd {
-            if !std::path::Path::new(dir).is_dir() {
+            if !Path::new(dir).is_dir() {
                 return Err(format!("Folder not found: {dir}"));
             }
             cmd.current_dir(dir);
         }
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => {
-                "Neovim isn't installed. Install it with: sudo pacman -S neovim".to_string()
+                format!("Neovim isn't installed. Install it with: {}", os::install("neovim", "Neovim.Neovim"))
             }
             _ => format!("Couldn't start Neovim: {e}"),
         })?;
@@ -170,7 +183,7 @@ fn start(cols: i64, rows: i64, cwd: Option<&str>) -> Res {
         let nvim = Arc::new(Nvim {
             id: STARTS.fetch_add(1, Ordering::Relaxed),
             stopping: AtomicBool::new(false),
-            out: Mutex::new(out),
+            out: Mutex::new(Some(out)),
             pending: Mutex::default(),
             next_id: AtomicI64::new(1),
             child: Mutex::new(child),
@@ -194,7 +207,8 @@ impl Nvim {
     fn send(&self, message: Vec<Value>) -> Result<(), String> {
         let mut b = vec![];
         Value::Arr(message).write(&mut b);
-        lock(&self.out).send(b).map_err(|_| "Neovim has quit.".into())
+        let sent = lock(&self.out).as_ref().is_some_and(|out| out.send(b).is_ok());
+        if sent { Ok(()) } else { Err("Neovim has quit.".into()) }
     }
 
     fn notify(&self, method: &str, args: Vec<Value>) -> Result<(), String> {
@@ -241,7 +255,7 @@ impl Nvim {
 
     fn open(&self, path: &str, line: Option<i64>, col: Option<i64>) -> Res {
         // A relative name could look like an option (+cmd, ++enc).
-        let path = if path.starts_with('/') { path.to_string() } else { format!("./{path}") };
+        let path = if Path::new(path).is_absolute() { path.to_string() } else { format!("./{path}") };
         // nvim_cmd takes the name as it is; `magic` off stops %, # and * from expanding.
         let cmd = Value::Map(vec![
             ("cmd".into(), "edit".into()),
@@ -301,7 +315,7 @@ impl Nvim {
         let mut child = lock(&self.child);
         let end = Instant::now() + grace;
         if let Ok(None) = child.try_wait() {
-            terminate(&mut child);
+            self.ask_to_end(&mut child);
         }
         let status = loop {
             match child.try_wait() {
@@ -320,19 +334,23 @@ impl Nvim {
         }
         status.and_then(|s| s.code())
     }
-}
 
-/// SIGTERM lets Neovim keep its swap files, so unsaved text can be recovered.
-#[cfg(unix)]
-fn terminate(child: &mut Child) {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
+    /// SIGTERM lets Neovim keep its swap files, so unsaved text can be recovered.
+    #[cfg(unix)]
+    fn ask_to_end(&self, child: &mut Child) {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // SAFETY: a plain system call, and the process hasn't been waited for.
+        unsafe { kill(child.id() as i32, 15) };
     }
-    unsafe { kill(child.id() as i32, 15) };
-}
-#[cfg(not(unix))]
-fn terminate(child: &mut Child) {
-    let _ = child.kill();
+
+    /// Windows has no such signal. But Neovim does the same when its input closes: it ends, keeps
+    /// the swap files of unsaved text and removes the others.
+    #[cfg(not(unix))]
+    fn ask_to_end(&self, _: &mut Child) {
+        *lock(&self.out) = None;
+    }
 }
 
 /// API errors come as [type, message].
@@ -346,7 +364,6 @@ fn error_text(e: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     static EVENTS: Mutex<Vec<(String, Json)>> = Mutex::new(vec![]);
     pub fn emit(name: &str, v: &Json) {
@@ -412,9 +429,18 @@ while True:
     fn talks_to_neovim() {
         let dir = std::env::temp_dir().join(format!("dewim-nvim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (exe, log) = (dir.join("nvim"), dir.join("log"));
-        std::fs::write(&exe, FAKE).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (exe, log) = (dir.join(if cfg!(windows) { "nvim.cmd" } else { "nvim" }), dir.join("log"));
+        #[cfg(unix)]
+        {
+            std::fs::write(&exe, FAKE).unwrap();
+            std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            std::fs::write(dir.join("fake.py"), FAKE).unwrap();
+            let python = crate::run::installed_python().unwrap();
+            std::fs::write(&exe, format!("@\"{}\" \"%~dp0fake.py\" %*\r\n@exit /b %errorlevel%\r\n", python.display())).unwrap();
+        }
         std::env::set_var("DEWIM_NVIM", &exe);
         std::env::set_var("FAKE_NVIM_LOG", &log);
         let wait_event = |name: &str| {
@@ -438,7 +464,8 @@ while True:
         handle("input", &obj! { "keys" => "abcdefghij" }).unwrap();
         handle("mouse", &obj! { "button" => "left", "action" => "press", "row" => 3, "col" => 200 }).unwrap();
         handle("resize", &obj! { "cols" => 100, "rows" => 30 }).unwrap();
-        handle("open", &obj! { "path" => "/tmp/a %#*'\" b\\.txt", "line" => 7, "col" => 2 }).unwrap();
+        let drive = if cfg!(windows) { "C:" } else { "" };
+        handle("open", &obj! { "path" => format!("{drive}/tmp/a %#*'\" b\\.txt"), "line" => 7, "col" => 2 }).unwrap();
         handle("open", &obj! { "path" => "+q" }).unwrap();
         handle("paste", &obj! { "text" => "é".repeat(200_000) }).unwrap();
         assert_eq!(
@@ -461,13 +488,12 @@ while True:
         has("nvim_input_mouse ['left', 'press', '', 0, 3, 200]");
         has("nvim_ui_try_resize [100, 30]");
         has("nvim_call_function ['setcursorcharpos', [7, 2]]");
-        assert!(text.contains(r#"'args': ['/tmp/a %#*\'" b\\.txt'], 'magic': {'file': False, 'bar': False}"#), "{text}");
+        assert!(text.contains(&format!("'args': ['{drive}{}", r#"/tmp/a %#*\'" b\\.txt'], 'magic': {'file': False, 'bar': False}"#)), "{text}");
         assert!(text.contains("'args': ['./+q']"));
 
         // Stopping ends the process, and it can start again.
         handle("start", &obj! { "cols" => 80, "rows" => 24 }).unwrap();
         let old = lock(&NVIM).clone().unwrap();
-        let pid = lock(&old.child).id();
         let stop = thread::spawn(|| handle("stop", &Json::Null));
         while !old.stopping.load(Ordering::Relaxed) {
             thread::yield_now();
@@ -476,7 +502,7 @@ while True:
         assert_ne!(id.as_i64(), Some(old.id));
         stop.join().unwrap().unwrap();
         handle("stop", &Json::Null).unwrap();
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        assert!(matches!(lock(&old.child).try_wait(), Ok(Some(_))));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

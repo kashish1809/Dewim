@@ -64,6 +64,9 @@ const PLACES: &[(&str, &str, &str, &str)] = &[
     // The one that ends in .com waits for its work to be done, and says what went wrong.
     ("soffice", "ProgramFiles", "LibreOffice/program", "soffice.com"),
     ("t3code", "LOCALAPPDATA", "Programs/t3code", "T3 Code"),
+    ("nvim", "ProgramFiles", "Neovim/bin", "nvim.exe"),
+    ("pandoc", "LOCALAPPDATA", "Pandoc", "pandoc.exe"),
+    ("pandoc", "ProgramFiles", "Pandoc", "pandoc.exe"),
 ];
 
 #[cfg(windows)]
