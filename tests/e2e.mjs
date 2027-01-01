@@ -381,7 +381,8 @@ await check("A closed terminal's number is used again", async () => {
   await add.click();
   await page.locator(".terminal-tab button[title='Close Terminal 2']").click();
   await add.click();
-  const seen = await names();
+  let seen = [];
+  await until("the new tab", async () => (seen = await names()).length === 3).catch(() => {});
   if (seen.join() !== "Terminal 1,Terminal 3,Terminal 2") throw new Error(`the tabs are ${seen.join(", ")}`);
   await page.locator(".terminal-tab button[title='Close Terminal 2']").click();
   await page.locator(".terminal-tab button[title='Close Terminal 3']").click();

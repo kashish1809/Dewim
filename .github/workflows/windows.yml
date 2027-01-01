@@ -24,7 +24,9 @@ jobs:
         with:
           workspaces: core
       # Programs that Dewim works with. The tests leave out those that aren't there.
-      - run: choco install neovim ripgrep pandoc --no-progress -y
+      - run: |
+          choco install neovim ripgrep pandoc --no-progress -y
+          echo "C:\tools\neovim\nvim-win64\bin" >> $env:GITHUB_PATH
       # Git's own folder of Unix programs comes with it, and some tests use its sh.
       - run: cargo test --no-fail-fast 2>&1 | tee out.txt; code=${PIPESTATUS[0]}; grep -A8 panicked out.txt | sed 's/^/::error::/' | head -400 || true; exit $code
         shell: bash
@@ -41,10 +43,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: choco install neovim ripgrep pandoc --no-progress -y
+      - run: |
+          choco install neovim ripgrep pandoc --no-progress -y
+          echo "C:\tools\neovim\nvim-win64\bin" >> $env:GITHUB_PATH
       - run: npm install --no-audit --no-fund
       - run: npm run build
-      # Chocolatey's Neovim is in Program Files, where Dewim looks for it too.
       - run: npm test
 
   window:
