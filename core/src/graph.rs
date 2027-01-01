@@ -457,6 +457,7 @@ fn reset(top: &str, a: &Json) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{files::remove, os};
     use std::{fs, path::PathBuf};
 
     /// Places commits given as "c: p q", and checks what holds for every graph.
@@ -568,7 +569,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let r = Repo { dir, clock: 0.into() };
             r.git(&["init", "-q", "-b", "main"]);
-            for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")] {
+            for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false"), ("core.autocrlf", "false")] {
                 r.git(&["config", k, v]);
             }
             r
@@ -610,7 +611,7 @@ mod tests {
     }
     impl Drop for Repo {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
+            remove(&self.dir);
         }
     }
     fn subjects(r: &Json) -> Vec<&str> {
@@ -699,21 +700,22 @@ mod tests {
     #[test]
     fn history_follows_renames() {
         let r = Repo::new("history");
+        let (now, other) = if cfg!(windows) { ("sub/ü+", "sub/üx") } else { ("sub/ü*", "sub/üx") };
         r.put("-a b", "1\n2\n3\n4\n5\n");
         r.commit("one");
         r.put("other", "");
         r.commit("not this file");
         fs::create_dir(r.dir.join("sub")).unwrap();
-        fs::rename(r.dir.join("-a b"), r.dir.join("sub/ü*")).unwrap();
+        fs::rename(r.dir.join("-a b"), r.dir.join(now)).unwrap();
         r.commit("moved");
-        r.put("sub/ü*", "1\n2\n3\n4\n5\n6\n");
-        r.put("sub/üx", "");
+        r.put(now, "1\n2\n3\n4\n5\n6\n");
+        r.put(other, "");
         r.commit("edit");
-        for path in ["sub/ü*".to_owned(), r.dir.join("sub/ü*").to_string_lossy().into_owned()] {
+        for path in [now.to_owned(), os::path_text(&r.dir.join(now))] {
             let h = r.go("history", obj! { "path" => path }).unwrap();
             assert_eq!(subjects(&h), ["edit", "moved", "one"]);
             let names: Vec<_> = h.get("commits").as_arr().unwrap().iter().map(|c| (c.get("status").as_str().unwrap(), c.get("from").as_str(), c.get("path").as_str().unwrap())).collect();
-            assert_eq!(names, [("M", None, "sub/ü*"), ("R", Some("-a b"), "sub/ü*"), ("A", None, "-a b")]);
+            assert_eq!(names, [("M", None, now), ("R", Some("-a b"), now), ("A", None, "-a b")]);
         }
         assert_eq!(subjects(&r.go("history", obj! { "path" => "none" }).unwrap()).len(), 0);
         assert!(r.go("history", obj! { "path" => "/etc/passwd" }).is_err());
@@ -945,11 +947,11 @@ mod tests {
         let mark = r.dir.join("../ran-graph");
         let _ = fs::remove_file(&mark);
         for hook in ["post-checkout", "post-merge", "pre-commit", "post-commit", "prepare-commit-msg", "commit-msg", "reference-transaction"] {
-            use std::os::unix::fs::PermissionsExt;
             let path = r.dir.join(".git/hooks").join(hook);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", mark.display())).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", os::path_text(&mark))).unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         }
         r.go("create_branch", obj! { "name" => "b", "hash" => &one }).unwrap();
         r.go("checkout", obj! { "ref" => "refs/heads/b", "hash" => &one }).unwrap();
@@ -959,6 +961,10 @@ mod tests {
         let key = r.go("reset_loss", obj! { "hash" => &one }).unwrap().get("key").clone();
         r.go("reset", obj! { "hash" => &one, "mode" => "hard", "key" => key }).unwrap();
         assert!(!mark.exists());
+        // A git without the safeguards runs them, so this test would see it.
+        assert!(os::command("git").args(["-C", r.root(), "commit", "-q", "--allow-empty", "-m", "m"]).status().unwrap().success());
+        assert!(mark.exists());
+        fs::remove_file(&mark).unwrap();
     }
 
     #[test]

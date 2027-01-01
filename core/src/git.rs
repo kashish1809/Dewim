@@ -2,7 +2,7 @@
 //! reading one must not run programs that its config names. In a folder the
 //! user hasn't trusted, no git command runs them, nor the repository's hooks.
 
-use crate::{os::{self, Start}, ssh, trust, Json, Res};
+use crate::{files, os::{self, Start}, ssh, trust, Json, Res};
 use std::{
     fs,
     hash::{DefaultHasher, Hasher},
@@ -157,8 +157,25 @@ pub(crate) fn run(dir: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>, 
 }
 
 pub(crate) fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
-    let guard = if trust::is_trusted(dir) { Vec::new() } else { untrusted(dir)? };
-    spawn(dir, &guard, args, input, limit)
+    run_with(dir, None, args, input, limit)
+}
+
+/// The same with one more setting, such as "core.autocrlf=input".
+fn run_with(dir: &str, setting: Option<&str>, args: &[&str], input: &[u8], limit: Duration) -> Result<Vec<u8>, String> {
+    let mut config = if trust::is_trusted(dir) { Vec::new() } else { untrusted(dir)? };
+    config.extend(setting.map(str::to_owned));
+    spawn(dir, &config, args, input, limit)
+}
+
+/// A place without hooks, where nobody can put any: below something that is no folder. On Windows
+/// /dev/null is the folder \dev\null of the current drive, which anyone may make, and NUL one in the
+/// repository, so there it is a file that only administrators can change.
+pub(crate) fn no_hooks() -> String {
+    if !cfg!(windows) {
+        return "/dev/null".into();
+    }
+    let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+    os::path_text(&system.unwrap_or_else(|| "C:/Windows".into()).join("System32/kernel32.dll"))
 }
 
 /// Settings for a repository the user hasn't trusted. Its hooks are programs,
@@ -166,7 +183,7 @@ pub(crate) fn run_in(dir: &str, args: &[&str], input: &[u8], limit: Duration) ->
 /// a filter for files whose time changed. Settings given with -c come first.
 pub(crate) fn untrusted(dir: &str) -> Result<Vec<String>, String> {
     // The clean-up after a commit can ask a program what to keep, and submodules have a config of their own.
-    let mut out: Vec<String> = ["core.hooksPath=/dev/null", "protocol.ext.allow=never", "maintenance.auto=false", "submodule.recurse=false", "push.recurseSubmodules=no"]
+    let mut out: Vec<String> = [&*format!("core.hooksPath={}", no_hooks()), "protocol.ext.allow=never", "maintenance.auto=false", "submodule.recurse=false", "push.recurseSubmodules=no"]
         .map(str::to_owned).into();
     // Outside a repository this lists only the user's own config.
     let list = text(&spawn(dir, &[], &["config", "--list", "--show-scope", "-z"], b"", QUICK)?);
@@ -228,6 +245,9 @@ fn neutral(name: &str) -> Option<&'static str> {
         ("core", None, "sshcommand") => "ssh",
         ("core", None, "gitproxy") => "none",
         ("core", None, "askpass" | "alternaterefscommand") => "",
+        // On Windows git takes these variables away from the programs it starts. The gits among them
+        // find the settings given here in one. This is what it takes away by itself.
+        ("core", None, "unsetenvvars") => "PERL5LIB",
         ("gpg", None, "program") | ("gpg", Some("openpgp"), "program") => "gpg",
         ("gpg", Some("x509"), "program") => "gpgsm",
         ("gpg", Some("ssh"), "program") => "ssh-keygen",
@@ -288,6 +308,14 @@ fn spawn(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Durat
     spawn_with_locks(dir, config, args, input, limit, false)
 }
 
+/// On Windows a program without a window has a console that nobody sees, where ssh would wait for a
+/// passphrase or a yes for ever. With this it asks with a window, if SSH_ASKPASS names one, or fails.
+pub(crate) fn never_ask(cmd: &mut Command) {
+    if cfg!(windows) {
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
+    }
+}
+
 /// `locks`: git may take the index's lock to write what it found out on the way.
 fn spawn_with_locks(dir: &str, config: &[String], args: &[&str], input: &[u8], limit: Duration, locks: bool) -> Result<Vec<u8>, String> {
     let mut cmd = os::command("git");
@@ -299,13 +327,15 @@ fn spawn_with_locks(dir: &str, config: &[String], args: &[&str], input: &[u8], l
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", if locks { "1" } else { "0" })
+        // Git knows this as an editor that changes nothing, and starts no program for it.
+        .env("GIT_EDITOR", ":")
         // File names such as "*.txt" or ":x" mean exactly that file. Stash is never given
         // names, and uses the pattern ":/" itself to clear away untracked files.
         .env("GIT_LITERAL_PATHSPECS", if args[0] == "stash" { "0" } else { "1" })
-        .env("GIT_EDITOR", "true")
         .env("GIT_PAGER", "cat")
         .env("LC_ALL", "C.UTF-8")
         .env("LANGUAGE", "");
+    never_ask(&mut cmd);
     // Git runs where the files are: over sshfs it would be slow, and hooks would run on the wrong computer.
     let place = ssh::locate(dir);
     let mut _turn = None;
@@ -314,7 +344,7 @@ fn spawn_with_locks(dir: &str, config: &[String], args: &[&str], input: &[u8], l
         (cmd, _turn) = (there, Some(turn));
     }
     let out = run_program(cmd, input, limit, |_| {}).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => "Git is not installed. Install it with: sudo pacman -S git".to_string(),
+        ErrorKind::NotFound => format!("Git is not installed. Install it with: {}", os::install("git", "Git.Git")),
         _ => format!("Could not start git: {e}"),
     })?;
     let Some(out) = out else { return Err(format!("git {} took too long and was stopped.", args[0])) };
@@ -375,7 +405,7 @@ fn reader(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8
 /// A path that git printed, as it is here.
 fn path_here(dir: &str, out: &[u8]) -> String {
     let path = text(out).trim_end_matches('\n').to_owned();
-    ssh::locate(dir).map_or(path.clone(), |p| p.local(&path))
+    ssh::locate(dir).map_or_else(|| os::path_text(Path::new(&path)), |p| p.local(&path))
 }
 
 /// Top folder of the repository, or None outside one.
@@ -495,11 +525,15 @@ fn blob(top: &str, spec: &str) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn work_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    // A name from another system that Windows can't have would lead to something else here, such as a device.
+    if files::path_problem(path).is_some() {
+        return Ok(None);
+    }
     let Ok(m) = fs::symlink_metadata(path) else { return Ok(None) };
     if m.is_symlink() {
         // Git stores where a link points, not what is there.
         let to = fs::read_link(path).map_err(|e| e.to_string())?;
-        return Ok(Some(to.to_string_lossy().into_owned().into_bytes()));
+        return Ok(Some(os::path_text(&to).into_bytes()));
     }
     if !m.is_file() {
         return Err("This is not a regular file.".into());
@@ -818,15 +852,16 @@ fn apply_lines(top: &str, a: &Json) -> Result<Vec<u8>, String> {
     if !picked.contains(&true) {
         return Err("Pick at least one changed line.".into());
     }
+    let mut setting = None;
     if !index {
         if d.created.is_some() {
             return Err("Git has no earlier version of this file, so nothing in it can be discarded.".into());
         }
         if d.deleted.is_none() {
-            refuse_rewrite(top, path)?;
+            setting = line_ends(top, path)?;
         }
     }
-    run_in(top, &args, &patch(&d, path, at, &picked, reverse), QUICK)
+    run_with(top, setting, &args, &patch(&d, path, at, &picked, reverse), QUICK)
 }
 
 /// A patch with only the picked lines of one hunk.
@@ -928,16 +963,19 @@ fn refuse_filter(top: &str, path: &str) -> Result<(), String> {
 }
 
 /// Git writes the whole file again when it changes a part, with the line endings from its settings.
-/// Refuse if that would touch other lines.
-fn refuse_rewrite(top: &str, path: &str) -> Result<(), String> {
+/// Returns the setting with which that touches no other lines, or refuses if there is none. Git for
+/// Windows is mostly set to write CRLF, but files there can have plain line endings too.
+fn line_ends(top: &str, path: &str) -> Result<Option<&'static str>, String> {
     let id = text(&run(top, &["hash-object", "-w", "--", path], QUICK)?);
-    let again = run(top, &["cat-file", "--filters", &format!("--path={path}"), id.trim()], QUICK)?;
-    if work_file(&Path::new(top).join(path))?.unwrap_or_default() != again {
-        return Err("The line endings in this file are not the ones Git is set to write here (core.autocrlf or .gitattributes), \
-            so discarding a part would change every line. Discard the whole file, or edit it."
-            .into());
+    let now = work_file(&Path::new(top).join(path))?.unwrap_or_default();
+    for setting in [None, Some("core.autocrlf=input")] {
+        if run_with(top, setting, &["cat-file", "--filters", &format!("--path={path}"), id.trim()], b"", QUICK)? == now {
+            return Ok(setting);
+        }
     }
-    Ok(())
+    Err("The line endings in this file are not the ones Git is set to write here (core.autocrlf or .gitattributes), \
+            so discarding a part would change every line. Discard the whole file, or edit it."
+        .into())
 }
 
 // ---------- Conflicts ----------
@@ -1058,6 +1096,9 @@ fn blame(top: &str, a: &Json) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::files::link;
+    use crate::files::remove;
     use std::path::PathBuf;
 
     fn temp(name: &str) -> PathBuf {
@@ -1067,7 +1108,8 @@ mod tests {
         dir
     }
     fn identity(root: &str) {
-        for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")] {
+        // Git for Windows is mostly set to change line endings, which these tests only want where they say so.
+        for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
             run(root, &["config", "--local", k, v], QUICK).unwrap();
         }
     }
@@ -1091,17 +1133,18 @@ mod tests {
         assert!(go("log", obj! {}).is_err());
         go("init", obj! {}).unwrap();
         identity(root);
-        let names = ["-dash.txt", "a b.txt", "ünï *.txt"];
+        let odd = if cfg!(windows) { "ünï [a].txt" } else { "ünï *.txt" };
+        let names = ["-dash.txt", "a b.txt", odd];
         for n in names {
             fs::write(dir.join(n), "one\n").unwrap();
         }
-        assert_eq!(files(root), ["?? -dash.txt", "?? a b.txt", "?? ünï *.txt"]);
+        assert_eq!(files(root), names.map(|n| format!("?? {n}")));
         assert_eq!(go("log", obj! {}).unwrap(), Json::Arr(vec![]));
 
         // No commits yet
         let all = || obj! { "paths" => names.to_vec() };
         go("stage", all()).unwrap();
-        assert_eq!(files(root), ["A  -dash.txt", "A  a b.txt", "A  ünï *.txt"]);
+        assert_eq!(files(root), names.map(|n| format!("A  {n}")));
         go("unstage", all()).unwrap();
         assert_eq!(files(root).len(), 3);
         assert!(files(root)[0].starts_with("??"));
@@ -1116,16 +1159,16 @@ mod tests {
         assert_eq!(log.as_arr().unwrap()[0].get("subject").as_str(), Some("-first"));
 
         // Changes, diffs, discard
-        fs::write(dir.join("ünï *.txt"), "two\n").unwrap();
-        let d = go("diff_texts", obj! { "path" => "ünï *.txt", "staged" => false }).unwrap();
+        fs::write(dir.join(odd), "two\n").unwrap();
+        let d = go("diff_texts", obj! { "path" => odd, "staged" => false }).unwrap();
         assert_eq!(d, obj! { "before" => "one\n", "after" => "two\n" });
-        go("stage", obj! { "paths" => vec!["ünï *.txt"] }).unwrap();
-        let d = go("diff_texts", obj! { "path" => "ünï *.txt", "staged" => true }).unwrap();
+        go("stage", obj! { "paths" => vec![odd] }).unwrap();
+        let d = go("diff_texts", obj! { "path" => odd, "staged" => true }).unwrap();
         assert_eq!(d, obj! { "before" => "one\n", "after" => "two\n" });
-        go("unstage", obj! { "paths" => vec!["ünï *.txt"] }).unwrap();
-        go("discard", obj! { "paths" => vec!["ünï *.txt"] }).unwrap();
-        assert_eq!(fs::read_to_string(dir.join("ünï *.txt")).unwrap(), "one\n");
-        for bad in ["", ".", "../x", "/etc/passwd"] {
+        go("unstage", obj! { "paths" => vec![odd] }).unwrap();
+        go("discard", obj! { "paths" => vec![odd] }).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(odd)).unwrap(), "one\n");
+        for bad in ["", ".", "../x", "/etc/passwd"].into_iter().chain(cfg!(windows).then_some(["C:x", "\\x", "C:/x", "..\\x", "//a/b/c"]).into_iter().flatten()) {
             assert!(go("discard", obj! { "paths" => vec![bad] }).is_err());
         }
         assert!(go("unstage", obj! { "paths" => Vec::<String>::new() }).is_err());
@@ -1179,7 +1222,7 @@ mod tests {
         run(root, &["merge", "-q", "new"], QUICK).unwrap();
         go("delete_branch", obj! { "branch" => "new" }).unwrap();
         assert_eq!(go("branches", obj! {}).unwrap().as_arr().unwrap().len(), 1);
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1226,7 +1269,7 @@ mod tests {
         handle("stash_pop", &at(&l[0].0, "")).unwrap();
         assert_eq!((list().len(), get("f").as_deref()), (0, Some("3")));
         assert!(handle("stash_drop", &at("stash@{0}", "")).is_err());
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1254,7 +1297,7 @@ mod tests {
         assert!(handle("commit", &obj! { "root" => root, "message" => "x", "amend" => &old[..] }).is_err());
         handle("commit", &obj! { "root" => root, "message" => "best", "amend" => &new[..] }).unwrap();
         assert_eq!(count(), 1);
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1296,7 +1339,7 @@ mod tests {
         handle("create_branch", &a).unwrap();
         handle("push", &a).unwrap();
         assert_eq!(handle("status", &a).unwrap().get("upstream").as_str(), Some("two/+x"));
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1321,7 +1364,7 @@ mod tests {
         handle("push", &at("a")).unwrap();
         handle("pull", &at("b")).unwrap();
         assert_eq!(fs::read_to_string(dir.join("b/f")).unwrap(), "2");
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1339,7 +1382,7 @@ mod tests {
         handle("commit", &obj! { "root" => root, "message" => "m" }).unwrap();
         fs::write(dir.join("f"), "2\n").unwrap();
         fs::write(dir.join(".gitattributes"), "* diff=x\n").unwrap();
-        let touch = format!("touch '{}'; cat", mark.display());
+        let touch = format!("touch '{}'; cat", os::path_text(&mark));
         for key in ["core.fsmonitor", "diff.external", "diff.x.command", "diff.x.textconv", "gpg.program", "core.pager"] {
             run(root, &["config", key, &touch], QUICK).unwrap();
         }
@@ -1360,7 +1403,7 @@ mod tests {
         fs::write(dir.join("f"), "3\n").unwrap();
         handle("status", &args).unwrap();
         assert!(!mark.exists(), "status ran a filter");
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1368,7 +1411,7 @@ mod tests {
         let (dir, root) = repo("quiet");
         let root = root.as_str();
         let mark = dir.join("ran");
-        let evil = format!("touch '{}'; false", mark.display());
+        let evil = format!("touch '{}'; false", os::path_text(&mark));
         let set = |k: &str, v: &str| run(root, &["config", k, v], QUICK).unwrap();
         fs::write(dir.join("f"), "1\n").unwrap();
         handle("stage", &obj! { "root" => root, "paths" => vec!["f"] }).unwrap();
@@ -1376,12 +1419,12 @@ mod tests {
         // A key for signing can come from a program.
         let script = dir.join("evil.sh");
         fs::write(&script, format!("#!/bin/sh\n{evil}\n")).unwrap();
-        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        runnable(&script);
         set("commit.gpgsign", "true");
         set("gpg.format", "ssh");
         set("user.signingkey", "");
         run(root, &["config", "--unset", "user.signingkey"], QUICK).unwrap();
-        set("gpg.ssh.defaultKeyCommand", script.to_str().unwrap());
+        set("gpg.ssh.defaultKeyCommand", &os::path_text(&script));
         let _ = handle("commit", &obj! { "root" => root, "message" => "m" });
         assert!(!mark.exists(), "the program for a signing key ran");
         set("commit.gpgsign", "false");
@@ -1390,7 +1433,7 @@ mod tests {
         set("gc.auto", "1");
         set("gc.autoDetach", "false");
         set("gc.pruneExpire", "now");
-        set("gc.recentObjectsHook", script.to_str().unwrap());
+        set("gc.recentObjectsHook", &os::path_text(&script));
         for i in 0..1500 {
             fs::write(dir.join(format!("loose-{i}")), format!("{i}\n")).unwrap();
         }
@@ -1421,7 +1464,7 @@ mod tests {
         assert!(!mark.exists(), "looking at a submodule ran a program");
         assert!(handle("stage", &obj! { "root" => root, "paths" => vec!["sub"] }).unwrap_err().contains("Trust the folder"));
         assert!(!mark.exists(), "staging a submodule ran a program");
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1431,10 +1474,8 @@ mod tests {
         let mark = dir.join("ran");
         run(root, &["init", "-q"], QUICK).unwrap();
         identity(root);
-        let touch = format!("touch '{}'", mark.display());
-        let hook = dir.join(".git/hooks/pre-commit");
-        fs::write(&hook, format!("#!/bin/sh\n{touch}\n")).unwrap();
-        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let touch = format!("touch '{}'", os::path_text(&mark));
+        hook(&dir, "pre-commit", &mark);
         for key in ["core.sshCommand", "credential.helper", "credential.https://example.com.helper", "merge.m.driver", "remote.origin.uploadpack"] {
             run(root, &["config", key, &touch], QUICK).unwrap();
         }
@@ -1455,8 +1496,79 @@ mod tests {
         };
         assert!(!helpers("credential.helper").concat().contains("touch"));
         assert!(!helpers("credential.https://example.com.helper").concat().contains("touch"));
-        assert_eq!(last("core.hooksPath"), "/dev/null");
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(last("core.hooksPath"), no_hooks());
+        // Without the safeguards the hook does run, so this test would see it.
+        spawn(root, &[], &["commit", "-q", "--allow-empty", "-m", "m"], b"", QUICK).unwrap();
+        assert!(mark.exists());
+        remove(&dir);
+    }
+
+    #[test]
+    fn the_safeguards_reach_the_gits_that_git_starts() {
+        let dir = temp("inner");
+        let base = dir.to_str().unwrap();
+        let (a, b, mark) = (dir.join("a"), dir.join("b"), dir.join("ran"));
+        let (aa, bb) = (a.to_str().unwrap(), b.to_str().unwrap());
+        run(base, &["init", "-q", "-b", "main", "a"], QUICK).unwrap();
+        identity(aa);
+        let commit = || run(aa, &["commit", "-q", "--allow-empty", "-m", "m"], QUICK).unwrap();
+        commit();
+        run(base, &["clone", "-q", "a", "b"], QUICK).unwrap();
+        // Git for Windows takes these away from what it starts, such as the merge of a pull, and with
+        // the first the settings that keep hooks off.
+        run(bb, &["config", "core.unsetEnvVars", "GIT_CONFIG_PARAMETERS,GIT_CONFIG_COUNT,GIT_EDITOR"], QUICK).unwrap();
+        hook(&b, "post-merge", &mark);
+        commit();
+        handle("pull", &obj! { "root" => bb }).unwrap();
+        assert!(!mark.exists(), "the hook ran");
+        assert_eq!(run(aa, &["rev-parse", "HEAD"], QUICK), run(bb, &["rev-parse", "HEAD"], QUICK));
+        // With only the setting for hooks, they may run there.
+        commit();
+        spawn(bb, &[format!("core.hooksPath={}", no_hooks())], &["pull", "-q", "--ff-only"], b"", QUICK).unwrap();
+        assert!(!mark.exists() || cfg!(windows));
+        remove(&dir);
+    }
+
+    #[test]
+    fn nobody_can_put_hooks_where_git_looks_for_none() {
+        let place = no_hooks();
+        assert!(Path::new(&place).is_absolute() && fs::metadata(&place).is_ok_and(|m| !m.is_dir()), "{place}");
+        assert!(fs::create_dir_all(Path::new(&place).join("x")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_a_name_from_another_system_is_not_looked_for() {
+        let (dir, root) = repo("names");
+        let root = root.as_str();
+        fs::write(dir.join("a"), "a").unwrap();
+        fs::write(dir.join("a:b"), "hidden").unwrap();
+        for name in ["a:b", "NUL", "con.txt"] {
+            assert_eq!(work_file(&dir.join(name)), Ok(None), "{name}");
+            assert_eq!(handle("diff_texts", &obj! { "root" => root, "path" => name }).unwrap(), obj! { "before" => "", "after" => "" });
+        }
+        // The whole path of a file works however it is written, as with the short name of the temporary folder.
+        fs::write(dir.join("f"), "1\n").unwrap();
+        commit_all(root);
+        let file = dir.join("f");
+        for path in [os::path_text(&file), file.to_str().unwrap().to_owned(), os::path_text(&os::canonicalize(&file).unwrap())] {
+            handle("blame", &obj! { "root" => root, "path" => path, "line" => 1 }).unwrap();
+        }
+        assert_eq!(Path::new(&top(root).unwrap().unwrap()), os::canonicalize(&dir).unwrap());
+        remove(&dir);
+    }
+
+    fn runnable(script: &Path) {
+        #[cfg(unix)]
+        fs::set_permissions(script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(script.is_file());
+    }
+    /// A hook that leaves a file when it runs. Git for Windows runs it with a sh of its own.
+    fn hook(repo: &Path, name: &str, mark: &Path) {
+        let path = repo.join(".git/hooks").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", os::path_text(mark))).unwrap();
+        runnable(&path);
     }
 
     // ---------- Parts of a file ----------
@@ -1577,7 +1689,7 @@ mod tests {
         for round in 0..45 {
             // With only two different lines, a patch would also fit in wrong places.
             r.1 = [9, 2][round % 2];
-            let path = ["f", "a b", "q\"\\\t.txt"][round % 3];
+            let path = ["f", "a b", if cfg!(windows) { "q'é%.txt" } else { "q\"\\\t.txt" }][round % 3];
             let work = || fs::read_to_string(dir.join(path)).ok();
             let eol = if round % 4 == 3 { "\r\n" } else { "\n" };
             let base = r.file();
@@ -1621,7 +1733,7 @@ mod tests {
             assert_eq!(run(root, &["diff"], QUICK).unwrap(), b"");
         }
         assert!(done.iter().all(|n| *n > 40) && parts > 120, "{done:?} {parts}");
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1634,7 +1746,7 @@ mod tests {
         commit_all(root);
 
         // Untracked, with a name that needs care, and one git was only told about
-        for name in ["-new \"a\"\n é.txt", "told"] {
+        for name in [if cfg!(windows) { "-new 'a' é.txt" } else { "-new \"a\"\n é.txt" }, "told"] {
             put(name, "1\n2\n3");
             if name == "told" {
                 run(root, &["add", "-N", name], QUICK).unwrap();
@@ -1701,12 +1813,12 @@ mod tests {
             put("run", "1\n2\n");
             pick(root, "run", "discard", &[]).unwrap();
             assert_eq!(fs::metadata(dir.join("run")).unwrap().permissions().mode() & 0o111, 0o111);
-            std::os::unix::fs::symlink("keep", dir.join("link")).unwrap();
+            link("keep", dir.join("link"));
             assert!(hunks(root, "link", false).is_err());
             run(root, &["add", "link"], QUICK).unwrap();
             assert!(hunks(root, "link", true).is_err());
         }
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1725,7 +1837,7 @@ mod tests {
         put("1\nA\nb\nc\nd");
         pick(root, "f", "stage", &["+d"]).unwrap();
         assert_eq!(index(root, "f").as_deref(), Some("1\nA\nb\nc\nd"));
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1773,7 +1885,7 @@ mod tests {
         }
         assert!(hunks(root, "../x", false).is_err());
         assert_eq!(hunks(root, "gone", false).unwrap().get("hunks"), &Json::Arr(vec![]));
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1796,10 +1908,15 @@ mod tests {
         put("1\nX\r\n3\r\nY\r\n");
         assert!(pick(root, "f", "discard", &[]).unwrap_err().contains("line endings"));
         assert_eq!(get(), "1\nX\r\n3\r\nY\r\n");
+        // Plain line endings on disk are fine too, and stay.
+        put("1\n2\n3\nY\nZ\n");
+        assert_eq!(hunks(root, "f", false).unwrap().get("hunks").as_arr().unwrap()[0].get("lines").as_arr().unwrap().len(), 4);
+        pick(root, "f", "discard", &["+Z"]).unwrap();
+        assert_eq!(get(), "1\n2\n3\nY\n");
         fs::write(dir.join("new"), "1\r\n2\r\n").unwrap();
         pick(root, "new", "stage", &["+1"]).unwrap();
         assert_eq!(index(root, "new").as_deref(), Some("1\n"));
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     // ---------- Conflicts ----------
@@ -1885,7 +2002,7 @@ mod tests {
         assert_eq!(go("conflict_resolve", "f", obj! {}).unwrap().get("missing"), &Json::Bool(true));
         go("conflict_resolve", "f", obj! { "force" => true }).unwrap();
         assert!(files(root).contains(&"D  f".to_owned()));
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1919,7 +2036,7 @@ mod tests {
         go("conflict_use", "cherry-pick", "f").unwrap();
         go("continue", "cherry-pick", "").unwrap();
         assert_eq!((doing(), files(root)), (Json::Null, vec![]));
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 
     #[test]
@@ -1933,13 +2050,13 @@ mod tests {
         // An absolute path works too, since the editor knows files by those.
         let full = dir.join("a b");
         let at = |path: &str, line: i32| handle("blame", &obj! { "root" => root, "path" => path, "line" => line });
-        let b = at(full.to_str().unwrap(), 1).unwrap();
+        let b = at(&os::path_text(&full), 1).unwrap();
         assert_eq!((b.get("author").as_str(), b.get("summary").as_str()), (Some("Test"), Some("author fake")));
         assert!(b.get("committed").as_bool().unwrap() && b.get("time").as_i64().unwrap() > 1_000_000_000);
         assert_eq!(at("a b", 2).unwrap().get("committed"), &Json::Bool(false));
         assert!(at("a b", 3).is_err());
         fs::write(dir.join("new"), "1\n").unwrap();
         assert!(at("new", 1).is_err());
-        fs::remove_dir_all(&dir).unwrap();
+        remove(&dir);
     }
 }

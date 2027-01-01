@@ -30,7 +30,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
     match desktop_app::find(&["gh"]) {
         Some(program) => Gh { program }.handle(cmd, root, a),
         None if cmd == "setup" => Ok(obj! { "state" => "missing" }),
-        None => Err("GitHub's command line isn't installed. Install it with: sudo pacman -S --needed github-cli".into()),
+        None => Err(format!("GitHub's command line isn't installed. Install it with: {}", os::install("github-cli", "GitHub.cli"))),
     }
 }
 
@@ -42,6 +42,13 @@ pub fn shutdown() {
 
 struct Gh {
     program: PathBuf,
+}
+
+/// A folder that no opened one is in or above. On Windows "/" is the top of the drive Dewim was
+/// started from, which can be a USB stick, so there it is the system's own folder.
+fn elsewhere() -> PathBuf {
+    let system = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| cfg!(windows) && p.is_absolute());
+    system.unwrap_or_else(|| if cfg!(windows) { "C:/Windows" } else { "/" }.into())
 }
 
 impl Gh {
@@ -110,7 +117,7 @@ impl Gh {
 
     /// Away from the opened folder, so gh and the git it runs read nothing from it.
     fn run(&self, args: &[&str], input: &str) -> Result<String, String> {
-        self.start(Path::new("/"), &[], args, input)
+        self.start(&elsewhere(), &[], args, input)
     }
 
     /// In the repository. If it isn't trusted, its hooks and programs stay off, as in git.rs. So do
@@ -129,6 +136,7 @@ impl Gh {
         ] {
             cmd.env(k, v);
         }
+        git::never_ask(&mut cmd);
         // These would add to its output, or choose another repository.
         for k in ["GH_DEBUG", "DEBUG", "GH_FORCE_TTY", "CLICOLOR_FORCE", "GH_REPO"] {
             cmd.env_remove(k);
@@ -165,7 +173,7 @@ impl Gh {
 
     fn browse(&self, args: &[&str]) -> Res {
         let mut cmd = os::command(&self.program);
-        cmd.current_dir("/").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.current_dir(elsewhere()).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         cmd.own_group();
         let mut child = cmd.spawn().map_err(|e| format!("Couldn't start gh: {e}"))?;
         // The browser may stay open for days.
@@ -324,7 +332,8 @@ fn explain(code: Option<i32>, said: &str) -> String {
         return "GitHub has had too many requests from your account and wants a break. Try again in a few minutes; the hourly limit can take up to an hour.".into();
     }
     if has(&["unknown JSON field", "Unknown JSON field", "unknown flag"]) {
-        return "This version of gh is too old for Dewim. Update your system with: sudo pacman -Syu".into();
+        let update = if cfg!(windows) { "Update it with: winget upgrade GitHub.cli" } else { "Update your system with: sudo pacman -Syu" };
+        return format!("This version of gh is too old for Dewim. {update}");
     }
     if has(&["Could not resolve to a Repository"]) {
         return "GitHub finds no such repository, or your account may not see it.".into();
@@ -522,7 +531,8 @@ fn unquote(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use crate::files::remove;
+    use std::fs;
 
     /// A folder with a repository in "ws", and a stand-in for gh that notes how it is called and
     /// answers with the file "answer" (or fails with "error" and the code in "code").
@@ -536,27 +546,17 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("ws")).unwrap();
             let dir = os::canonicalize(dir).unwrap();
-            let program = dir.join("gh");
-            let script = r#"#!/bin/sh
-D="$(dirname "$0")"
-{ printf '%s' "$PWD"; for a in "$@"; do printf '|%s' "$a"; done; echo; } >> "$D/calls"
-echo "$GH_REPO$GH_DEBUG $GH_PROMPT_DISABLED $(git config core.hooksPath)" > "$D/env"
-cat > "$D/input"
-if [ -f "$D/error" ]; then cat "$D/error" >&2; exit "$(cat "$D/code")"; fi
-if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
-"#;
-            fs::write(&program, script).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let program = stand_in(&dir);
             fs::write(dir.join("answer"), "{}").unwrap();
             let p = Place { dir, gh: Gh { program } };
             p.git(&["init", "-q", "-b", "main"]);
-            for (k, v) in [("user.name", "Test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
+            for (k, v) in [("user.name", "Test"), ("user.email", "t@example.com"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
                 p.git(&["config", k, v]);
             }
             p
         }
         fn root(&self) -> String {
-            self.dir.join("ws").to_str().unwrap().to_owned()
+            os::path_text(&self.dir.join("ws"))
         }
         fn git(&self, args: &[&str]) -> String {
             text(&run(&self.root(), args, QUICK).unwrap()).trim().to_owned()
@@ -581,8 +581,61 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
     }
     impl Drop for Place {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
+            remove(&self.dir);
         }
+    }
+
+    #[cfg(unix)]
+    fn stand_in(dir: &Path) -> PathBuf {
+        let program = dir.join("gh");
+        let script = r#"#!/bin/sh
+D="$(dirname "$0")"
+{ printf '%s' "$PWD"; for a in "$@"; do printf '|%s' "$a"; done; echo; } >> "$D/calls"
+echo "$GH_REPO$GH_DEBUG $GH_PROMPT_DISABLED $(git config core.hooksPath)" > "$D/env"
+cat > "$D/input"
+if [ -f "$D/error" ]; then cat "$D/error" >&2; exit "$(cat "$D/code")"; fi
+if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
+"#;
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// The same as a real program, since a .cmd file gets its arguments in another way than gh.exe does.
+    #[cfg(windows)]
+    fn stand_in(dir: &Path) -> PathBuf {
+        static MADE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let program = dir.join("gh.exe");
+        let made = MADE.get_or_init(|| {
+            let source = r#"
+                use std::{env, fs, io::{self, Read, Write}, process::{self, Command}};
+                fn main() {
+                    let dir = env::current_exe().unwrap().parent().unwrap().to_owned();
+                    let args: Vec<String> = env::args().skip(1).collect();
+                    let call = format!("{}|{}\n", env::current_dir().unwrap().display(), args.join("|"));
+                    fs::File::options().create(true).append(true).open(dir.join("calls")).unwrap().write_all(call.as_bytes()).unwrap();
+                    let var = |name: &str| env::var(name).unwrap_or_default();
+                    let hooks = Command::new("git").args(["config", "core.hooksPath"]).output().unwrap().stdout;
+                    let seen = format!("{}{} {} {}", var("GH_REPO"), var("GH_DEBUG"), var("GH_PROMPT_DISABLED"), String::from_utf8_lossy(&hooks));
+                    fs::write(dir.join("env"), if hooks.is_empty() { seen + "\n" } else { seen }).unwrap();
+                    let mut input = vec![];
+                    io::stdin().read_to_end(&mut input).unwrap();
+                    fs::write(dir.join("input"), input).unwrap();
+                    if let Ok(error) = fs::read(dir.join("error")) {
+                        io::stderr().write_all(&error).unwrap();
+                        process::exit(fs::read_to_string(dir.join("code")).unwrap().trim().parse().unwrap());
+                    }
+                    let own = fs::read(dir.join(format!("{}-{}", args[0], args[1])));
+                    io::stdout().write_all(&own.or_else(|_| fs::read(dir.join("answer"))).unwrap()).unwrap();
+                }
+            "#;
+            fs::write(dir.join("gh.rs"), source).unwrap();
+            let out = os::command("rustc").arg(dir.join("gh.rs")).arg("-o").arg(&program).output().unwrap();
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            fs::read(&program).unwrap()
+        });
+        fs::write(&program, made).unwrap();
+        program
     }
 
     #[test]
@@ -700,12 +753,13 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
     fn stays_away_from_the_folder_unless_needed() {
         let p = Place::new("where");
         p.go("issue", obj! {}).unwrap();
-        assert!(fs::read_to_string(p.dir.join("calls")).unwrap().starts_with("/|issue|view|7|"));
+        let called = || fs::read_to_string(p.dir.join("calls")).unwrap().replace('\\', "/");
+        assert!(called().starts_with(&format!("{}|issue|view|7|", os::path_text(&elsewhere()))), "{}", called());
         p.calls();
         // This folder isn't trusted, so gh's git runs no hooks from it.
         p.go("checkout", obj! {}).unwrap();
-        assert!(fs::read_to_string(p.dir.join("calls")).unwrap().starts_with(&format!("{}|pr|checkout|7|--repo|github.com/me/app", p.root())));
-        assert_eq!(fs::read_to_string(p.dir.join("env")).unwrap(), " 1 /dev/null\n");
+        assert!(called().starts_with(&format!("{}|pr|checkout|7|--repo|github.com/me/app", p.root())), "{}", called());
+        assert_eq!(fs::read_to_string(p.dir.join("env")).unwrap(), format!(" 1 {}\n", git::no_hooks()));
     }
 
     #[test]
@@ -782,14 +836,15 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
         p.git(&["commit", "-q", "-m", "one"]);
         put("a b", b"1\ntwo\n\n3");
         put("sql", b"++ two\n");
-        put("ü\"\t.txt", b"new\n@@ -1 +1 @@\ndiff --git a/x b/x\n");
+        let odd = if cfg!(windows) { "ü'.txt" } else { "ü\"\t.txt" };
+        put(odd, b"new\n@@ -1 +1 @@\ndiff --git a/x b/x\n");
         put("empty ü", b"");
         put("bin", b"\0\x01");
         fs::remove_file(p.dir.join("ws/gone")).unwrap();
         p.git(&["mv", "old name", "new name"]);
         put("new name", b"1\n2\n3\n4\n5\n6\n7\n8\n9\n");
-        fs::set_permissions(p.dir.join("ws/run"), fs::Permissions::from_mode(0o755)).unwrap();
         p.git(&["add", "-A"]);
+        p.git(&["update-index", "--chmod=+x", "run"]);
         // Without colours, as gh gives it, whatever color.ui says here.
         let patch = p.git(&["diff", "--cached", "-M", "--no-color"]);
         let files = parse_patch(&patch);
@@ -798,7 +853,7 @@ if [ -f "$D/$1-$2" ]; then cat "$D/$1-$2"; else cat "$D/answer"; fi
         assert_eq!((&*f.status, f.added, f.removed), ("M", 3, 2));
         assert_eq!(f.hunks, [(1, 1, String::new(), vec![" 1".into(), "-2".into(), "-3".into(), "+two".into(), "+".into(), "+3".into(), "\\ No newline at end of file".into()])]);
         assert_eq!(find("sql").hunks[0].3, ["--- one", "+++ two"]);
-        let f = find("ü\"\t.txt");
+        let f = find(odd);
         assert_eq!((&*f.status, f.added, &*f.hunks[0].3[1]), ("A", 3, "+@@ -1 +1 @@"));
         assert_eq!((&*find("empty ü").status, find("empty ü").hunks.len()), ("A", 0));
         assert!(find("bin").binary);
