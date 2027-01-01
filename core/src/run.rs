@@ -1,10 +1,13 @@
 //! Works out how to run a file, and compiles it first when it has to be.
 //! The program itself runs in a terminal (see pty.rs), which measures it.
 
-use crate::{desktop_app, jupyter, os::{self, Start}, results, ssh, Json, Res};
+use crate::{commands, desktop_app, jupyter, os::{self, Start}, results, ssh, Json, Res};
+#[cfg(windows)]
+use crate::tool;
 use std::{
     collections::HashMap,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
@@ -14,11 +17,14 @@ use std::{
 /// Compilers at work, by the file they compile, so they can be stopped.
 static COMPILING: Mutex<Option<HashMap<PathBuf, i32>>> = Mutex::new(None);
 
-/// Programs, and the Arch package that has them.
-const PACKAGES: &[(&str, &str)] = &[
-    ("cc", "gcc"), ("c++", "gcc"), ("rustc", "rustup"), ("cargo", "rustup"), ("go", "go"), ("node", "nodejs"), ("java", "jdk-openjdk"),
-    ("ruby", "ruby"), ("php", "php"), ("lua", "lua"), ("perl", "perl"), ("Rscript", "r"), ("julia", "julia"), ("zig", "zig"), ("runghc", "ghc"),
-    ("fish", "fish"), ("zsh", "zsh"), ("bash", "bash"), ("gdb", "gdb"),
+/// Programs, the Arch package that has them, and winget's.
+const PACKAGES: &[(&str, &str, &str)] = &[
+    // Clang from LLVM.LLVM would need Visual Studio's libraries too. This one is GCC with all it needs.
+    ("cc", "gcc", "BrechtSanders.WinLibs.POSIX.UCRT"), ("c++", "gcc", "BrechtSanders.WinLibs.POSIX.UCRT"), ("gdb", "gdb", "BrechtSanders.WinLibs.POSIX.UCRT"),
+    ("rustc", "rustup", "Rustlang.Rustup"), ("cargo", "rustup", "Rustlang.Rustup"), ("go", "go", "GoLang.Go"), ("node", "nodejs", "OpenJS.NodeJS"),
+    ("java", "jdk-openjdk", "EclipseAdoptium.Temurin.25.JDK"), ("ruby", "ruby", "RubyInstallerTeam.Ruby.3.4"), ("php", "php", "PHP.PHP.8.4"), ("lua", "lua", "DEVCOM.Lua"),
+    ("perl", "perl", "StrawberryPerl.StrawberryPerl"), ("Rscript", "r", "RProject.R"), ("julia", "julia", "Julialang.Julia"), ("zig", "zig", "zig.zig"),
+    ("runghc", "ghc", ""), ("fish", "fish", ""), ("zsh", "zsh", ""), ("bash", "bash", "Git.Git"),
 ];
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
@@ -46,19 +52,75 @@ fn stop(which: impl Fn(&PathBuf) -> bool) {
 }
 
 pub(crate) fn program(names: &[&str]) -> Result<String, String> {
-    let found = desktop_app::find(names).map(|p| p.to_string_lossy().into_owned());
-    found.ok_or_else(|| {
+    let found = desktop_app::find(names);
+    #[cfg(windows)]
+    let found = match names {
+        ["bash"] => bash(),
+        ["Rscript"] => found.or_else(rscript),
+        _ => found,
+    };
+    found.map(|p| os::path_text(&p)).ok_or_else(|| {
         let name = names[names.len() - 1];
-        match PACKAGES.iter().find(|(p, _)| *p == name) {
-            Some((_, package)) => format!("{name} isn't installed. Install it with: sudo pacman -S {package}"),
+        match PACKAGES.iter().find(|(p, _, id)| *p == name && !(cfg!(windows) && id.is_empty())) {
+            Some((_, package, id)) => format!("{name} isn't installed. Install it with: {}", os::install(package, id)),
             None => format!("{name} isn't installed."),
         }
     })
 }
 
+/// The bash that comes with Git. Windows has one too, but that runs Linux, where the paths here mean nothing.
+#[cfg(windows)]
+fn bash() -> Option<PathBuf> {
+    let windows_own = |dir: &Path| dir.iter().any(|d| ["System32", "Sysnative", "WindowsApps"].iter().any(|w| d.eq_ignore_ascii_case(w)));
+    let mut dirs = os::search_path();
+    dirs.retain(|d| !windows_own(d));
+    // Git\cmd is in PATH, and bash in Git\bin.
+    dirs.extend(os::find("git").iter().flat_map(|git| git.ancestors().skip(2).take(2)).map(|d| d.join("bin")));
+    os::find_in("bash", &dirs)
+}
+
+/// R's installer doesn't put it into PATH.
+#[cfg(windows)]
+fn rscript() -> Option<PathBuf> {
+    let all = fs::read_dir(Path::new(&std::env::var_os("ProgramFiles")?).join("R")).ok()?.flatten();
+    all.map(|v| v.path().join("bin/Rscript.exe")).filter(|p| p.is_file()).max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
+/// The Python for a file: that of its project, or else the one that is installed.
+pub(crate) fn python(file: &Path) -> PathBuf {
+    let found = jupyter::find_python(file);
+    #[cfg(windows)]
+    if !(found.is_absolute() && found.is_file()) {
+        return installed_python().unwrap_or(found);
+    }
+    found
+}
+
+/// `python`, or the launcher `py`. Where Python isn't installed, Windows has a python.exe that
+/// only says so, or opens its shop, in the same folder where a Python from there would be. So
+/// one from that folder has to answer first, and so has a script that stands in for Python,
+/// which can't be given the long arguments that Dewim's helpers are.
+#[cfg(windows)]
+pub(crate) fn installed_python() -> Option<PathBuf> {
+    let dirs = os::search_path();
+    let files = ["python.exe", "python.bat", "python.cmd", "py.exe", "python3.exe"];
+    files.iter().flat_map(|name| dirs.iter().map(move |d| d.join(name))).find_map(|path| {
+        // Not is_file: what the shop puts there is no file to most of Windows, but it starts.
+        fs::symlink_metadata(&path).ok().filter(|m| !m.is_dir())?;
+        let exe = path.extension().is_some_and(|e| e == "exe");
+        let from_shop = path.iter().any(|d| d.eq_ignore_ascii_case("WindowsApps"));
+        if exe && !from_shop {
+            return Some(path);
+        }
+        let says = |args: &[&str]| tool::run(os::command(&path).args(args), "python", 10).ok().and_then(|out| String::from_utf8(out).ok());
+        says(&["--version"])?.starts_with("Python 3").then_some(())?;
+        if exe { Some(path) } else { says(&["-c", "import sys; print(sys.executable)"]).map(|p| PathBuf::from(p.trim())).filter(|p| p.is_file()) }
+    })
+}
+
 /// {cmd, cwd, compiled_ms, log}. `cmd` is null when it doesn't compile; `log` says why.
 fn prepare(path: &Path) -> Res {
-    let file = path.to_string_lossy().into_owned();
+    let file = os::path_text(path);
     let dir = path.parent().unwrap_or(Path::new("/"));
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if let Some(place) = ssh::locate(&file) {
@@ -73,7 +135,7 @@ fn prepare(path: &Path) -> Res {
     };
     match ext.as_str() {
         "py" => {
-            let mut plan = ready(vec![jupyter::find_python(path).to_string_lossy().into_owned(), file.clone()], dir, None, String::new());
+            let mut plan = ready(vec![os::path_text(&python(path)), file.clone()], dir, None, String::new());
             if let (Json::Obj(plan), Some((name, value))) = (&mut plan, results::python_path()) {
                 plan.insert("env".into(), obj! { name => value });
             }
@@ -81,11 +143,14 @@ fn prepare(path: &Path) -> Res {
         }
         "js" | "mjs" | "cjs" => with(&["node"], &[]),
         "ts" | "mts" => match program(&["bun", "tsx"]) {
-            Ok(p) if p.ends_with("bun") => with(&["bun"], &["run"]),
+            Ok(p) if Path::new(&p).file_stem().is_some_and(|n| n == "bun") => with(&["bun"], &["run"]),
             Ok(_) => with(&["tsx"], &[]),
             Err(_) => with(&["node"], &[]), // since version 23.6 it runs TypeScript itself
         },
         "sh" | "bash" => with(&["bash"], &[]),
+        // Windows refuses every script of PowerShell until the user changes that, or a program asks like this.
+        "ps1" if cfg!(windows) => with(&["pwsh", "powershell"], &["-ExecutionPolicy", "Bypass", "-File"]),
+        "bat" | "cmd" if cfg!(windows) => Ok(ready(commands::for_cmd(&format!("\"{}\"", file.replace('/', "\\"))), dir, None, String::new())),
         "zsh" => with(&["zsh"], &[]),
         "fish" => with(&["fish"], &[]),
         "rb" => with(&["ruby"], &[]),
@@ -96,8 +161,14 @@ fn prepare(path: &Path) -> Res {
         "jl" => with(&["julia"], &[]),
         "hs" => with(&["runghc"], &[]),
         "java" => with(&["java"], &[]),
-        "c" => compile(path, &program(&["gcc", "clang", "cc"])?, |out| vec!["-O2", "-Wall", "-fdiagnostics-color=always", &file, "-o", out, "-lm", "-pthread"].into_iter().map(String::from).collect()),
-        "cc" | "cpp" | "cxx" => compile(path, &program(&["g++", "clang++", "c++"])?, |out| vec!["-O2", "-Wall", "-std=c++20", "-fdiagnostics-color=always", &file, "-o", out, "-pthread"].into_iter().map(String::from).collect()),
+        "c" => {
+            let cc = program(&["gcc", "clang", "cc"])?;
+            compile(path, &cc, |out| with_libraries(&cc, &["-O2", "-Wall", "-fdiagnostics-color=always", &file, "-o", out], &["-lm", "-pthread"]))
+        }
+        "cc" | "cpp" | "cxx" => {
+            let cc = program(&["g++", "clang++", "c++"])?;
+            compile(path, &cc, |out| with_libraries(&cc, &["-O2", "-Wall", "-std=c++20", "-fdiagnostics-color=always", &file, "-o", out], &["-pthread"]))
+        }
         "go" => compile(path, &program(&["go"])?, |out| {
             // In a module, all files of the package belong together.
             let what = if dir.ancestors().any(|d| d.join("go.mod").is_file()) { "." } else { &file };
@@ -110,6 +181,12 @@ fn prepare(path: &Path) -> Res {
         },
         _ => Err("Dewim doesn't know how to run this kind of file.".into()),
     }
+}
+
+/// On Windows, Clang uses Visual Studio's libraries, which have these parts built in and not by these names.
+fn with_libraries(compiler: &str, args: &[&str], libraries: &[&str]) -> Vec<String> {
+    let own = cfg!(windows) && Path::new(compiler).file_stem().is_some_and(|n| n.to_string_lossy().starts_with("clang"));
+    args.iter().chain(libraries.iter().filter(|_| !own)).map(|a| a.to_string()).collect()
 }
 
 /// A script that runs the file `$1` in its folder on another computer. It does there what `prepare`
@@ -162,52 +239,73 @@ fn far(ext: &str, host: &str) -> Result<String, String> {
 /// Like `prepare`, for the debugger: builds a C, C++ or Rust file with debug
 /// information and without optimisation, so that every line can be stopped on.
 pub fn prepare_debug(path: &Path) -> Res {
-    let file = path.to_string_lossy().into_owned();
+    let file = os::path_text(path);
     let dir = path.parent().unwrap_or(Path::new("/"));
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let out = || -> Result<PathBuf, String> {
-        let mut out = output(path)?.into_os_string();
-        out.push("-debug"); // never in place of the optimised program
-        Ok(out.into())
-    };
-    let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let out = || output(path, "-debug"); // never in place of the optimised program
     match ext.as_str() {
-        "c" => compile_to(path, out()?, &program(&["gcc", "clang", "cc"])?, |o| args(&["-g", "-O0", "-Wall", &file, "-o", o, "-lm", "-pthread"])),
-        "cc" | "cpp" | "cxx" => compile_to(path, out()?, &program(&["g++", "clang++", "c++"])?, |o| args(&["-g", "-O0", "-Wall", "-std=c++20", &file, "-o", o, "-pthread"])),
+        "c" => {
+            let cc = program(&["gcc", "clang", "cc"])?;
+            compile_to(path, out()?, &cc, |o| with_libraries(&cc, &["-g", "-O0", "-Wall", &file, "-o", o], &["-lm", "-pthread"]))
+        }
+        "cc" | "cpp" | "cxx" => {
+            let cc = program(&["g++", "clang++", "c++"])?;
+            compile_to(path, out()?, &cc, |o| with_libraries(&cc, &["-g", "-O0", "-Wall", "-std=c++20", &file, "-o", o], &["-pthread"]))
+        }
         "rs" => match dir.ancestors().find(|d| d.join("Cargo.toml").is_file()) {
             Some(project) => cargo(path, project, false),
-            None => compile_to(path, out()?, &program(&["rustc"])?, |o| args(&["--edition=2021", "-g", "-C", "opt-level=0", "-o", o, &file])),
+            None => compile_to(path, out()?, &program(&["rustc"])?, |o| ["--edition=2021", "-g", "-C", "opt-level=0", "-o", o, &file].map(String::from).to_vec()),
         },
         _ => Err("Dewim can debug Python, C, C++ and Rust files.".into()),
     }
 }
 
 fn ready(cmd: Vec<String>, cwd: &Path, ms: Option<i64>, log: String) -> Json {
-    obj! { "cmd" => cmd, "cwd" => cwd.to_string_lossy().into_owned(), "compiled_ms" => ms, "log" => log }
+    obj! { "cmd" => cmd, "cwd" => os::path_text(cwd), "compiled_ms" => ms, "log" => log }
 }
 
 fn failed(cwd: &Path, ms: i64, log: String) -> Json {
-    obj! { "cmd" => Json::Null, "cwd" => cwd.to_string_lossy().into_owned(), "compiled_ms" => ms, "log" => log }
+    obj! { "cmd" => Json::Null, "cwd" => os::path_text(cwd), "compiled_ms" => ms, "log" => log }
 }
 
-/// Where the compiled program goes: one folder for each source file.
-fn output(path: &Path) -> Result<PathBuf, String> {
-    let cache = os::folder("XDG_CACHE_HOME", ".cache").ok_or("HOME is not set.")?;
+/// Where the compiled program goes: one folder for each source file. `more` ends its name.
+fn output(path: &Path, more: &str) -> Result<PathBuf, String> {
+    let cache = os::own_folder("XDG_CACHE_HOME", ".cache").ok_or("HOME is not set.")?;
     let hash = path.as_os_str().as_encoded_bytes().iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
-    let dir = cache.join(format!("dewim/run/{hash:016x}"));
+    let dir = cache.join(format!("run/{hash:016x}"));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(path.file_stem().unwrap_or("program".as_ref())))
+    let mut name = path.file_stem().unwrap_or("program".as_ref()).to_owned();
+    name.push(more);
+    name.push(std::env::consts::EXE_SUFFIX);
+    Ok(dir.join(name))
+}
+
+/// Take away an older program, so that it never runs in place of one that didn't compile.
+fn clear(out: &Path) -> Result<(), String> {
+    match fs::remove_file(out) {
+        Err(e) if e.kind() != ErrorKind::NotFound && cfg!(windows) => {
+            // Windows doesn't remove a program that runs, but lets it have another name.
+            for n in 0..50 {
+                let old = out.with_extension(format!("old{n}"));
+                let _ = fs::remove_file(&old); // from an earlier time, if it has ended since
+                if fs::rename(out, &old).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(format!("The program from the last time can't be replaced: {e}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn compile(path: &Path, compiler: &str, args: impl Fn(&str) -> Vec<String>) -> Res {
-    compile_to(path, output(path)?, compiler, args)
+    compile_to(path, output(path, "")?, compiler, args)
 }
 
 fn compile_to(path: &Path, out: PathBuf, compiler: &str, args: impl Fn(&str) -> Vec<String>) -> Res {
     let dir = path.parent().unwrap_or(Path::new("/"));
-    // So that an old program never runs in place of one that didn't compile.
-    let _ = fs::remove_file(&out);
-    let out = out.to_string_lossy().into_owned();
+    clear(&out)?;
+    let out = os::path_text(&out);
     let (ok, ms, _, log) = work(path, os::command(compiler).args(args(&out)).current_dir(dir))?;
     Ok(if ok { ready(vec![out], dir, Some(ms), log) } else { failed(dir, ms, log) })
 }
@@ -225,7 +323,7 @@ fn cargo(path: &Path, project: &Path, release: bool) -> Res {
         return Ok(failed(project, ms, log));
     }
     let made: Vec<(String, bool)> = out.lines().filter_map(|l| Json::parse(l).ok()).filter_map(|m| {
-        let exe = m.get("executable").as_str()?.to_owned();
+        let exe = os::path_text(Path::new(m.get("executable").as_str()?));
         Some((exe, m.get("target").get("src_path").as_str().is_some_and(|s| Path::new(s) == path)))
     }).collect();
     let exe = made.iter().find(|(_, mine)| *mine).or(made.first());
@@ -256,6 +354,7 @@ mod tests {
         program(&[name]).is_ok()
     }
 
+    #[cfg(unix)]
     #[test]
     fn runs_files_on_another_computer() {
         let dir = std::env::temp_dir().join(format!("dewim run far {}", std::process::id()));
@@ -295,12 +394,13 @@ mod tests {
         let go = |name: &str, text: &str| {
             let p = dir.join(name);
             fs::write(&p, text).unwrap();
-            handle("prepare", &obj! { "path" => p.to_string_lossy().into_owned() })
+            handle("prepare", &obj! { "path" => os::path_text(&p) })
         };
         let says = |plan: &Json| {
             let cmd: Vec<&str> = plan.get("cmd").as_arr().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+            assert!(!cmd.iter().any(|c| cfg!(windows) && c.contains('\\')), "{cmd:?}");
             let out = os::command(cmd[0]).args(&cmd[1..]).output().unwrap();
-            String::from_utf8(out.stdout).unwrap()
+            String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
         };
         assert_eq!(says(&go("it's me.py", "print('py')").unwrap()), "py\n");
         assert!(go("x.txt", "").unwrap_err().contains("kind of file"));
@@ -313,11 +413,44 @@ mod tests {
         }
         if has("rustc") {
             assert_eq!(says(&go("r.rs", "fn main(){println!(\"rs\")}").unwrap()), "rs\n");
+            // While it still runs, as in another window, it can be compiled again. A mistake never runs the old one.
+            let slow = go("r.rs", "fn main(){ std::thread::sleep(std::time::Duration::from_secs(60)) }").unwrap();
+            let mut child = os::command(slow.get("cmd").as_arr().unwrap()[0].as_str().unwrap()).spawn().unwrap();
+            assert!(go("r.rs", "fn main(){ x }").unwrap().get("cmd").is_null());
+            assert_eq!(says(&go("r.rs", "fn main(){println!(\"new\")}").unwrap()), "new\n");
+            assert!(child.try_wait().unwrap().is_none());
+            child.kill().unwrap();
+            child.wait().unwrap();
         }
         if has("cargo") {
             fs::write(dir.join("proj/Cargo.toml"), "[package]\nname=\"p\"\nversion=\"0.1.0\"\nedition=\"2021\"\n").unwrap();
             assert_eq!(says(&go("proj/src/main.rs", "fn main(){println!(\"cargo\")}").unwrap()), "cargo\n");
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runs_the_scripts_of_windows() {
+        let dir = std::env::temp_dir().join(format!("dewim run & scripts-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let plan = |name: &str, text: &str| {
+            fs::write(dir.join(name), text).unwrap();
+            let plan = handle("prepare", &obj! { "path" => os::path_text(&dir.join(name)) }).unwrap();
+            plan.get("cmd").as_arr().unwrap().iter().map(|c| c.as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let text = |out: std::process::Output| String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n");
+        let bat = plan("a b.BAT", "@echo bat\r\n");
+        let out = std::os::windows::process::CommandExt::raw_arg(os::command(&bat[0]).args(&bat[1..4]), format!("\"{}\"", bat[4])).output().unwrap();
+        assert_eq!(text(out), "bat\n");
+        for (name, code, said) in [("it's.ps1", "Write-Output 'ps'\r\n", "ps\n"), ("a.sh", "echo \"$((40 + 2))\" \"${0##*/}\"\n", "42 a.sh\n")] {
+            let cmd = plan(name, code);
+            assert_eq!(text(os::command(&cmd[0]).args(&cmd[1..]).output().unwrap()), said, "{cmd:?}");
+        }
+        // Windows has a bash of its own, which doesn't know these files.
+        assert!(!bash().unwrap().iter().any(|d| d.eq_ignore_ascii_case("System32")));
+        let python = installed_python().unwrap();
+        assert!(tool::run(os::command(&python).arg("--version"), "test", 30).unwrap().starts_with(b"Python 3"), "{}", python.display());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

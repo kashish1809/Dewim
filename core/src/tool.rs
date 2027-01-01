@@ -5,8 +5,9 @@ use crate::os::{self, Start};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    process::{Command, Output, Stdio},
-    sync::{Mutex, MutexGuard},
+    path::Path,
+    process::{Child, Command, Output, Stdio},
+    sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
@@ -16,6 +17,72 @@ const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 struct Running {
     job: String,
     stopped: bool,
+    group: Arc<Group>,
+}
+
+/// A program that was started with `own_group`, and all it started, also once the program
+/// itself has ended. The same rule as for `os::kill_tree`: only while its number is its own.
+pub(crate) struct Group {
+    pid: u32,
+    /// What Windows has instead of a group: everything that the program starts belongs to it too.
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl Group {
+    /// Called straight after the start, before the program has started anything itself.
+    pub fn of(child: &Child) -> Group {
+        Group {
+            pid: child.id(),
+            #[cfg(windows)]
+            job: job::with(child),
+        }
+    }
+
+    pub fn kill(&self) {
+        #[cfg(windows)]
+        if self.job.as_ref().is_some_and(job::end) {
+            return;
+        }
+        os::kill_tree(self.pid);
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    use std::{
+        ffi::c_void,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::Child,
+        ptr::null,
+    };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(security: *const c_void, name: *const u16) -> *mut c_void;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn TerminateJobObject(job: *mut c_void, code: u32) -> i32;
+    }
+
+    /// A new job with this program in it.
+    pub fn with(child: &Child) -> Option<OwnedHandle> {
+        // SAFETY: both arguments may be null: nobody inherits the job, and it has no name.
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job.is_null() {
+            return None;
+        }
+        // SAFETY: the call above gave us this handle, and nothing else closes it.
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        // SAFETY: both handles are open, as `job` and `child` own them.
+        let inside = unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0;
+        inside.then_some(job)
+    }
+
+    /// End every program in it. True when that worked.
+    pub fn end(job: &OwnedHandle) -> bool {
+        // SAFETY: the handle is open, as `job` owns it.
+        unsafe { TerminateJobObject(job.as_raw_handle(), 1) != 0 }
+    }
 }
 
 /// Programs at work, by process id.
@@ -42,15 +109,18 @@ pub fn run(cmd: &mut Command, job: &str, secs: u64) -> Result<Vec<u8>, String> {
 
 /// The same with some input, and whatever the program's exit code is. It may write up to `max` bytes.
 pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -> Result<Output, String> {
-    let name = cmd.get_program().to_string_lossy().into_owned();
+    // On Windows `os::command` has made the name a whole path.
+    let name = cmd.get_program();
+    let name = if cfg!(windows) { Path::new(name).file_stem().unwrap_or(name) } else { name }.to_string_lossy().into_owned();
     cmd.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped()).own_group();
-    let mut child = {
+    let (mut child, group) = {
         let mut list = running();
         let child = cmd
             .spawn()
             .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { format!("{name} is not installed") } else { e.to_string() })?;
-        list.insert(child.id(), Running { job: job.to_owned(), stopped: false });
-        child
+        let group = Arc::new(Group::of(&child));
+        list.insert(child.id(), Running { job: job.to_owned(), stopped: false, group: group.clone() });
+        (child, group)
     };
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.to_vec();
@@ -75,7 +145,7 @@ pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -
         match child.try_wait() {
             Ok(None) if !late && Instant::now() > end => {
                 late = true;
-                os::kill_tree(child.id());
+                group.kill();
             }
             Ok(None) => {}
             Ok(Some(status)) => break (Ok(status), list.remove(&child.id()).is_some_and(|r| r.stopped)),
@@ -88,7 +158,7 @@ pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -
     while !stopped && !late && !(out.is_finished() && err.is_finished()) {
         if Instant::now() > end {
             late = true;
-            os::kill_tree(child.id()); // its group still has that program, so the number isn't free
+            group.kill(); // it still has that program, so the number isn't free
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -107,16 +177,16 @@ pub fn output(cmd: &mut Command, input: &[u8], job: &str, secs: u64, max: u64) -
 
 /// Stop the programs of one job.
 pub fn stop(job: &str) {
-    for (pid, r) in running().iter_mut().filter(|(_, r)| r.job == job) {
+    for r in running().values_mut().filter(|r| r.job == job) {
         r.stopped = true;
-        os::kill_tree(*pid);
+        r.group.kill();
     }
 }
 
 pub fn shutdown() {
-    for (pid, r) in running().iter_mut() {
+    for r in running().values_mut() {
         r.stopped = true;
-        os::kill_tree(*pid);
+        r.group.kill();
     }
 }
 
@@ -151,5 +221,19 @@ mod tests {
         let mut early = os::command("sh");
         assert_eq!(output(early.args(["-c", "exit 4"]), &[b'x'; 300_000], "a", 5, 1000).unwrap().status.code(), Some(4));
         assert!(t.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn leaves_nothing_running() {
+        let file = std::env::temp_dir().join(format!("dewim-tool-{}", std::process::id()));
+        // The program itself is gone when its time is up, and only what it started is left.
+        let script = format!("(while :; do echo x >> '{}'; sleep 0.1; done) & echo done", os::path_text(&file));
+        assert!(sh(&script, "a", 2).unwrap_err().contains("too long"));
+        let size = || std::fs::metadata(&file).unwrap().len();
+        thread::sleep(Duration::from_millis(300));
+        let before = size();
+        thread::sleep(Duration::from_millis(600));
+        assert!(before > 0 && size() == before);
+        std::fs::remove_file(&file).unwrap();
     }
 }

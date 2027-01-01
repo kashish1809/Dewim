@@ -1,8 +1,12 @@
 // Runs the active file in the terminal panel, and shows how long it took and
 // how much memory it used.
 
+import { onWindows } from "./paths";
+
 /** Files that can be run; core/src/run.rs knows how. */
-export const RUNNABLE = /\.(py|m?js|cjs|m?ts|c|cc|cpp|cxx|rs|go|java|sh|bash|zsh|fish|rb|php|lua|pl|r|jl|hs|zig)$/i;
+export const RUNNABLE = onWindows
+  ? /\.(py|m?js|cjs|m?ts|c|cc|cpp|cxx|rs|go|java|sh|bash|ps1|bat|cmd|rb|php|lua|pl|r|jl|hs|zig)$/i
+  : /\.(py|m?js|cjs|m?ts|c|cc|cpp|cxx|rs|go|java|sh|bash|zsh|fish|rb|php|lua|pl|r|jl|hs|zig)$/i;
 
 export interface Plan {
   /** Null when the file doesn't compile; `log` says why. */

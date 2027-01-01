@@ -12,8 +12,13 @@ use std::{
 };
 
 const DESKTOP: &[&str] = &["t3code", "t3code-nightly"];
-const MISSING: &str = "T3 Code isn't installed. Install the app with: paru -S t3code-bin\n\
-    To use it in a Dewim window, install its command line instead: npm install -g t3";
+const MISSING: &str = if cfg!(windows) {
+    "T3 Code isn't installed. Install the app with: winget install T3Tools.T3Code\n\
+    To use it in a Dewim window, install its command line instead: npm install -g t3"
+} else {
+    "T3 Code isn't installed. Install the app with: paru -S t3code-bin\n\
+    To use it in a Dewim window, install its command line instead: npm install -g t3"
+};
 /// The first start prepares a database, which can take a while.
 const START: Duration = Duration::from_secs(90);
 const ASK: Duration = Duration::from_secs(30);
@@ -87,8 +92,14 @@ fn running() -> bool {
     server().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
 }
 
+/// The folder as T3 Code writes it.
+fn native(root: &str) -> String {
+    app::native(Path::new(root)).to_string_lossy().into_owned()
+}
+
 /// A one-time sign-in link to T3 Code with this folder as a project.
 fn open(t3: &Path, root: &str) -> Result<String, String> {
+    let root = &*native(root);
     let _guard = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     if !running() {
         match start(t3, root) {
@@ -108,6 +119,7 @@ fn open(t3: &Path, root: &str) -> Result<String, String> {
 /// Opens the folder and starts a thread in it with a question. `error` says why there is no thread.
 fn ask(t3: &Path, root: &str, prompt: &str) -> Res {
     let url = open(t3, root)?;
+    let root = &*native(root);
     // Straight after its start it may not list the folder yet.
     for left in (0..5).rev() {
         // The question goes in as input, so it can be long, and start with a dash.
@@ -228,7 +240,7 @@ fn stop(mut child: Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
 
     #[test]
     fn links_always_point_at_this_computer() {
@@ -249,10 +261,12 @@ mod tests {
     #[test]
     fn finds_the_logo() {
         let dir = std::env::temp_dir().join(format!("dewim-t3-logo-{}", std::process::id()));
-        let logo = |home: &str| page_icon(&dir.join("command"), &dir.join(home));
+        let command = dir.join(if cfg!(windows) { "t3/t3" } else { "command" });
+        let logo = |home: &str| page_icon(&command, &dir.join(home));
         fs::create_dir_all(dir.join("t3/client")).unwrap();
         fs::write(dir.join("t3/t3"), "").unwrap();
-        std::os::unix::fs::symlink("t3/t3", dir.join("command")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("t3/t3", &command).unwrap();
         assert_eq!(logo("home"), None);
 
         fs::create_dir_all(dir.join("home/runtime/versions/0.1.17/client")).unwrap();
@@ -266,16 +280,15 @@ mod tests {
 
     /// A stand-in for `t3` that remembers a running server in a file.
     fn fake(dir: &Path) -> PathBuf {
-        let file = dir.join("t3");
         let script = r#"#!/bin/sh
 D="$(dirname "$0")"
-echo "$PWD|$*" >> "$D/log"
+echo "$(pwd -W 2>/dev/null || pwd)|$*" >> "$D/log"
 case "$1" in
   start) if [ -f "$D/up" ]; then echo "A T3 Code server is already running for ~/.t3" >&2; exit 1; fi
     if [ -f "$D/broken" ]; then echo "no database" >&2; exit 1; fi
     trap 'echo bye >> "$D/log"; exit 0' TERM
     echo "Authentication required."; echo "  pairingUrl: http://127.0.0.1:4001/pair#token=first"
-    while :; do sleep 0.05; done;;
+    while :; do echo >> "$D/beat"; sleep 0.05; done;;
   project) echo "exists" >&2; exit 1;;
   thread) if [ -f "$D/old" ]; then echo "Unknown subcommand" >&2; exit 1; fi
     if [ ! -f "$D/listed" ]; then touch "$D/listed"; echo "No T3 Code project matches '$4'." >&2; exit 1; fi
@@ -283,15 +296,24 @@ case "$1" in
   pair) echo "Pairing with this computer."; echo "Pairing URL: http://10.0.0.2:4001/pair#token=second";;
 esac
 "#;
+        let file = dir.join("t3");
         fs::write(&file, script).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-        file
+        #[cfg(unix)]
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        if !cfg!(windows) {
+            return file;
+        }
+        // As npm makes one there: a script for cmd that starts the program.
+        let start = dir.join("t3.cmd");
+        fs::write(&start, "@sh \"%~dp0t3\" %*\r\n").unwrap();
+        start
     }
 
     #[test]
     fn hands_over_a_question() {
         let dir = std::env::temp_dir().join(format!("dewim-t3-ask-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
+        let dir = os::canonicalize(&dir).unwrap();
         let t3 = fake(&dir);
         fs::write(dir.join("up"), "").unwrap(); // running elsewhere, so this test owns no server
         let root = dir.to_str().unwrap();
@@ -299,7 +321,7 @@ esac
         let answer = ask(&t3, root, &prompt).unwrap();
         assert_eq!(answer, obj! { "url" => "http://127.0.0.1:4001/pair#token=second", "started" => true });
         assert_eq!(fs::read_to_string(dir.join("asked")).unwrap(), prompt);
-        assert!(fs::read_to_string(dir.join("log")).unwrap().contains(&format!("/|thread start --json {root} -\n")));
+        assert!(fs::read_to_string(dir.join("log")).unwrap().contains(&format!("/|thread start --json {} -\n", native(root))));
         // A version without threads on its command line
         fs::write(dir.join("old"), "").unwrap();
         let answer = ask(&t3, root, "why?").unwrap();
@@ -313,7 +335,7 @@ esac
         let dir = std::env::temp_dir().join(format!("dewim-t3-{}", std::process::id()));
         let root = dir.join("my project");
         fs::create_dir_all(&root).unwrap();
-        let root = os::canonicalize(&root).unwrap().to_string_lossy().into_owned();
+        let root = os::path_text(&os::canonicalize(&root).unwrap());
         let t3 = fake(&dir);
         let log = || fs::read_to_string(dir.join("log")).unwrap();
 
@@ -323,9 +345,14 @@ esac
 
         // A second time it joins the running one.
         assert_eq!(open(&t3, &root).unwrap(), "http://127.0.0.1:4001/pair#token=second");
-        assert!(log().contains(&format!("project add {root}")));
+        assert!(log().contains(&format!("project add {}", native(&root))));
         shutdown();
-        assert!(log().ends_with("bye\n"), "{}", log());
+        // On Windows it can't be asked to end, so it has no last word.
+        assert!(cfg!(windows) || log().ends_with("bye\n"), "{}", log());
+        let beat = || fs::metadata(dir.join("beat")).unwrap().len();
+        let before = beat();
+        thread::sleep(Duration::from_millis(400));
+        assert!(before > 0 && beat() == before, "its server still runs");
 
         // One that was started elsewhere is joined, not owned.
         fs::write(dir.join("up"), "").unwrap();

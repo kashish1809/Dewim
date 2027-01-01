@@ -32,6 +32,15 @@ fn root(a: &Json) -> Result<PathBuf, String> {
     os::canonicalize(a.str_arg("root")?).map_err(|e| e.to_string())
 }
 
+/// A command line for Windows' own shell, as a program and its arguments. The last one has to
+/// reach it between one pair of quotes and otherwise as it is, without a \ before the quotes in
+/// it: /S takes that pair off again, and the rest is read as if it had been typed.
+pub(crate) fn for_cmd(line: &str) -> Vec<String> {
+    let system = env::var("SystemRoot").ok().filter(|s| Path::new(s).is_absolute()).unwrap_or_else(|| r"C:\Windows".into());
+    // With \, as cmd looks for its options behind a /.
+    [&*format!(r"{system}\System32\cmd.exe"), "/D", "/S", "/C", line].map(String::from).to_vec()
+}
+
 /// {cmd, cwd, env, compiled_ms, log}, as run.prepare gives it. The command line is
 /// the user's own, so the user's shell reads it.
 fn prepare(a: &Json) -> Res {
@@ -49,7 +58,7 @@ fn prepare(a: &Json) -> Res {
     let folder = a.get("folder").as_str().unwrap_or("");
     let cwd = base.join(folder);
     if !cwd.is_dir() {
-        return Err(format!("The folder {} doesn't exist. Edit the command to choose another.", cwd.display()));
+        return Err(format!("The folder {} doesn't exist. Edit the command to choose another.", os::path_text(&cwd)));
     }
     let mut env = BTreeMap::new();
     if let Json::Obj(vars) = a.get("env") {
@@ -63,12 +72,14 @@ fn prepare(a: &Json) -> Res {
     }
     let cmd = if cwd.to_str().and_then(ssh::locate).is_some() {
         ["sh", "-c", "exec \"${SHELL:-/bin/sh}\" -c \"$1\"", "sh", line].map(String::from).to_vec()
+    } else if cfg!(windows) {
+        for_cmd(line)
     } else {
         let shell = env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
         vec![shell, "-c".into(), line.to_owned()]
     };
     Ok(obj! {
-        "cmd" => cmd, "cwd" => cwd.to_string_lossy().into_owned(), "env" => Json::Obj(env),
+        "cmd" => cmd, "cwd" => os::path_text(&cwd), "env" => Json::Obj(env),
         "compiled_ms" => Json::Null, "log" => "",
     })
 }
@@ -78,11 +89,11 @@ fn prepare(a: &Json) -> Res {
 fn read(path: &Path) -> Result<Option<String>, String> {
     match fs::metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Couldn't read {}: {e}", path.display())),
-        Ok(m) if !m.is_file() || m.len() > MAX => return Err(format!("{} is too big, or not a file.", path.display())),
+        Err(e) => return Err(format!("Couldn't read {}: {e}", os::path_text(path))),
+        Ok(m) if !m.is_file() || m.len() > MAX => return Err(format!("{} is too big, or not a file.", os::path_text(path))),
         Ok(_) => {}
     }
-    fs::read_to_string(path).map(Some).map_err(|e| format!("Couldn't read {}: {e}", path.display()))
+    fs::read_to_string(path).map(Some).map_err(|e| format!("Couldn't read {}: {e}", os::path_text(path)))
 }
 
 /// The whole of commands.json, with a list under "commands".
@@ -188,7 +199,7 @@ fn list(root: &Path) -> Json {
     let crates: Vec<PathBuf> = files.iter().filter(|p| p.ends_with("Cargo.toml")).cloned().collect();
     for path in &files {
         let dir = path.parent().unwrap_or(root);
-        let relative = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned();
+        let relative = |p: &Path| os::path_text(p.strip_prefix(root).unwrap_or(p));
         // A crate inside another one's workspace is built from there.
         if path.ends_with("Cargo.toml") && crates.iter().any(|c| c != path && dir.starts_with(c.parent().unwrap_or(root))) {
             continue;
@@ -233,8 +244,35 @@ fn list(root: &Path) -> Json {
 
 /// A word that any shell takes as it is, quoted if needed.
 fn quote(word: &str) -> String {
+    if cfg!(windows) {
+        return quote_for_cmd(word);
+    }
     let plain = |c: char| c.is_alphanumeric() || "-_./:@%+,".contains(c);
     if !word.is_empty() && word.chars().all(plain) { word.to_owned() } else { format!("'{}'", word.replace('\'', "'\\''")) }
+}
+
+/// The same for Windows, where the shell knows only double quotes, and programs take \" for one
+/// inside them. Nothing keeps the shell from filling in a %variable%.
+fn quote_for_cmd(word: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || r"-_./\:@%+".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in word.chars() {
+        if c == '"' {
+            // Each \ before a quote is one of a pair, or it would take the quote's meaning away.
+            out += &r"\".repeat(slashes + 1);
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+        out.push(c);
+    }
+    out += &r"\".repeat(slashes);
+    out.push('"');
+    // The shell takes \" for an end of the quotes, and would read & and | behind it. With a ^ before
+    // each character that means something to it, it sees no quotes at all.
+    if word.contains('"') { out.chars().flat_map(|c| r#"()^"<>&|"#.contains(c).then_some('^').into_iter().chain([c])).collect() } else { out }
 }
 
 type Found = Vec<(String, String)>;
@@ -293,9 +331,10 @@ fn tasks(root: &Path, text: &str) -> Result<(Vec<Json>, usize), String> {
 fn one_task(root: &Path, file: &Json, task: &Json) -> Option<Json> {
     let kind = task.get("type").as_str().unwrap_or("shell");
     let name = task.get("label").as_str().or(task.get("taskName").as_str())?;
-    // What is set for Linux wins over the task, and the task over the whole file.
-    let pick = |key: &str| [task.get("linux"), task, file.get("linux"), file].into_iter().map(|j| j.get(key)).find(|v| !v.is_null());
-    let option = |key: &str| [task.get("linux"), task, file.get("linux"), file].into_iter().map(|j| j.get("options").get(key)).find(|v| !v.is_null());
+    // What is set for this system wins over the task, and the task over the whole file.
+    let system = if cfg!(windows) { "windows" } else { "linux" };
+    let pick = |key: &str| [task.get(system), task, file.get(system), file].into_iter().map(|j| j.get(key)).find(|v| !v.is_null());
+    let option = |key: &str| [task.get(system), task, file.get(system), file].into_iter().map(|j| j.get("options").get(key)).find(|v| !v.is_null());
     if kind != "shell" && kind != "process" {
         return None;
     }
@@ -303,7 +342,7 @@ fn one_task(root: &Path, file: &Json, task: &Json) -> Option<Json> {
         let (value, quoting) = (j.as_str().or(j.get("value").as_str())?, j.get("quoting").as_str());
         let value = fill(root, value)?;
         Some(match quoting {
-            Some("weak") => format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")),
+            Some("weak") if !cfg!(windows) => format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"")),
             Some(_) => quote(&value),
             None if kind == "process" => quote(&value),
             // The shell reads these, but a space inside an argument is part of it.
@@ -326,12 +365,14 @@ fn one_task(root: &Path, file: &Json, task: &Json) -> Option<Json> {
             env.insert(k.clone(), Json::from(fill(root, v.as_str()?)?));
         }
     }
-    let folder = Path::new(&folder).strip_prefix(root).map_or(folder.clone(), |p| p.to_string_lossy().into_owned());
+    let folder = Path::new(&folder).strip_prefix(root).map_or_else(|_| os::path_text(Path::new(&folder)), os::path_text);
     Some(obj! { "from" => ".vscode/tasks.json", "name" => name, "command" => line, "folder" => folder, "env" => Json::Obj(env) })
 }
 
-/// Fill in VS Code's ${variables}. None when one needs VS Code itself, such as ${input:name}.
+/// Fill in VS Code's ${variables}, with paths as this system writes them. None when one needs
+/// VS Code itself, such as ${input:name}.
 fn fill(root: &Path, text: &str) -> Option<String> {
+    let native = |p: &Path| p.to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR);
     let far = root.to_str().and_then(ssh::locate).is_some();
     let mut out = String::new();
     let mut rest = text;
@@ -339,12 +380,12 @@ fn fill(root: &Path, text: &str) -> Option<String> {
         let end = at + rest[at..].find('}')?;
         out += &rest[..at];
         out += &match &rest[at + 2..end] {
-            "workspaceFolder" | "workspaceRoot" | "cwd" => root.to_string_lossy().into_owned(),
+            "workspaceFolder" | "workspaceRoot" | "cwd" => native(root),
             "workspaceFolderBasename" => root.file_name()?.to_string_lossy().into_owned(),
-            "pathSeparator" | "/" => "/".into(),
+            "pathSeparator" | "/" => std::path::MAIN_SEPARATOR_STR.into(),
             // These would be this computer's.
             name if far && (name == "userHome" || name.starts_with("env:")) => return None,
-            "userHome" => os::path_text(&os::home()?),
+            "userHome" => native(&os::home()?),
             name => env::var(name.strip_prefix("env:")?).unwrap_or_default(),
         };
         rest = &rest[end + 1..];
@@ -461,7 +502,9 @@ mod tests {
         write("crates/a/Cargo.toml", "[package]\n");
         write("crates/a/deep/deeper/Makefile", "far:\n");
         assert_eq!(found(&root), [
-            "package.json: build = yarn run build", "package.json: it's here = yarn run 'it'\\''s here'", "package.json: prepare = yarn run prepare",
+            "package.json: build = yarn run build",
+            if cfg!(windows) { "package.json: it's here = yarn run \"it's here\"" } else { "package.json: it's here = yarn run 'it'\\''s here'" },
+            "package.json: prepare = yarn run prepare",
             "Cargo.toml: build = cargo build", "Cargo.toml: test = cargo test",
             "Makefile: all = make all", "Makefile: clean = make clean", "Makefile: another = make another",
             "web/package.json: dev = pnpm run dev",
@@ -483,7 +526,7 @@ mod tests {
     { "label": "plain", "type": "shell", "command": "echo $HOME // no comment", },
     { "label": "args", "command": "echo", "args": ["*.c", "a b", { "value": "$X y", "quoting": "strong" }, { "value": "$X", "quoting": "weak" }] },
     { "label": "process", "type": "process", "command": "/bin/echo", "args": ["$HOME", "it's"], "options": { "cwd": "${workspaceFolder}/sub", "env": { "A": "${env:NOT_SET_HERE}b" } } },
-    { "label": "linux", "command": "dir", "linux": { "command": "ls" }, "windows": { "command": "x" } },
+    { "label": "system", "command": "dir", "linux": { "command": "ls" }, "windows": { "command": "ver ${workspaceFolderBasename}${/}x" } },
     { "label": "asks", "command": "echo ${input:name}" },
     { "label": "file", "command": "gcc ${file}" },
     { "type": "npm", "script": "build" },
@@ -491,11 +534,12 @@ mod tests {
   ],
 }"#).unwrap();
         let all = list(&root);
+        let here = |linux: &str, windows: String| format!(".vscode/tasks.json: {}", if cfg!(windows) { &windows } else { linux });
         assert_eq!(found(&root), [
-            ".vscode/tasks.json: plain = echo $HOME // no comment",
-            ".vscode/tasks.json: args = echo *.c 'a b' '$X y' \"$X\"",
-            ".vscode/tasks.json: process = /bin/echo '$HOME' 'it'\\''s'",
-            ".vscode/tasks.json: linux = ls",
+            ".vscode/tasks.json: plain = echo $HOME // no comment".to_owned(),
+            here("args = echo *.c 'a b' '$X y' \"$X\"", r#"args = echo *.c "a b" "$X y" "$X""#.into()),
+            here("process = /bin/echo '$HOME' 'it'\\''s'", r#"process = /bin/echo "$HOME" "it's""#.into()),
+            here("system = ls", format!(r"system = ver {}\x", root.file_name().unwrap().to_str().unwrap())),
         ]);
         let process = &all.get("commands").as_arr().unwrap()[2];
         assert_eq!((process.get("folder").as_str(), process.get("env").get("A").as_str()), (Some("sub"), Some("b")));
@@ -507,15 +551,40 @@ mod tests {
     #[test]
     fn needs_trust_unless_it_is_the_users_own() {
         let root = folder("trust");
-        let at = root.to_string_lossy().into_owned();
+        let at = os::path_text(&root);
         let args = |own: bool, folder: &str| obj! { "root" => at.clone(), "own" => own, "command" => "true && echo", "folder" => folder };
         assert!(prepare(&args(false, "")).unwrap_err().contains("trusted"));
         let plan = prepare(&args(true, "")).unwrap();
-        assert_eq!(plan.get("cmd").as_arr().unwrap()[1..], ["-c".into(), "true && echo".into()]);
+        let options: &[&str] = if cfg!(windows) { &["/D", "/S", "/C"] } else { &["-c"] };
+        assert_eq!(plan.get("cmd").as_arr().unwrap()[1..], [options, &["true && echo"]].concat().into_iter().map(Json::from).collect::<Vec<_>>());
         assert_eq!(plan.get("cwd").as_str(), Some(&*format!("{at}/")));
         assert!(prepare(&args(true, "gone")).unwrap_err().contains("doesn't exist"));
         let bad = obj! { "root" => at.clone(), "own" => true, "command" => "x", "env" => obj! { "A=B" => "1" } };
         assert!(prepare(&bad).unwrap_err().contains("environment"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn quotes_words_for_windows() {
+        for (word, quoted) in [("a-b.c", "a-b.c"), ("a b", r#""a b""#), ("", r#""""#), ("a&b", r#""a&b""#), (r"C:\a b\", r#""C:\a b\\""#), (r#"say "hi""#, r#"^"say \^"hi\^"^""#), (r#"a\"&b"#, r#"^"a\\\^"^&b^""#)] {
+            assert_eq!(quote_for_cmd(word), quoted);
+        }
+    }
+
+    /// How a program has to be given what `for_cmd` makes, as the terminal does too.
+    #[cfg(windows)]
+    #[test]
+    fn a_line_reaches_the_shell_as_it_is() {
+        use std::os::windows::process::CommandExt;
+        let says = |line: &str| {
+            let words = for_cmd(line);
+            let out = os::command(&words[0]).args(&words[1..4]).raw_arg(format!("\"{}\"", words[4])).env("DEWIM_X", "a b").output().unwrap();
+            (String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n"), out.status.code())
+        };
+        assert_eq!(says(r#"echo "a & b" & echo c^&d %DEWIM_X%"#), ("\"a & b\" \nc&d a b\n".into(), Some(0)));
+        assert_eq!(says(r#""echo" x || echo "none" && exit 7"#).1, Some(7));
+        let python = crate::run::installed_python().unwrap();
+        let line = format!(r#""{}" -c "import sys; print(sys.argv[1:])" {} {} && echo ok"#, python.display(), quote(r#"a "b & c" \"#), quote("d|e"));
+        assert_eq!(says(&line).0, format!("{}\nok\n", r#"['a "b & c" \\', 'd|e']"#));
     }
 }
