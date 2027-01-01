@@ -57,7 +57,16 @@ pub fn open(app: &App) -> tauri::Result<()> {
 /// which loses unsaved text, and pages get no drag and drop, because Tauri keeps it for itself.
 #[cfg(windows)]
 pub fn like_a_program<'a, M: Manager<tauri::Wry>>(builder: WebviewWindowBuilder<'a, tauri::Wry, M>) -> WebviewWindowBuilder<'a, tauri::Wry, M> {
-    builder.browser_accelerator_keys(false).disable_drag_drop_handler()
+    let builder = builder.browser_accelerator_keys(false).disable_drag_drop_handler();
+    // Only in debug builds, for tests/window.mjs: a port at which a driver reaches the pages. Every
+    // window needs the same arguments, and these take the place of Tauri's own, the first two.
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::var("DEWIM_TEST_PORT").ok().and_then(|p| p.parse::<u16>().ok()) {
+        return builder.additional_browser_args(&format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port={port}"
+        ));
+    }
+    builder
 }
 
 /// Moves the window to the very pixel where it was. Its builder only takes logical pixels, in

@@ -105,19 +105,21 @@ async function edgeDriver(version) {
  */
 async function startApp() {
   app = spawn(program, [], {
-    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}`, WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview") },
+    env: { ...env, DEWIM_TEST_PORT: String(DEBUG_PORT), WEBVIEW2_USER_DATA_FOLDER: join(dir, "webview") },
     stdio: ["ignore", "pipe", "pipe"],
   });
   for (const stream of [app.stdout, app.stderr]) stream.setEncoding("utf8").on("data", (text) => (said += text));
   app.on("error", (err) => (said += err));
+  let seen = "";
   for (let i = 0; i < 240; i++) {
     await sleep(250);
     if (app.exitCode !== null) break;
-    const pages = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then((r) => r.json(), () => []);
+    const pages = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then((r) => r.json(), (err) => ((seen = `nothing at the port (${err.cause?.code ?? err.message})`), []));
+    if (pages.length) seen = `pages: ${pages.map((p) => `${p.type} ${p.url}`).join(", ")}`;
     if (pages.some((p) => p.type === "page" && /tauri\.localhost/.test(p.url))) return;
   }
   const end = app.exitCode === null ? "is running, but its web view doesn't answer" : `ended with ${app.exitCode}`;
-  throw new Error(`Dewim ${end}. It said: ${said || "nothing"}`);
+  throw new Error(`Dewim ${end}, ${seen}. It said: ${said || "nothing"}`);
 }
 
 /** Runs PowerShell with Windows' calls for windows at hand as [Win.Api], and Dewim's window as $w. */
