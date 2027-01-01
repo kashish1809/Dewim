@@ -1,8 +1,8 @@
-//! Notices when other programs change the open folder or the open files.
-//! Linux only, through inotify. A thread collects changes for a moment and
-//! sends them together as "files-watch" {paths, git, all}.
+//! Notices when other programs change the open folder or the open files, through inotify on
+//! Linux and ReadDirectoryChangesW on Windows (watch/windows.rs). A thread collects changes
+//! for a moment and sends them together as "files-watch" {paths, git, all}.
 
-use crate::{ssh, Json, Res};
+use crate::{os, ssh, Json, Res};
 use std::path::PathBuf;
 
 pub fn handle(cmd: &str, a: &Json) -> Res {
@@ -15,14 +15,14 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             if root.iter().chain(&files).any(|p| !p.is_absolute()) {
                 return Err("watch.set needs absolute paths".into());
             }
-            // inotify sees nothing of what happens on another computer.
+            // Nothing here sees what happens on another computer.
             let (far, files): (Vec<_>, _) = files.into_iter().partition(|f| f.to_str().and_then(ssh::locate).is_some());
             let far = ssh::watch(a.get("root").as_str(), far);
             let root = root.filter(|r| r.to_str().and_then(ssh::locate).is_none());
             let mut out = imp::set(root, files)?;
             if let Json::Obj(out) = &mut out {
                 if let Some(Json::Arr(missed)) = out.get_mut("missed") {
-                    missed.extend(far.iter().map(|p| Json::from(p.to_string_lossy().into_owned())));
+                    missed.extend(far.iter().map(|p| Json::from(os::path_text(p))));
                 }
             }
             Ok(out)
@@ -36,7 +36,7 @@ pub fn shutdown() {
     imp::shutdown();
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod imp {
     use super::*;
 
@@ -47,21 +47,23 @@ mod imp {
     pub fn shutdown() {}
 }
 
-#[cfg(target_os = "linux")]
-mod imp {
+#[cfg(any(target_os = "linux", windows))]
+use common as imp;
+
+/// The same on both systems: the thread, what counts as a change, and when changes are sent.
+#[cfg(any(target_os = "linux", windows))]
+mod common {
+    #[cfg(target_os = "linux")]
+    use super::linux as system;
+    #[cfg(windows)]
+    use super::windows as system;
     use super::*;
     use crate::files::HIDDEN;
     use std::{
-        collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-        ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString, OsStr, OsString},
-        fs, io,
-        ops::Bound,
-        os::{
-            fd::{AsRawFd, FromRawFd, OwnedFd},
-            unix::ffi::OsStrExt,
-        },
+        collections::BTreeSet,
+        ffi::OsStr,
+        fs,
         path::Path,
-        rc::Rc,
         sync::{
             atomic::{AtomicBool, Ordering},
             mpsc, Arc, Mutex, MutexGuard,
@@ -74,10 +76,239 @@ mod imp {
     const WINDOW: Duration = Duration::from_millis(100);
     const MAX_WINDOW: Duration = Duration::from_millis(800);
     /// Pause between reads, so a program that writes all the time doesn't wake us each time.
-    const REST: Duration = Duration::from_millis(20);
-    /// An open file that is written to but never closed, such as a log, is reported this often.
-    const SLOW: Duration = Duration::from_secs(1);
+    pub const REST: Duration = Duration::from_millis(20);
+    /// How often to look again for a folder that is gone. On Linux also how often an open file is
+    /// reported that is written to but never closed, such as a log.
+    pub const SLOW: Duration = Duration::from_secs(1);
     const MAX_PATHS: usize = 500;
+
+    pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ---------- Starting and stopping ----------
+
+    pub type Sink = Arc<dyn Fn(&str, &Json) + Send + Sync>;
+    /// The open files, and where to answer which of them can't be watched.
+    type Mail = (Vec<PathBuf>, mpsc::Sender<Vec<PathBuf>>);
+
+    /// What the thread and its callers share.
+    pub struct Shared {
+        pub wake: system::Wake,
+        pub stop: AtomicBool,
+        pub mail: Mutex<Option<Mail>>,
+    }
+
+    impl Shared {
+        fn stop(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+            self.wake.wake();
+        }
+    }
+
+    pub struct Running {
+        root: Option<PathBuf>,
+        shared: Arc<Shared>,
+        thread: JoinHandle<()>,
+    }
+
+    static CURRENT: Mutex<Option<Running>> = Mutex::new(None);
+
+    pub fn set(root: Option<PathBuf>, files: Vec<PathBuf>) -> Res {
+        set_in(&CURRENT, root, files, Arc::new(crate::emit))
+    }
+
+    pub fn shutdown() {
+        stop_in(&CURRENT);
+    }
+
+    pub fn set_in(slot: &Mutex<Option<Running>>, root: Option<PathBuf>, files: Vec<PathBuf>, sink: Sink) -> Res {
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut current = lock(slot);
+            // The same folder is not read again just because a file was opened.
+            if !current.as_ref().is_some_and(|r| r.root == root && !r.thread.is_finished()) {
+                // The old thread ends by itself; waiting could take long on a slow drive.
+                if let Some(old) = current.take() {
+                    old.shared.stop();
+                }
+                *current = Some(start(root, sink)?);
+            }
+            if let Some(r) = &*current {
+                *lock(&r.shared.mail) = Some((files.clone(), tx));
+                r.shared.wake.wake();
+            }
+        }
+        // No answer: the thread hangs on a slow drive or has been replaced.
+        let missed = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(files);
+        let missed: Vec<_> = missed.iter().map(|p| os::path_text(p)).collect();
+        Ok(obj! { "supported" => true, "missed" => missed })
+    }
+
+    pub fn stop_in(slot: &Mutex<Option<Running>>) {
+        let Some(r) = lock(slot).take() else { return };
+        r.shared.stop();
+        for _ in 0..200 {
+            if r.thread.is_finished() {
+                let _ = r.thread.join();
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn start(root: Option<PathBuf>, sink: Sink) -> Result<Running, String> {
+        let run = system::prepare(root.clone(), sink)?;
+        let shared = Arc::new(Shared { wake: system::Wake::new().map_err(|e| e.to_string())?, stop: AtomicBool::new(false), mail: Mutex::new(None) });
+        let theirs = shared.clone();
+        let thread = thread::Builder::new().name("watch".into()).spawn(move || run(&theirs)).map_err(|e| e.to_string())?;
+        Ok(Running { root, shared, thread })
+    }
+
+    // ---------- Changes ----------
+
+    /// Changes that are not sent yet.
+    pub struct News {
+        pub paths: BTreeSet<PathBuf>,
+        pub git: bool,
+        pub all: bool,
+        pub due: Option<Instant>,
+        window: Duration,
+        busy_until: Instant,
+    }
+
+    impl News {
+        pub fn new() -> News {
+            News { paths: BTreeSet::new(), git: false, all: false, due: None, window: WINDOW, busy_until: Instant::now() }
+        }
+
+        fn stir(&mut self) {
+            if self.due.is_none() {
+                let now = Instant::now();
+                self.window = if now < self.busy_until { (self.window * 2).min(MAX_WINDOW) } else { WINDOW };
+                self.due = Some(now + self.window);
+            }
+        }
+
+        pub fn report(&mut self, path: PathBuf) {
+            self.stir();
+            if !self.all {
+                self.paths.insert(path);
+                if self.paths.len() > MAX_PATHS {
+                    self.report_all();
+                }
+            }
+        }
+
+        pub fn report_all(&mut self) {
+            self.stir();
+            self.all = true;
+            // Half a list could be mistaken for the whole.
+            self.paths.clear();
+        }
+
+        pub fn report_git(&mut self) {
+            self.stir();
+            self.git = true;
+        }
+
+        /// Whether it is time to send them.
+        pub fn is_due(&self, now: Instant) -> bool {
+            self.due.is_some_and(|t| t <= now)
+        }
+
+        pub fn send(&mut self, now: Instant, sink: &Sink) {
+            self.due = None;
+            self.busy_until = now + WINDOW / 2;
+            let paths: Vec<_> = std::mem::take(&mut self.paths).iter().map(|p| os::path_text(p)).collect();
+            sink("files-watch", &obj! { "paths" => paths, "git" => self.git, "all" => self.all });
+            (self.git, self.all) = (false, false);
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Kind {
+        /// A folder of the tree.
+        Tree,
+        /// A .git folder, where only HEAD, index and refs count.
+        Git,
+        /// .git/refs or a folder in it.
+        Refs,
+    }
+
+    impl Kind {
+        /// What something in such a folder is, by its name. None for what nobody wants to know about.
+        pub fn of(self, name: &OsStr) -> Option<Kind> {
+            match self {
+                Kind::Tree if name == ".git" => Some(Kind::Git),
+                Kind::Tree if HIDDEN.iter().any(|h| name == *h) || own_temp(name) => None,
+                Kind::Tree => Some(Kind::Tree),
+                Kind::Git if name == "refs" => Some(Kind::Refs),
+                Kind::Git if name == "HEAD" || name == "index" => Some(Kind::Git),
+                Kind::Git => None,
+                Kind::Refs if name.as_encoded_bytes().ends_with(b".lock") => None,
+                Kind::Refs => Some(Kind::Refs),
+            }
+        }
+    }
+
+    /// Takes apart what ReadDirectoryChangesW writes: for each change a FILE_NOTIFY_INFORMATION, which is the
+    /// distance to the next one or 0, the kind of change, the length of the name, and the name itself.
+    #[cfg(any(windows, test))]
+    pub fn records(mut words: &[u32]) -> Vec<(u32, Vec<u16>)> {
+        let mut out = vec![];
+        while let [next, action, bytes, name @ ..] = words {
+            out.push((*action, name.iter().flat_map(|w| [*w as u16, (*w >> 16) as u16]).take(*bytes as usize / 2).collect()));
+            words = match *next as usize / 4 {
+                0 => &[],
+                n => words.get(n..).unwrap_or(&[]),
+            };
+        }
+        out
+    }
+
+    /// ".name.dewim-123-0", which files::write_atomic renames over the real file.
+    fn own_temp(name: &OsStr) -> bool {
+        let Some((start, end)) = name.to_str().and_then(|n| n.rsplit_once(".dewim-")) else { return false };
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        start.starts_with('.') && end.split_once('-').is_some_and(|(pid, n)| number(pid) && number(n))
+    }
+
+    /// The Git folders of the repository that `root` is in. A linked worktree has
+    /// a .git file that names its own folder, and that one names the shared folder.
+    pub fn git_folders(root: &Path) -> Vec<(PathBuf, Kind)> {
+        let Some(repo) = root.ancestors().find(|a| a.join(".git").exists()) else { return vec![] };
+        let dot = repo.join(".git");
+        if dot.is_dir() {
+            return vec![(dot, Kind::Git)];
+        }
+        let text = fs::read_to_string(&dot).unwrap_or_default();
+        let Some(dir) = text.trim().strip_prefix("gitdir:").map(|d| repo.join(d.trim())) else { return vec![] };
+        let shared = fs::read_to_string(dir.join("commondir")).ok().map(|c| (dir.join(c.trim()).join("refs"), Kind::Refs));
+        [(dir, Kind::Git)].into_iter().chain(shared).collect()
+    }
+}
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{common::*, *};
+    use std::{
+        collections::{BTreeMap, HashMap, VecDeque},
+        ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString, OsStr, OsString},
+        fs, io,
+        ops::Bound,
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Path,
+        rc::Rc,
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
 
     const MODIFY: u32 = 0x2;
     const CLOSE_WRITE: u32 = 0x8;
@@ -127,86 +358,22 @@ mod imp {
         owned(unsafe { inotify_init1(CLOEXEC | NONBLOCK) })
     }
 
-    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-        m.lock().unwrap_or_else(|e| e.into_inner())
-    }
+    /// Ends the thread's sleep.
+    pub struct Wake(OwnedFd);
 
-    // ---------- Starting and stopping ----------
-
-    pub(super) type Sink = Arc<dyn Fn(&str, &Json) + Send + Sync>;
-    /// The open files, and where to answer which of them can't be watched.
-    type Mail = (Vec<PathBuf>, mpsc::Sender<Vec<PathBuf>>);
-
-    /// What the thread and its callers share.
-    struct Shared {
-        wake: OwnedFd,
-        stop: AtomicBool,
-        mail: Mutex<Option<Mail>>,
-    }
-
-    impl Shared {
-        fn wake(&self) {
+    impl Wake {
+        pub fn new() -> io::Result<Wake> {
+            // SAFETY: no pointers involved.
+            owned(unsafe { eventfd(0, CLOEXEC | NONBLOCK) }).map(Wake)
+        }
+        pub fn wake(&self) {
             // SAFETY: an eventfd takes exactly these 8 bytes, which live through the call.
-            unsafe { write(self.wake.as_raw_fd(), (&1u64 as *const u64).cast(), 8) };
-        }
-        fn stop(&self) {
-            self.stop.store(true, Ordering::SeqCst);
-            self.wake();
+            unsafe { write(self.0.as_raw_fd(), (&1u64 as *const u64).cast(), 8) };
         }
     }
 
-    pub(super) struct Running {
-        root: Option<PathBuf>,
-        shared: Arc<Shared>,
-        thread: JoinHandle<()>,
-    }
-
-    static CURRENT: Mutex<Option<Running>> = Mutex::new(None);
-
-    pub fn set(root: Option<PathBuf>, files: Vec<PathBuf>) -> Res {
-        set_in(&CURRENT, root, files, Arc::new(crate::emit))
-    }
-
-    pub fn shutdown() {
-        stop_in(&CURRENT);
-    }
-
-    pub(super) fn set_in(slot: &Mutex<Option<Running>>, root: Option<PathBuf>, files: Vec<PathBuf>, sink: Sink) -> Res {
-        let (tx, rx) = mpsc::channel();
-        {
-            let mut current = lock(slot);
-            // The same folder is not read again just because a file was opened.
-            if !current.as_ref().is_some_and(|r| r.root == root && !r.thread.is_finished()) {
-                // The old thread ends by itself; waiting could take long on a slow drive.
-                if let Some(old) = current.take() {
-                    old.shared.stop();
-                }
-                *current = Some(start(root, sink)?);
-            }
-            if let Some(r) = &*current {
-                *lock(&r.shared.mail) = Some((files.clone(), tx));
-                r.shared.wake();
-            }
-        }
-        // No answer: the thread hangs on a slow drive or has been replaced.
-        let missed = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(files);
-        let missed: Vec<_> = missed.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        Ok(obj! { "supported" => true, "missed" => missed })
-    }
-
-    pub(super) fn stop_in(slot: &Mutex<Option<Running>>) {
-        let Some(r) = lock(slot).take() else { return };
-        r.shared.stop();
-        for _ in 0..200 {
-            if r.thread.is_finished() {
-                let _ = r.thread.join();
-                return;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn start(root: Option<PathBuf>, sink: Sink) -> Result<Running, String> {
+    /// What the thread is to run, once it is certain that this can work.
+    pub fn prepare(root: Option<PathBuf>, sink: Sink) -> Result<impl FnOnce(&Shared) + Send, String> {
         let fd = inotify().map_err(|e| {
             const EMFILE: i32 = 24;
             match e.raw_os_error() {
@@ -214,28 +381,10 @@ mod imp {
                 _ => format!("Can't watch for file changes: {e}"),
             }
         })?;
-        // SAFETY: no pointers involved.
-        let wake = owned(unsafe { eventfd(0, CLOEXEC | NONBLOCK) }).map_err(|e| e.to_string())?;
-        let shared = Arc::new(Shared { wake, stop: AtomicBool::new(false), mail: Mutex::new(None) });
-        let (theirs, folder) = (shared.clone(), root.clone());
-        let thread = thread::Builder::new()
-            .name("watch".into())
-            .spawn(move || Watcher::new(fd, folder, sink).run(&theirs))
-            .map_err(|e| e.to_string())?;
-        Ok(Running { root, shared, thread })
+        Ok(move |shared: &Shared| Watcher::new(fd, root, sink).run(shared))
     }
 
     // ---------- The thread ----------
-
-    #[derive(Clone, Copy, PartialEq)]
-    enum Kind {
-        /// A folder of the tree.
-        Tree,
-        /// A .git folder, where only HEAD, index and refs count.
-        Git,
-        /// .git/refs or a folder in it.
-        Refs,
-    }
 
     struct Dir {
         path: Rc<Path>,
@@ -263,13 +412,7 @@ mod imp {
         jobs: VecDeque<Job>,
         told_limit: bool,
 
-        // Changes not sent yet.
-        paths: BTreeSet<PathBuf>,
-        git: bool,
-        all: bool,
-        due: Option<Instant>,
-        window: Duration,
-        busy_until: Instant,
+        news: News,
         /// Open files being written to, and when to report them if the writer hasn't closed them.
         slow: HashMap<PathBuf, Instant>,
 
@@ -293,12 +436,7 @@ mod imp {
                 names: HashMap::new(),
                 jobs: VecDeque::new(),
                 told_limit: false,
-                paths: BTreeSet::new(),
-                git: false,
-                all: false,
-                due: None,
-                window: WINDOW,
-                busy_until: Instant::now(),
+                news: News::new(),
                 slow: HashMap::new(),
                 broken: false,
                 retry: None,
@@ -312,7 +450,7 @@ mod imp {
             self.watch_root();
             loop {
                 let timeout = if !self.jobs.is_empty() { Some(Duration::ZERO) } else if rest { Some(REST) } else { self.timeout() };
-                let mut fds = [shared.wake.as_raw_fd(), self.fd.as_raw_fd()].map(|fd| PollFd { fd, events: POLLIN, revents: 0 });
+                let mut fds = [shared.wake.0.as_raw_fd(), self.fd.as_raw_fd()].map(|fd| PollFd { fd, events: POLLIN, revents: 0 });
                 // Whole milliseconds, rounded up, or the last one would be spent spinning.
                 let ms = timeout.map_or(-1, |t| t.as_micros().div_ceil(1000) as c_int);
                 // SAFETY: both entries live through the call. While resting only the first is used.
@@ -322,7 +460,7 @@ mod imp {
                 }
                 if fds[0].revents != 0 {
                     // SAFETY: buf has room for the 8 bytes. This resets the counter.
-                    unsafe { read(shared.wake.as_raw_fd(), buf.as_mut_ptr().cast(), 8) };
+                    unsafe { read(shared.wake.0.as_raw_fd(), buf.as_mut_ptr().cast(), 8) };
                     let mail = lock(&shared.mail).take();
                     if let Some((files, answer)) = mail {
                         let _ = answer.send(self.set_open(files));
@@ -340,7 +478,7 @@ mod imp {
 
         /// Time until something has to be done without a new event.
         fn timeout(&self) -> Option<Duration> {
-            let next = self.slow.values().chain(&self.due).chain(&self.retry).min()?;
+            let next = self.slow.values().chain(&self.news.due).chain(&self.retry).min()?;
             Some(next.saturating_duration_since(Instant::now()))
         }
 
@@ -349,18 +487,14 @@ mod imp {
             if !self.slow.is_empty() {
                 let (late, waiting): (HashMap<_, _>, _) = std::mem::take(&mut self.slow).into_iter().partition(|(_, at)| *at <= now);
                 self.slow = waiting;
-                late.into_keys().for_each(|p| self.report(p));
+                late.into_keys().for_each(|p| self.news.report(p));
             }
             if self.all_after && self.jobs.is_empty() {
                 self.all_after = false;
-                self.report_all();
+                self.news.report_all();
             }
-            if self.due.is_some_and(|t| t <= now) {
-                self.due = None;
-                self.busy_until = now + WINDOW / 2;
-                let paths: Vec<_> = std::mem::take(&mut self.paths).iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                (self.sink)("files-watch", &obj! { "paths" => paths, "git" => self.git, "all" => self.all });
-                (self.git, self.all) = (false, false);
+            if self.news.is_due(now) {
+                self.news.send(now, &self.sink);
                 if std::mem::take(&mut self.broken) {
                     self.restart();
                 }
@@ -392,38 +526,6 @@ mod imp {
             self.all_after = true;
         }
 
-        // ----- Collecting changes -----
-
-        fn stir(&mut self) {
-            if self.due.is_none() {
-                let now = Instant::now();
-                self.window = if now < self.busy_until { (self.window * 2).min(MAX_WINDOW) } else { WINDOW };
-                self.due = Some(now + self.window);
-            }
-        }
-
-        fn report(&mut self, path: PathBuf) {
-            self.stir();
-            if !self.all {
-                self.paths.insert(path);
-                if self.paths.len() > MAX_PATHS {
-                    self.report_all();
-                }
-            }
-        }
-
-        fn report_all(&mut self) {
-            self.stir();
-            self.all = true;
-            // Half a list could be mistaken for the whole.
-            self.paths.clear();
-        }
-
-        fn report_git(&mut self) {
-            self.stir();
-            self.git = true;
-        }
-
         // ----- Watching folders -----
 
         fn add(&self, path: &Path, flags: u32) -> io::Result<c_int> {
@@ -444,7 +546,7 @@ mod imp {
             let mut missed = vec![];
             for file in &files {
                 // A link changes when it is replaced and when the file it leads to changes.
-                let real = crate::os::canonicalize(file).ok().filter(|r| r != file);
+                let real = os::canonicalize(file).ok().filter(|r| r != file);
                 let mut ok = true;
                 for path in [Some(file), real.as_ref()].into_iter().flatten() {
                     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { continue };
@@ -506,21 +608,12 @@ mod imp {
 
         /// Something in a watched folder: report it if it's new, and watch it if it's a folder.
         fn found(&mut self, dir: &Path, kind: Kind, name: &OsStr, is_dir: bool, new: bool) {
-            let inside = match kind {
-                Kind::Tree if name == ".git" => Kind::Git,
-                Kind::Tree if HIDDEN.iter().any(|h| name == *h) || own_temp(name) => return,
-                Kind::Tree => Kind::Tree,
-                Kind::Git if name == "refs" => Kind::Refs,
-                Kind::Git if name == "HEAD" || name == "index" => Kind::Git,
-                Kind::Git => return,
-                Kind::Refs if name.as_bytes().ends_with(b".lock") => return,
-                Kind::Refs => Kind::Refs,
-            };
+            let Some(inside) = kind.of(name) else { return };
             let path = dir.join(name);
             if new && inside == Kind::Tree {
-                self.report(path.clone());
+                self.news.report(path.clone());
             } else if new {
-                self.report_git();
+                self.news.report_git();
             }
             if is_dir {
                 let job = Job { path, kind: inside, new };
@@ -592,7 +685,7 @@ mod imp {
         fn event(&mut self, wd: c_int, mask: u32, name: &OsStr) {
             if mask & Q_OVERFLOW != 0 {
                 self.broken = true;
-                return self.report_all();
+                return self.news.report_all();
             }
             if name.is_empty() {
                 return self.folder_event(wd, mask);
@@ -602,7 +695,7 @@ mod imp {
                     self.slow.entry(path).or_insert_with(|| Instant::now() + SLOW);
                 } else {
                     self.slow.remove(&path);
-                    self.report(path);
+                    self.news.report(path);
                 }
             }
             let Some(Dir { path, kind }) = self.dirs.get(&wd) else { return };
@@ -623,7 +716,7 @@ mod imp {
             let is_root = self.dirs.get(&wd).is_some_and(|d| self.is_root(&d.path));
             if is_root && (gone || mask & MOVE_SELF != 0) {
                 // The open folder was deleted or renamed. It may come back under its old name.
-                self.report_all();
+                self.news.report_all();
                 self.retry = Some(Instant::now() + SLOW);
             }
             if gone {
@@ -636,44 +729,25 @@ mod imp {
             }
         }
     }
-
-    /// ".name.dewim-123-0", which files::write_atomic renames over the real file.
-    fn own_temp(name: &OsStr) -> bool {
-        let Some((start, end)) = name.to_str().and_then(|n| n.rsplit_once(".dewim-")) else { return false };
-        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        start.starts_with('.') && end.split_once('-').is_some_and(|(pid, n)| number(pid) && number(n))
-    }
-
-    /// The Git folders of the repository that `root` is in. A linked worktree has
-    /// a .git file that names its own folder, and that one names the shared folder.
-    fn git_folders(root: &Path) -> Vec<(PathBuf, Kind)> {
-        let Some(repo) = root.ancestors().find(|a| a.join(".git").exists()) else { return vec![] };
-        let dot = repo.join(".git");
-        if dot.is_dir() {
-            return vec![(dot, Kind::Git)];
-        }
-        let text = fs::read_to_string(&dot).unwrap_or_default();
-        let Some(dir) = text.trim().strip_prefix("gitdir:").map(|d| repo.join(d.trim())) else { return vec![] };
-        let shared = fs::read_to_string(dir.join("commondir")).ok().map(|c| (dir.join(c.trim()).join("refs"), Kind::Refs));
-        [(dir, Kind::Git)].into_iter().chain(shared).collect()
-    }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod tests {
-    use super::imp::{set_in, stop_in, Running, Sink};
+    use super::common::{records, set_in, stop_in, Running, Sink};
     use super::*;
+    use crate::files::{link, patient};
     use std::{
         fs,
-        os::unix::fs::symlink,
         path::Path,
         sync::{
             atomic::{AtomicBool, Ordering},
             mpsc, Arc, Mutex, MutexGuard,
         },
         thread::sleep,
-        time::{Duration, Instant},
+        time::Duration,
     };
+    #[cfg(target_os = "linux")]
+    use std::time::Instant;
 
     #[test]
     fn create_write_rename_delete() {
@@ -682,7 +756,7 @@ mod tests {
         t.expect(&["a.txt"]);
         fs::write(t.p("a.txt"), "2").unwrap();
         t.expect(&["a.txt"]);
-        fs::rename(t.p("a.txt"), t.p("b.txt")).unwrap();
+        rename(&t.p("a.txt"), &t.p("b.txt"));
         t.expect(&["a.txt", "b.txt"]);
         fs::remove_file(t.p("b.txt")).unwrap();
         t.expect(&["b.txt"]);
@@ -722,14 +796,14 @@ mod tests {
         fs::create_dir_all(t.p("old/in")).unwrap();
         fs::create_dir_all(t.p("old-2")).unwrap();
         t.expect(&["old", "old/in", "old-2"]);
-        fs::rename(t.p("old"), t.p("new")).unwrap();
+        rename(&t.p("old"), &t.p("new"));
         t.expect(&["old", "new", "new/in"]);
         fs::write(t.p("new/in/f"), "").unwrap();
         fs::write(t.p("old-2/f"), "").unwrap();
         t.expect(&["new/in/f", "old-2/f"]);
         // Moved out of the open folder: no longer our business.
         let away = t.dir.with_extension("away");
-        fs::rename(t.p("new"), &away).unwrap();
+        rename(&t.p("new"), &away);
         t.expect(&["new"]);
         fs::write(away.join("in/f"), "2").unwrap();
         t.expect_silence();
@@ -760,7 +834,7 @@ mod tests {
         for d in ["target/x", "node_modules", "real"] {
             fs::create_dir_all(t.p(d)).unwrap();
         }
-        symlink(&t.dir, t.p("real/loop")).unwrap();
+        link(&t.dir, t.p("real/loop"));
         t.expect(&["real", "real/loop"]);
         fs::write(t.p("target/x/f"), "").unwrap();
         fs::write(t.p("node_modules/f"), "").unwrap();
@@ -780,8 +854,13 @@ mod tests {
         fs::write(t.p(".git/objects/ab/cd"), "").unwrap();
         fs::write(t.p(".git/index.lock"), "").unwrap();
         t.expect_silence();
-        fs::rename(t.p(".git/index.lock"), t.p(".git/index")).unwrap();
-        assert!(t.next().git);
+        // As Git does it, when it adds a file and when it changes to another branch.
+        for name in ["index", "HEAD"] {
+            fs::write(t.p(&format!(".git/{name}.lock")), "").unwrap();
+            rename(&t.p(&format!(".git/{name}.lock")), &t.p(&format!(".git/{name}")));
+            let c = t.next();
+            assert!(c.git && c.paths.is_empty(), "{name}: {c:?}");
+        }
         fs::create_dir(t.p(".git/refs/heads/topic")).unwrap();
         fs::write(t.p(".git/refs/heads/topic/a"), "").unwrap();
         assert!(t.next().git);
@@ -816,7 +895,7 @@ mod tests {
         for f in ["other/a", "other/b", "root/node_modules/m/i.js"] {
             fs::write(t.p(f), "1").unwrap();
         }
-        symlink(t.p("other/b"), t.p("root/link")).unwrap();
+        link(t.p("other/b"), t.p("root/link"));
         t.watch("root", &["other/a", "root/node_modules/m/i.js", "root/link"]);
         for (written, seen) in [("other/a", "other/a"), ("root/node_modules/m/i.js", "root/node_modules/m/i.js"), ("other/b", "root/link")] {
             crate::files::write_atomic(&t.p(written), b"2").unwrap();
@@ -838,6 +917,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn switching_folders_and_stopping_leaves_nothing_open() {
         let mut t = Probe::new("switch");
         for d in ["one", "two"] {
@@ -868,14 +948,119 @@ mod tests {
         t.watch("root", &[]);
         fs::remove_dir_all(t.p("root")).unwrap();
         assert!(t.next().all);
-        fs::create_dir_all(t.p("root")).unwrap();
+        patient(|| fs::create_dir_all(t.p("root"))).unwrap();
         assert!(t.next().all);
         fs::write(t.p("root/f"), "").unwrap();
         t.expect(&["root/f"]);
     }
 
+    /// Windows says nothing when a watched folder is renamed, and goes on reporting under its old name.
+    #[test]
+    #[cfg(windows)]
+    fn a_renamed_root_is_noticed() {
+        let mut t = Probe::new("moved");
+        fs::create_dir_all(t.p("root")).unwrap();
+        t.watch("root", &[]);
+        rename(&t.p("root"), &t.p("other"));
+        assert!(t.next().all);
+        fs::write(t.p("other/f"), "1").unwrap();
+        t.expect_silence();
+        rename(&t.p("other"), &t.p("root"));
+        assert!(t.next().all);
+        fs::write(t.p("root/f"), "2").unwrap();
+        t.expect(&["root/f"]);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_folder_is_free_as_soon_as_nobody_watches_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut t = Probe::new("free");
+        for d in ["one/in", "two", "other"] {
+            fs::create_dir_all(t.p(d)).unwrap();
+        }
+        fs::write(t.p("other/a"), "1").unwrap();
+        // Opens a folder (FILE_LIST_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS) in a way that fails while anyone else has it open.
+        let alone = |dir: &Path| fs::File::options().access_mode(1).share_mode(0).custom_flags(0x0200_0000).open(dir).is_ok();
+        let free = |dir: PathBuf| (0..100).any(|_| alone(&dir) || { sleep(Duration::from_millis(20)); false });
+        for _ in 0..20 {
+            t.watch("one", &["other/a"]);
+            assert!(!alone(&t.p("one")) && !alone(&t.p("other")));
+            t.watch("two", &[]);
+        }
+        assert!(free(t.p("one")) && free(t.p("other")));
+        // A folder that is watched can still go, and its place be taken.
+        fs::remove_dir_all(t.p("two")).unwrap();
+        patient(|| fs::create_dir(t.p("two"))).unwrap();
+        while !t.next().all {}
+        stop_in(&t.slot);
+        assert!(free(t.p("two")));
+        fs::write(t.p("two/f"), "").unwrap();
+        t.expect_silence();
+        fs::remove_dir_all(t.p("two")).unwrap();
+        assert!(!t.p("two").exists());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn other_letters_are_the_same_but_stay_as_the_page_has_them() {
+        let mut t = Probe::new("letters");
+        for d in ["root/Sub", "Other"] {
+            fs::create_dir_all(t.p(d)).unwrap();
+        }
+        for f in ["root/Sub/In.txt", "Other/Out.txt"] {
+            fs::write(t.p(f), "1").unwrap();
+        }
+        assert!(t.watch("ROOT", &["ROOT/sub/in.txt", "other/OUT.txt"]).is_empty());
+        fs::write(t.p("Other/Out.txt"), "2").unwrap();
+        t.expect(&["other/OUT.txt"]);
+        // Once as the open file, and once as the tree has it.
+        fs::write(t.p("root/Sub/In.txt"), "2").unwrap();
+        t.expect(&["ROOT/sub/in.txt", "ROOT/Sub/In.txt"]);
+    }
+
+    /// Fills the 1 MB in which Windows keeps changes while the thread can't ask for them.
+    #[test]
+    #[cfg(windows)]
+    fn a_full_buffer_means_all() {
+        let mut t = Probe::new("overflow");
+        t.blocked.store(true, Ordering::SeqCst);
+        fs::write(t.p("start"), "").unwrap();
+        sleep(Duration::from_millis(300)); // now stuck in sending
+        fs::create_dir(t.p("missed")).unwrap();
+        // In a hidden folder, as a build or an installation would: that fills it just as well.
+        fs::create_dir(t.p("target")).unwrap();
+        for i in 0..4000 {
+            fs::write(t.p(&format!("target/{i:0150}")), "x").unwrap();
+        }
+        t.blocked.store(false, Ordering::SeqCst);
+        while !t.next().all {}
+        t.settle();
+        fs::write(t.p("missed/f"), "").unwrap();
+        t.expect(&["missed/f"]);
+    }
+
+    #[test]
+    fn what_windows_writes_is_taken_apart() {
+        let change = |last: bool, action: u32, name: &str| {
+            let name: Vec<u16> = name.encode_utf16().collect();
+            let mut words = vec![0, action, name.len() as u32 * 2];
+            words.extend(name.chunks(2).map(|c| u32::from(c[0]) | u32::from(c.get(1).copied().unwrap_or(0xffff)) << 16));
+            words[0] = if last { 0 } else { words.len() as u32 * 4 };
+            words
+        };
+        let read = |words: &[u32]| records(words).into_iter().map(|(a, n)| (a, String::from_utf16(&n).unwrap())).collect::<Vec<_>>();
+        let all = [change(false, 4, "src\\é.rs"), change(false, 5, "src\\even"), change(true, 1, "x"), vec![7; 9]].concat();
+        assert_eq!(read(&all), [(4, "src\\é.rs".into()), (5, "src\\even".into()), (1, "x".into())]);
+        // Nonsense ends it, and is no reason to go on for ever.
+        assert!(read(&[]).is_empty() && read(&[0, 1]).is_empty());
+        assert_eq!(read(&[1, 1, 2, 65, 0]), [(1, "A".into())]);
+        assert_eq!(read(&[4000, 1, 200, 65]), [(1, "A\0".into())]);
+    }
+
     /// Fills the kernel's queue while the thread can't read it, then checks that watching goes on.
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_full_queue_means_all() {
         let mut t = Probe::new("overflow");
         t.blocked.store(true, Ordering::SeqCst);
@@ -896,6 +1081,7 @@ mod tests {
     /// Run with a low limit: unshare -Ur sh -c 'echo 60 > /proc/sys/user/max_inotify_watches && exec "$0" "$@"' \
     ///   target/debug/deps/dewim_core-… --ignored --nocapture watch_limit
     #[test]
+    #[cfg(target_os = "linux")]
     #[ignore = "needs a low limit"]
     fn watch_limit() {
         let mut t = Probe::new("limit");
@@ -913,6 +1099,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     #[ignore = "a measurement, best run with --release and --nocapture"]
     fn big_tree() {
         let mut t = Probe::new("big");
@@ -942,6 +1129,11 @@ mod tests {
         let started = Instant::now();
         stop_in(&t.slot);
         println!("stopped in {:?}", started.elapsed());
+    }
+
+    /// Windows refuses this while a virus scanner looks into the file.
+    fn rename(from: &Path, to: &Path) {
+        patient(|| fs::rename(from, to)).unwrap();
     }
 
     #[derive(Debug, Default)]
@@ -989,7 +1181,10 @@ mod tests {
             self.dir.join(name)
         }
         fn rel(&self, list: &Json) -> Vec<String> {
-            let rel = |p: &str| Path::new(p).strip_prefix(&self.dir).unwrap().to_string_lossy().into_owned();
+            let rel = |p: &str| {
+                assert!(cfg!(unix) || !p.contains('\\'), "{p}");
+                os::path_text(Path::new(p).strip_prefix(&self.dir).unwrap())
+            };
             list.as_arr().unwrap().iter().map(|p| rel(p.as_str().unwrap())).collect()
         }
         /// Replace the watch, and forget what the old one reported. Returns the missed files.
@@ -1042,17 +1237,20 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn inotify_fds() -> usize {
         let links = fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|e| fs::read_link(e.path()).ok());
         links.filter(|l| l.to_string_lossy().contains("inotify")).count()
     }
 
+    #[cfg(target_os = "linux")]
     /// Folders watched by this process, as the kernel counts them.
     fn inotify_watches() -> usize {
         let files = fs::read_dir("/proc/self/fdinfo").unwrap().flatten().filter_map(|e| fs::read_to_string(e.path()).ok());
         files.map(|t| t.lines().filter(|l| l.starts_with("inotify wd:")).count()).sum()
     }
 
+    #[cfg(target_os = "linux")]
     fn memory_kb() -> i64 {
         let status = fs::read_to_string("/proc/self/status").unwrap();
         let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
