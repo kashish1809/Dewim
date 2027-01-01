@@ -151,7 +151,7 @@ def _source(path):
 def _main_file():
     path = getattr(sys.modules.get("__main__"), "__file__", None)
     # Not a tool such as pytest, which runs the user's program.
-    ours = path and path.endswith(".py") and os.path.isfile(path) and not {"site-packages", "dist-packages"} & set(path.split(os.sep))
+    ours = path and path.endswith(".py") and os.path.isfile(path) and not {"site-packages", "dist-packages"} & set(os.path.normpath(path).split(os.sep))
     return os.path.realpath(path) if ours else None
 
 
@@ -210,6 +210,10 @@ def _inside(path, project):
 def _locked(folder):
     """One program at a time. The lock is on the folder itself, and ends with the program."""
     with _thread_lock:
+        if os.name == "nt":
+            with _mutex(folder):
+                yield
+            return
         if not fcntl:
             yield
             return
@@ -219,6 +223,30 @@ def _locked(folder):
             yield
         finally:
             os.close(fd)
+
+
+@contextmanager
+def _mutex(folder):
+    """Windows can't lock a folder, so there the lock is an object of the system, named after the folder."""
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.ReleaseMutex.argtypes = kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    mutex = kernel32.CreateMutexW(None, False, "dewim-" + _hash(os.path.normcase(os.path.realpath(folder)).encode()))
+    if not mutex:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        # In short waits, so that Ctrl+C still works. 258 says that the time is up.
+        while kernel32.WaitForSingleObject(mutex, 200) == 258:
+            pass
+        try:
+            yield
+        finally:
+            kernel32.ReleaseMutex(mutex)
+    finally:
+        kernel32.CloseHandle(mutex)
 
 
 def _read(folder):
@@ -247,11 +275,22 @@ def _write(path, data):
     try:
         with open(new, "wb") as f:
             f.write(data)
-        os.replace(new, path)
+        _replace(new, path)
     except BaseException:
         if os.path.exists(new):
             os.remove(new)
         raise
+
+
+def _replace(new, path):
+    for wait in range(1, 20):
+        try:
+            return os.replace(new, path)
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            time.sleep(wait / 100)  # another program reads the old file just now, which Windows doesn't let go of
+    os.replace(new, path)
 
 
 def _save(name, entry, images={}, source=None):

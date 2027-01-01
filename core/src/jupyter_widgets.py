@@ -250,7 +250,7 @@ class Hooks:
 
 
 def how_to_install():
-    if sys.prefix != sys.base_prefix:
+    if WINDOWS or sys.prefix != sys.base_prefix:
         return "Run this in a cell: %pip install --upgrade ipywidgets"
     return "Install it with: sudo pacman -S --needed python-ipywidgets, then restart Python."
 

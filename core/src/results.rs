@@ -2,7 +2,7 @@
 //! results.py saves them as plain files in the project's results folder. This
 //! finds them, and says where they are used and whether their code has changed.
 
-use crate::{desktop_app, files, latex, office::crypto, os, search, tool, trust, Json, Res};
+use crate::{files, jupyter, latex, office::crypto, os, search, tool, trust, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -51,20 +51,20 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
 }
 
 fn text(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    os::path_text(p)
 }
 
 /// PYTHONPATH with the helper at its end, for Python programs that Dewim starts.
 pub fn python_path() -> Option<(&'static str, String)> {
     let dir = helper_dir().ok()?;
-    let old = env::var("PYTHONPATH").ok().filter(|p| !p.is_empty());
-    Some(("PYTHONPATH", old.map_or(text(&dir), |old| format!("{old}:{}", dir.display()))))
+    let old = env::var("PYTHONPATH").ok().filter(|p| !p.is_empty()).unwrap_or_default();
+    let old = env::split_paths(&old).filter(|_| !old.is_empty());
+    Some(("PYTHONPATH", env::join_paths(old.chain([dir])).ok()?.into_string().ok()?))
 }
 
 /// The folder with this version of the helper.
 fn helper_dir() -> Result<PathBuf, String> {
-    let data = os::folder("XDG_DATA_HOME", ".local/share").ok_or("HOME is not set.")?;
-    let dir = data.join("dewim/python");
+    let dir = os::own_folder("XDG_DATA_HOME", ".local/share").ok_or("HOME is not set.")?.join("python");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for (name, code) in [("_dewim_results.py", HELPER), ("dewim.py", FIRST)] {
         let path = dir.join(name);
@@ -92,7 +92,7 @@ pub fn find(from: &Path, root: Option<&Path>) -> Option<PathBuf> {
 /// are made again first if another program wrote the file.
 pub fn load(folder: &Path) -> Result<Entries, String> {
     let path = folder.join("dewim.json");
-    let bad = |e: String| format!("{} can't be read: {e}", path.display());
+    let bad = |e: String| format!("{} can't be read: {e}", text(&path));
     let meta = fs::metadata(&path).map_err(|e| bad(e.to_string()))?;
     if !meta.is_file() || meta.len() > MAX_FILE {
         return Err(bad("it is too large".into()));
@@ -108,8 +108,13 @@ pub fn load(folder: &Path) -> Result<Entries, String> {
 
 /// Make values.tex and the tables from dewim.json.
 fn build(folder: &Path) -> Result<(), String> {
-    let python = desktop_app::find(&["python3"]).ok_or("Python isn't installed. Install it with: sudo pacman -S python")?;
-    let made = tool::run(os::command(python).arg("-I").arg(helper_dir()?.join("_dewim_results.py")).arg(folder), "results", 20);
+    let python = jupyter::installed_python().ok_or_else(jupyter::no_python)?;
+    let mut cmd = os::command(python);
+    cmd.arg("-I");
+    if cfg!(windows) {
+        cmd.args(["-X", "utf8"]); // for the names in its messages
+    }
+    let made = tool::run(cmd.arg(helper_dir()?.join("_dewim_results.py")).arg(folder), "results", 20);
     made.map(|_| ()).map_err(|e| e.lines().last().unwrap_or("The results couldn't be written for LaTeX.").to_string())
 }
 
@@ -186,6 +191,9 @@ fn setup(path: &Path, folder: &Path, open: &Json) -> Res {
 /// The way from one folder to another, with a slash at the end.
 fn relative(from: &Path, to: &Path) -> String {
     let same = from.components().zip(to.components()).take_while(|(a, b)| a == b).count();
+    if same == 0 {
+        return text(to) + "/"; // another drive on Windows
+    }
     let up = "../".repeat(from.components().count() - same);
     to.components().skip(same).fold(up, |path, c| path + &c.as_os_str().to_string_lossy() + "/")
 }
@@ -320,7 +328,7 @@ mod tests {
     }
 
     fn python(file: &Path) -> std::process::Command {
-        let mut c = os::command("python3");
+        let mut c = os::command(jupyter::installed_python().unwrap());
         c.arg(file).current_dir(file.parent().unwrap()).envs(python_path()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
@@ -350,7 +358,7 @@ mod tests {
         assert_eq!(all.get("results").as_arr().unwrap().len(), 3, "{all}");
         let acc = row(&all, "acc");
         assert_eq!((acc.get("text").as_str(), acc.get("from").as_str()), (Some("93.0%"), Some("code/tråin it.py")));
-        assert_eq!(acc.get("run").as_str(), main.to_str());
+        assert_eq!(acc.get("run").as_str(), Some(&*text(&main)));
         assert!(acc.get("stale").is_null(), "{acc}");
         let lines: Vec<_> = acc.get("uses").as_arr().unwrap().iter().map(|u| u.get("line").as_i64().unwrap()).collect();
         assert_eq!(lines, [1, 1, 5]);
@@ -403,7 +411,7 @@ mod tests {
             assert!(out.status.success(), "{f} {out:?}");
         }
         let out = run(&d.join("d/x.py"));
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "kept\nkept\n", "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().collect::<Vec<_>>(), ["kept", "kept"], "{out:?}");
         assert_eq!(fs::read_to_string(d.join("results/plot.png")).unwrap(), "by hand");
         assert_eq!(fs::read_to_string(d.join("results/scores.tex")).unwrap(), "by hand");
         let entries = load(&d.join("results")).unwrap();
@@ -460,13 +468,30 @@ mod tests {
         ]);
         let edits = |file: &str, open: Json| handle("setup", &obj! { "path" => text(&d.join(file)), "root" => text(&d), "open" => open });
         let e = edits("parts/a.tex", Json::Null).unwrap().as_arr().unwrap()[0].clone();
-        assert_eq!((e.get("path").as_str(), e.get("line").as_i64()), (d.join("main.tex").to_str(), Some(3)));
+        assert_eq!((e.get("path").as_str(), e.get("line").as_i64()), (Some(&*text(&d.join("main.tex"))), Some(3)));
         assert!(e.get("text").as_str().unwrap().ends_with("\n\\InputIfFileExists{results/values.tex}{}{}"));
         let e = edits("paper/p.tex", Json::Null).unwrap().to_string();
         assert!(e.contains("resultsdir{../results/}") && e.contains("{../results/values.tex}"), "{e}");
         let open = obj! { text(&d.join("parts/a.tex")) => "\\input{results/values.tex}" };
         assert_eq!(edits("main.tex", open).unwrap(), Json::Arr(vec![]));
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_program_keeps_its_own_python_path() {
+        let d = project("path", &[("lib/mine.py", "x = 7"), ("run.py", "import mine, dewim\nprint(mine.x, dewim.value('a', 1))\n")]);
+        let (name, all) = python_path().unwrap();
+        let all = env::join_paths([d.join("lib")].into_iter().chain(env::split_paths(&all))).unwrap();
+        let out = python(&d.join("run.py")).env(name, all).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "7 1", "{out:?}");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn another_drive_has_no_way_back() {
+        assert_eq!(relative(Path::new("C:/a/b"), Path::new("D:/x/results")), "D:/x/results/");
+        assert_eq!(relative(Path::new("C:/a/b"), Path::new("C:/a/results")), "../results/");
     }
 
     #[test]

@@ -538,8 +538,7 @@ def delete_var(req):
 def on_vars(req):
     global running
     do, reply = req["vars"], {"event": "reply", "req": req["req"]}
-    main = threading.main_thread().ident
-    timer = threading.Timer(TABLE_SECONDS if do["do"] == "list" else VARS_SECONDS, lambda: signal.pthread_kill(main, signal.SIGINT))
+    timer = threading.Timer(TABLE_SECONDS if do["do"] == "list" else VARS_SECONDS, interrupt_main)
     timer.daemon = True
     timer.start()
     try:

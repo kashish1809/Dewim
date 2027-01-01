@@ -1,7 +1,9 @@
 //! Runs notebook cells in Python. Needs only python3, not Jupyter: the kernel
 //! is jupyter_*.py, which speaks JSON lines on its stdin and stdout.
 
-use crate::{os, Json, Res};
+#[cfg(windows)]
+use crate::run;
+use crate::{os, tool::Group, Json, Res};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
@@ -17,15 +19,20 @@ use std::{
 
 const KERNEL: [&str; 4] =
     [include_str!("jupyter_kernel.py"), include_str!("jupyter_widgets.py"), include_str!("jupyter_vars.py"), "serve()"];
-/// Gives the kernel's code a name, so its frames can be left out of tracebacks.
-const BOOT: &str = "import sys\nfor part in sys.argv[1:]: exec(compile(part, '<dewim>', 'exec'))";
+/// Runs the code that comes first on its input, as many bytes as the argument says: a command line
+/// has no room for it on Windows. The code gets a name, so its frames can be left out of tracebacks.
+const BOOT: &str = "import os, sys
+code = b''
+while len(code) < int(sys.argv[1]): code += os.read(0, int(sys.argv[1]) - len(code)) or sys.exit(1)
+for part in code.split(b'\\0'): exec(compile(part, '<dewim>', 'exec'))";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Kernel {
     path: String,
     python: PathBuf,
-    pid: i32,
     child: Mutex<Child>,
+    /// Python and every program it started.
+    group: Group,
     stdin: Mutex<ChildStdin>,
     /// Set when we end it on purpose for a restart, so no exit event is sent.
     quiet: AtomicBool,
@@ -35,13 +42,6 @@ static KERNELS: Mutex<BTreeMap<i64, Arc<Kernel>>> = Mutex::new(BTreeMap::new());
 /// Notebooks whose Python is starting again. "stop" takes them out, so that Python is ended.
 static RESTARTING: Mutex<BTreeSet<i64>> = Mutex::new(BTreeSet::new());
 static NEXT_ID: AtomicI64 = AtomicI64::new(1);
-
-#[cfg(unix)]
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-const SIGINT: i32 = 2;
-const SIGKILL: i32 = 9;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -62,8 +62,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
         "send" => write(a, a.get("message")),
         "interrupt" => {
             let k = kernel(a)?;
-            signal(&k, SIGINT);
-            Ok(Json::Null)
+            interrupt(&k)
         }
         "restart" => {
             let id = a.int_arg("id")?;
@@ -107,49 +106,84 @@ fn kernel(a: &Json) -> Result<Arc<Kernel>, String> {
 }
 
 fn write(a: &Json, message: &Json) -> Res {
-    let res = lock(&kernel(a)?.stdin).write_all(format!("{message}\n").as_bytes());
+    let k = kernel(a)?;
+    say(&k, message)
+}
+
+fn say(k: &Kernel, message: &Json) -> Res {
+    let res = lock(&k.stdin).write_all(format!("{message}\n").as_bytes());
     res.map(|_| Json::Null).map_err(|_| "Python has stopped. Restart it to run cells.".into())
 }
 
-/// Signal the kernel and every program it started.
-fn signal(k: &Kernel, sig: i32) {
+/// Ctrl+C for the kernel and every program it started.
+#[cfg(unix)]
+fn interrupt(k: &Kernel) -> Res {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGINT: i32 = 2;
     let mut child = lock(&k.child);
     // Not reaped yet, so the pid can't belong to another program.
     if matches!(child.try_wait(), Ok(None)) {
-        #[cfg(unix)]
-        unsafe {
-            kill(-k.pid, sig);
-        }
-        #[cfg(windows)]
-        if sig == SIGKILL {
-            os::kill_tree(k.pid as u32);
-        }
+        // SAFETY: a plain system call, on the process group that the kernel made for itself.
+        unsafe { kill(-(child.id() as i32), SIGINT) };
     }
+    Ok(Json::Null)
+}
+
+/// Windows sends Ctrl+C only to programs of the same console, so the kernel does it itself.
+#[cfg(windows)]
+fn interrupt(k: &Kernel) -> Res {
+    say(k, &obj! { "interrupt" => true })
 }
 
 fn end(k: &Kernel) {
-    signal(k, SIGKILL);
-    let _ = lock(&k.child).wait();
+    let mut child = lock(&k.child);
+    if matches!(child.try_wait(), Ok(None)) {
+        k.group.kill();
+    }
+    let _ = child.wait();
 }
 
-/// The nearest virtual environment at or above the notebook, else python3.
+/// The nearest virtual environment at or above the notebook, else the Python that is installed.
 pub(crate) fn find_python(notebook: &Path) -> PathBuf {
+    let python = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
     for dir in notebook.ancestors().skip(1) {
         for env in [".venv", "venv"] {
-            let p = dir.join(env).join("bin/python");
+            let p = dir.join(env).join(python);
             if p.is_file() {
                 return p;
             }
         }
     }
+    #[cfg(windows)]
+    return run::installed_python().unwrap_or_else(|| "py".into()); // which isn't there either, and then fails as missing
+    #[cfg(not(windows))]
     "python3".into()
+}
+
+/// The Python that is installed, for Dewim's own helpers.
+pub(crate) fn installed_python() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return run::installed_python();
+    #[cfg(not(windows))]
+    crate::desktop_app::find(&["python3"])
+}
+
+pub(crate) fn no_python() -> String {
+    format!("Python 3 was not found. Install it with: {}", os::install("python", "Python.Python.3.13"))
 }
 
 fn start(id: i64, path: &str, python: PathBuf) -> Res {
     let dir = Path::new(path).parent().filter(|d| d.is_dir()).ok_or("The notebook's folder doesn't exist.")?;
-    let mut child = os::command(&python)
-        .args(["-c", BOOT])
-        .args(KERNEL)
+    let code = KERNEL.join("\0");
+    let mut cmd = os::command(&python);
+    if cfg!(windows) {
+        // Files that cells open are UTF-8 then, as on other systems, and so is what Python programs say that they start.
+        cmd.env("PYTHONUTF8", "1");
+    }
+    let mut child = cmd
+        .args(["-c", BOOT, &code.len().to_string()])
         .current_dir(dir)
         .env("PYTHONIOENCODING", "utf-8")
         .env("DEWIM_NOTEBOOK", path)
@@ -159,22 +193,25 @@ fn start(id: i64, path: &str, python: PathBuf) -> Res {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "Python 3 was not found. Install it with: sudo pacman -S python".to_string(),
-            _ => format!("Could not start {}: {e}", python.display()),
+            std::io::ErrorKind::NotFound => no_python(),
+            _ => format!("Could not start {}: {e}", os::path_text(&python)),
         })?;
+    let group = Group::of(&child);
     let (Some(stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         return Err("Could not connect to Python.".into());
     };
-    let pid = child.id() as i32;
     let k = Arc::new(Kernel {
         path: path.into(),
         python: python.clone(),
-        pid,
         child: Mutex::new(child),
+        group,
         stdin: Mutex::new(stdin),
         quiet: AtomicBool::new(false),
     });
+    // Nothing else is sent before it says that it's ready. It may fail to start and never read this.
+    let me = k.clone();
+    thread::spawn(move || lock(&me.stdin).write_all(code.as_bytes()));
 
     let (tx, ready) = mpsc::channel();
     let me = k.clone();
@@ -208,9 +245,10 @@ fn start(id: i64, path: &str, python: PathBuf) -> Res {
     match ready.recv_timeout(START_TIMEOUT) {
         Ok(version) => {
             lock(&KERNELS).insert(id, k);
-            Ok(obj! { "id" => id, "python" => python.to_string_lossy().into_owned(), "version" => version })
+            Ok(obj! { "id" => id, "python" => os::path_text(&python), "version" => version })
         }
         Err(_) => {
+            k.group.kill(); // where a virtual environment's python.exe only starts another one
             let _ = lock(&k.child).kill();
             let _ = lock(&k.child).wait();
             let mut text = String::new();
@@ -263,8 +301,8 @@ mod tests {
 
     fn begin() -> i64 {
         events();
-        let nb = std::env::temp_dir().join("t.ipynb").to_string_lossy().into_owned();
-        handle("start", &obj! { "path" => nb, "python" => "python3" }).unwrap().get("id").as_i64().unwrap()
+        let nb = os::path_text(&std::env::temp_dir().join("t.ipynb"));
+        handle("start", &obj! { "path" => nb }).unwrap().get("id").as_i64().unwrap()
     }
 
     fn send(id: i64, cell: &str, code: &str) {
@@ -292,11 +330,15 @@ mod tests {
         assert!(run(id, "d", "import asyncio\nawait asyncio.sleep(0.01, 'awaited')").1.contains("awaited"));
         assert!(run(id, "e", "input('?')").1.contains("keyboard input"));
         assert!(run(id, "f", "!echo from-shell\nprint('after')").1.contains("from-shell\\nafter"));
-        assert!(run(id, "g", "%cd /\n").1.contains("/\\n"));
+        // The top of the drive on Windows, such as C:\.
+        assert!(run(id, "g", "%cd /\n").1.contains(if cfg!(windows) { ":\\\\\\n" } else { "/\\n" }));
         assert!(run(id, "h", "%timeit 1").1.contains("isn't supported"));
         assert!(run(id, "i", "class A:\n  def _repr_html_(self): return '<b>x</b>'\n  def _repr_png_(self): return b'foo'\ndisplay(A())").1.contains("Zm9v"));
         assert!(run(id, "j", "import os; os.write(1, b'{\"event\":\"done\"}\\n'); None").1.contains("event"));
         assert!(run(id, "k", "print('x' * 5_000_000)").1.len() < 2_100_000);
+        // Programs write lines as the system does, and text in UTF-8.
+        let (ok, out) = run(id, "l", "!echo é 日本\nimport subprocess, sys\nsubprocess.run([sys.executable, '-c', 'print(\"ü\\\\n2\")'])");
+        assert!(ok && out.contains("é 日本\\n") && out.contains("ü\\n2\\n") && !out.contains("\\r"), "{out}");
         handle("stop", &obj! { "id" => id }).unwrap();
         wait("jupyter-exit", id, "");
     }
@@ -395,7 +437,7 @@ loop.append(loop)
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(file), text).unwrap();
         }
-        let (ok, out) = run(id, "c", &format!("import sys; sys.path.insert(0, {dir:?})\nimport comm, ipywidgets\ncomm.mine"));
+        let (ok, out) = run(id, "c", &format!("import sys; sys.path.insert(0, {:?})\nimport comm, ipywidgets\ncomm.mine", os::path_text(&dir)));
         assert!(ok && out.contains("as it was") && out.contains("doesn't know this version of comm"), "{out}");
         if run(id, "d", "import matplotlib.pyplot as plt").0 {
             assert!(!run(id, "e", "plt.title(r'$\\nonsense{$'); None").0);
@@ -460,6 +502,16 @@ loop.append(loop)
         handle("interrupt", &obj! { "id" => id }).unwrap();
         assert_eq!(wait("jupyter-done", id, "a").get("ok").as_bool(), Some(false));
         assert!(run(id, "b", "y").0);
+        // Sleeping ends at once, and an interrupt between two cells stops nothing.
+        send(id, "s", "import time\nprint('go', flush=True)\ntime.sleep(30)");
+        wait("jupyter-output", id, "s");
+        let t = Instant::now();
+        handle("interrupt", &obj! { "id" => id }).unwrap();
+        assert_eq!(wait("jupyter-done", id, "s").get("ok").as_bool(), Some(false));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        handle("interrupt", &obj! { "id" => id }).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(run(id, "t", "y").0);
         handle("restart", &obj! { "id" => id }).unwrap();
         assert!(run(id, "c", "y").1.contains("NameError"));
         send(id, "d", "import os; os._exit(3)");
@@ -483,7 +535,7 @@ loop.append(loop)
     #[test]
     fn interrupt_reaches_child_programs() {
         let id = begin();
-        send(id, "a", "print('go', flush=True)\n!sleep 30");
+        send(id, "a", if cfg!(windows) { "print('go', flush=True)\n!ping -n 30 127.0.0.1" } else { "print('go', flush=True)\n!sleep 30" });
         wait("jupyter-output", id, "a");
         thread::sleep(Duration::from_millis(200));
         let t = Instant::now();
@@ -498,17 +550,20 @@ loop.append(loop)
     #[test]
     fn prefers_the_nearest_virtual_environment() {
         let dir = std::env::temp_dir().join(format!("dewim-venv-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join(".venv/bin")).unwrap();
+        let python = dir.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join(".venv/bin/python"), "").unwrap();
-        assert_eq!(find_python(&dir.join("sub/n.ipynb")), dir.join(".venv/bin/python"));
+        std::fs::write(&python, "").unwrap();
+        assert_eq!(find_python(&dir.join("sub/n.ipynb")), python);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(find_python(&dir.join("sub/n.ipynb")), PathBuf::from("python3"));
+        let installed = find_python(&dir.join("sub/n.ipynb"));
+        if cfg!(windows) { assert!(installed.is_absolute(), "{installed:?}") } else { assert_eq!(installed, PathBuf::from("python3")) }
     }
 
     #[test]
     fn missing_python_is_explained() {
-        let e = handle("start", &obj! { "path" => "/tmp/x.ipynb", "python" => "/no/python" }).unwrap_err();
-        assert!(e.contains("pacman"), "{e}");
+        let path = os::path_text(&std::env::temp_dir().join("x.ipynb"));
+        let e = handle("start", &obj! { "path" => path, "python" => "/no/python" }).unwrap_err();
+        assert!(e.contains(if cfg!(windows) { "winget" } else { "pacman" }), "{e}");
     }
 }

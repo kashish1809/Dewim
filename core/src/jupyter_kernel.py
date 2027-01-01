@@ -5,17 +5,27 @@
 # public fds are replaced, so nothing a cell prints can corrupt the protocol.
 import sys
 sys.path[:] = [p for p in sys.path if p]  # don't import our own modules from the notebook's folder
-import ast, asyncio, base64, builtins, gc, inspect, io, json, linecache, math, numbers, os, queue
+import ast, asyncio, base64, builtins, contextlib, gc, inspect, io, json, linecache, math, numbers, os, queue
 import shlex, signal, subprocess, threading, time, traceback, types, warnings
 
 TEXT_CAP = 2_000_000    # characters of text output per cell
 DATA_CAP = 20_000_000   # characters of one rich output (images, HTML)
 FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+WINDOWS = os.name == "nt"
 
 requests = os.fdopen(os.dup(0), "r", encoding="utf-8")
 reply_fd = os.dup(1)
 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-os.setsid()  # own process group, so an interrupt also reaches child programs
+if WINDOWS:
+    # This program has a console without a window, which it shares with the programs that cells start.
+    # They write UTF-8 then, and get its Ctrl+C, also if whatever started Dewim had turned that off.
+    import ctypes
+    console = ctypes.WinDLL("kernel32")
+    console.SetConsoleCP(65001)
+    console.SetConsoleOutputCP(65001)
+    console.SetConsoleCtrlHandler(None, False)
+else:
+    os.setsid()  # own process group, so an interrupt also reaches child programs
 
 
 def plain(obj):
@@ -202,14 +212,21 @@ class Capture:
             rest = b""
             if self.mark in data:
                 data = data.replace(self.mark, b"")
-                S.stream(self.name, data.decode("utf-8", "replace"))
+                S.stream(self.name, self.text(data))
                 self.seen.set()
                 continue
             # Hold back a cut-off marker or character until the rest arrives.
             cut = data.rfind(b"\0")
             if 0 <= cut and len(data) - cut < len(self.mark):
                 data, rest = data[:cut], data[cut:]
-            S.stream(self.name, data.decode("utf-8", "replace"))
+            elif WINDOWS and data.endswith(b"\r"):
+                data, rest = data[:-1], b"\r"
+            S.stream(self.name, self.text(data))
+
+    @staticmethod
+    def text(data):
+        text = data.decode("utf-8", "replace")
+        return text.replace("\r\n", "\n") if WINDOWS else text
 
     def drain(self):
         self.seen.clear()
@@ -311,16 +328,49 @@ def show_figures(*_, **__):
 
 def shell(cmd):
     S.flush()
-    subprocess.run(cmd, shell=isinstance(cmd, str), stdin=subprocess.DEVNULL)
+    if WINDOWS:
+        wait_for(subprocess.Popen(cmd, shell=isinstance(cmd, str), stdin=subprocess.DEVNULL))
+    else:
+        subprocess.run(cmd, shell=isinstance(cmd, str), stdin=subprocess.DEVNULL)
     for c in captures:
         c.drain()
+
+
+def wait_for(program):
+    """Wait in short steps, because on Windows nothing interrupts one long wait for a program."""
+    try:
+        while program.poll() is None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                program.wait(0.1)
+    except KeyboardInterrupt:
+        # The program got the same Ctrl+C. If that doesn't end it, this does.
+        try:
+            program.wait(1)
+        except subprocess.TimeoutExpired:
+            end_tree(program.pid)
+        raise
+
+
+def end_tree(pid):
+    """End a program and all it started, on Windows."""
+    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+    subprocess.run([taskkill, "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def words(text):
+    """The words of a command, as shlex.split gives them. On Windows a backslash is part of a path."""
+    lexer = shlex.shlex(text, posix=True)
+    lexer.whitespace_split, lexer.commenters = True, ""
+    if WINDOWS:
+        lexer.escape = ""
+    return list(lexer)
 
 
 def magic(line):
     name, _, rest = line.partition(" ")
     rest = rest.strip()
     if name == "pip":
-        shell([sys.executable, "-m", "pip", *shlex.split(rest)])
+        shell([sys.executable, "-m", "pip", *words(rest)])
         importlib.invalidate_caches()
     elif name == "cd":
         os.chdir(os.path.expanduser(rest or "~"))
@@ -399,9 +449,12 @@ def describe_error(e):
 
 
 running = False
+interrupts = 0  # that have arrived
 
 
 def on_interrupt(*_):
+    global interrupts
+    interrupts += 1
     if not running:
         return
     if S.busy:
@@ -410,10 +463,37 @@ def on_interrupt(*_):
         raise KeyboardInterrupt
 
 
+def interrupt():
+    """Ctrl+C for this program and those its cells started. Only Windows needs this: elsewhere Dewim sends a signal."""
+    before = interrupts
+    with contextlib.suppress(OSError):
+        os.kill(0, signal.CTRL_C_EVENT)
+    time.sleep(0.2)
+    # Without a console it goes nowhere. If the main thread is only busy, a second one changes nothing.
+    if interrupts == before:
+        interrupt_main()
+
+
+def interrupt_main():
+    """Ctrl+C for the main thread alone, also while it sleeps."""
+    if WINDOWS:
+        signal.raise_signal(signal.SIGINT)  # there the handler is called right here, and wakes the main thread
+    else:
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
+
 def read_requests():
     for line in requests:
-        todo.put(json.loads(line))
-    os.killpg(0, signal.SIGKILL)  # the app is gone, so stop everything we started
+        req = json.loads(line)
+        if WINDOWS and "interrupt" in req:
+            interrupt()
+        else:
+            todo.put(req)
+    # The app is gone, so stop everything we started.
+    if WINDOWS:
+        end_tree(os.getpid())
+        os._exit(1)
+    os.killpg(0, signal.SIGKILL)
 
 
 def in_child():
@@ -431,7 +511,8 @@ warnings.filterwarnings("ignore", message=".*non-interactive.*cannot be shown.*"
 warnings.filterwarnings("ignore", message=".*multi-threaded, use of fork.*")  # the threads are ours
 captures = [Capture("stdout", 1), Capture("stderr", 2)]
 sys.stdin, sys.stdout, sys.stderr = In(), Out("stdout", 1), Out("stderr", 2)
-os.register_at_fork(after_in_child=in_child)
+if not WINDOWS:  # which has no fork
+    os.register_at_fork(after_in_child=in_child)
 signal.signal(signal.SIGINT, on_interrupt)
 sys.path.insert(0, os.getcwd())
 sys.argv = [""]
