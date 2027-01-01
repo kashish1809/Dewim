@@ -64,20 +64,16 @@ jobs:
           if ($app.HasExited) { Write-Host "::error::Dewim ended by itself with code $($app.ExitCode)"; exit 1 }
           $app.CloseMainWindow() | Out-Null
           if (-not $app.WaitForExit(15000)) { Write-Host "::error::Dewim didn't close when its window was closed"; taskkill /T /F /PID $app.Id; exit 1 }
+      - run: npm install -g t3 || echo "::warning::t3 could not be installed"
+        shell: bash
+      - run: node tests/window.mjs
+        env:
+          SHOTS: shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: window-pictures
           path: shots
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/tauri-driver.exe
-          key: tauri-driver-windows-1
-      - run: command -v tauri-driver || cargo install tauri-driver --locked
-        shell: bash
-      # The driver has to be of the same version as the WebView2 that is installed.
-      - run: node tests/window.mjs
-        shell: bash
 
   installer:
     name: Installer
@@ -96,6 +92,8 @@ jobs:
           key: release
       - run: npm install --no-audit --no-fund
       - run: npx tauri build --bundles nsis
+      # Installs it, checks the files, PATH and the command line, and removes it again.
+      - run: node packaging/test-windows.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: dewim-windows
