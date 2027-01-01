@@ -427,23 +427,37 @@ impl Export {
         for (name, text) in names.iter().zip(texts) {
             fs::write(self.tmp.join(name), text).map_err(|e| e.to_string())?;
         }
-        let out = self.run(self.pandoc().args(["--sandbox", "--file-scope", "-t", "json", "-f", format]).args(&names), 120);
+        // Between two texts comes a file with a word that nobody can guess: only older versions of Pandoc show
+        // by themselves where each file ends. Its name is short, as there can be thousands.
+        let word = format!("dewim{:016x}", std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0));
+        fs::write(self.tmp.join("x"), &word).map_err(|e| e.to_string())?;
+        let files = names.iter().enumerate().flat_map(|(i, n)| ["x"].into_iter().filter(move |_| i > 0).chain([n.as_str()]));
+        let out = self.run(self.pandoc().args(["--sandbox", "--file-scope", "-t", "json", "-f", format]).args(files), 120);
         let out = out.map_err(|e| if e == tool::STOPPED { e } else { format!("Pandoc couldn't read this document. {e}") })?;
         let mut doc = Json::parse(&String::from_utf8_lossy(&out)).map_err(|e| format!("Pandoc's answer can't be read: {e}"))?;
         let blocks = std::mem::replace(field(&mut doc, "blocks"), Json::Null);
         let meta = std::mem::replace(field(&mut doc, "meta"), Json::Null);
-        let Json::Arr(mut blocks) = blocks else { return Err("Pandoc's answer has no text.".into()) };
+        let Json::Arr(blocks) = blocks else { return Err("Pandoc's answer has no text.".into()) };
         if texts.len() == 1 {
             return Ok((vec![blocks], meta));
         }
-        // One block for each text, with its name as the id, and before the ids in it.
-        let parts = names.iter().map(|name| {
-            let at = blocks.iter().position(|b| part(b, 0).as_arr().and_then(|a| a[0].as_str()) == Some(name))?;
-            let mut content = part(&blocks.swap_remove(at), 1).clone();
-            unscope(&mut content, &format!("{name}__"));
-            Some(if let Json::Arr(b) = content { b } else { vec![] })
-        });
-        Ok((parts.map(Option::unwrap_or_default).collect(), meta))
+        let mut parts: Vec<Vec<Json>> = vec![vec![]];
+        for b in blocks {
+            if plain(&b) == word { parts.push(vec![]) } else if let Some(part) = parts.last_mut() { part.push(b) }
+        }
+        if parts.len() != texts.len() {
+            return Err("Pandoc's answer can't be taken apart.".into());
+        }
+        for (content, name) in parts.iter_mut().zip(&names) {
+            // Older versions put each file in a block with its name as the id, and all put the name before the ids in it.
+            if let [only] = &content[..] {
+                if part(only, 0).as_arr().and_then(|a| a[0].as_str()) == Some(name) {
+                    *content = part(only, 1).as_arr().unwrap_or(&[]).to_vec();
+                }
+            }
+            content.iter_mut().for_each(|b| unscope(b, &format!("{name}__")));
+        }
+        Ok((parts, meta))
     }
 
     fn read_markdown(&mut self, text: &str) -> Result<Json, String> {
@@ -602,8 +616,8 @@ impl Export {
             return self.picture_data(data.unwrap_or_default(), attr, alt, "image", target);
         }
         let words = plain(&alt);
-        // C:/a.png is a file on Windows.
-        let drive = cfg!(windows) && Path::new(url).is_absolute() && scheme(url).is_some_and(|s| s.len() == 1);
+        // C:/a.png is a file on Windows, and so is C:%5Ca.png.
+        let drive = cfg!(windows) && Path::new(&percent_decoded(url)).is_absolute() && scheme(url).is_some_and(|s| s.len() == 1);
         if scheme(url).is_some() && !drive || url.starts_with("//") {
             self.notes.insert("Images on the web aren't downloaded, so the document links to them.".into());
             let label = format!("Image: {}", if words.is_empty() { url } else { &words });

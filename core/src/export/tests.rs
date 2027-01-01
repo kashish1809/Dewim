@@ -151,6 +151,8 @@ fn a_strange_document_reaches_nothing() {
         let native = os::path_text(&d.join("secret.png")).replace('/', "%5C");
         let (page, notes) = html(&file, &format!("![a]({}) ![b]({native})", os::path_text(&d.join("secret.png")).replace(' ', "%20")), true);
         assert_eq!(page.matches("data:image/png").count(), 2, "{page} {notes:?}");
+        let (page, notes) = html(&file, "![a](%5C%5Chost%5Cshare%5Ca.png) ![b](\\\\\\\\host\\\\share\\\\a.png)", true);
+        assert!(!page.contains("data:image/png") && !notes.is_empty(), "{page} {notes:?}");
     }
     fs::remove_dir_all(d).unwrap();
 }
