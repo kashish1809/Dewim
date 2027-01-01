@@ -1,7 +1,7 @@
 //! Finds the settings and snippets of VS Code and editors built from it (VSCodium, Code - OSS),
 //! so Dewim can offer to import them. Only reads; the frontend decides what to keep.
 
-use crate::Json;
+use crate::{os, Json};
 use std::{env, fs, path::{Path, PathBuf}};
 
 /// Name shown to the user, folder under the config folder, extensions folder under home.
@@ -31,7 +31,7 @@ struct Found {
 
 pub fn find() -> Json {
     let absolute = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let home = crate::os::home();
+    let home = os::home();
     let config = if cfg!(windows) {
         absolute("APPDATA")
     } else if cfg!(target_os = "macos") {
@@ -44,8 +44,23 @@ pub fn find() -> Json {
     if let Some(portable) = absolute("VSCODE_PORTABLE") {
         found.push(Found { name: "VS Code (portable)".into(), user: portable.join("user-data/User"), extensions: portable.join("extensions") });
     }
+    if cfg!(windows) {
+        found.extend(["code", "code-insiders", "codium"].iter().filter_map(|name| beside(&os::find(name)?)));
+    }
     found.extend(candidates(config.as_deref(), home.as_deref()));
     Json::Arr(found.into_iter().filter_map(read).collect())
+}
+
+/// The folder "data" of an editor that was unpacked from a .zip or came from Scoop, which keeps
+/// everything there when it is there. `command` is its bin\code.cmd.
+fn beside(command: &Path) -> Option<Found> {
+    let data = command.parent()?.parent()?.join("data");
+    let name = match command.file_stem()?.to_str()? {
+        "codium" => "VSCodium (portable)",
+        "code-insiders" => "VS Code Insiders (portable)",
+        _ => "VS Code (portable)",
+    };
+    data.is_dir().then(|| Found { name: name.into(), user: data.join("user-data/User"), extensions: data.join("extensions") })
 }
 
 fn candidates(config: Option<&Path>, home: Option<&Path>) -> Vec<Found> {
@@ -78,7 +93,7 @@ fn read(f: Found) -> Option<Json> {
     }
     Some(obj! {
         "name" => f.name,
-        "folder" => f.user.to_string_lossy().into_owned(),
+        "folder" => os::path_text(&f.user),
         "settings" => settings,
         "keybindings" => keybindings,
         "snippets" => snippets,
@@ -129,6 +144,17 @@ mod tests {
         assert_eq!(found[2].get("name").as_str(), Some("VSCodium"));
         assert_eq!(found[2].get("keybindings").as_str(), Some("[]"));
         assert_eq!(found[2].get("neovim").as_bool(), Some(false), "uninstalled extensions don't count");
+        assert_eq!(found[2].get("folder").as_str(), Some(&*os::path_text(&user("VSCodium"))));
+
+        // Unpacked from a .zip, with its settings beside it only when it has the folder for them
+        let app = dir.join("VSCodium-win32-x64");
+        assert!(beside(&app.join("bin/codium.cmd")).is_none());
+        fs::create_dir_all(app.join("data/user-data/User/snippets")).unwrap();
+        fs::write(app.join("data/user-data/User/snippets/c.json"), "{}").unwrap();
+        fs::create_dir_all(app.join("data/extensions/asvetliukov.vscode-neovim-1.18.0")).unwrap();
+        let portable = read(beside(&app.join("bin/codium.cmd")).unwrap()).unwrap();
+        assert_eq!((portable.get("name").as_str(), portable.get("neovim").as_bool()), (Some("VSCodium (portable)"), Some(true)));
+        assert_eq!(portable.get("snippets").as_arr().unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

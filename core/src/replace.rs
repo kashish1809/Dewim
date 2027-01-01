@@ -336,14 +336,19 @@ fn change(root: &Path, path: &str, target: &Target, undoing: bool) -> Result<Tar
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files::{link, remove};
     use crate::search::{self, TURN};
-    use std::os::unix::fs::{symlink, PermissionsExt};
 
     struct Folder(PathBuf);
     impl Drop for Folder {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            remove(&self.0);
         }
+    }
+
+    /// Without ripgrep there are no regular expressions. The machine that tests Dewim on Windows may not have it.
+    fn no_ripgrep() -> bool {
+        cfg!(windows) && os::find("rg").is_none()
     }
 
     impl Folder {
@@ -419,12 +424,16 @@ mod tests {
 
     #[test]
     fn keeps_line_endings_marks_encoding_and_permissions() {
+        if no_ripgrep() {
+            return;
+        }
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let f = Folder::new("bytes");
         f.write("crlf.txt", "foo = 1\r\nbar\r\n\r\nfoo = 2");
         f.write("bom.txt", "\u{feff}foo = 1\nfoo = 2\n");
         f.write("latin.txt", b"caf\xe9 foo = 3\nfoo = 4\n");
-        f.write("odd names/-é \"x\".txt", "😀 foo = 5 and foo = 6\n");
+        let odd = if cfg!(windows) { "odd names/-é 'x'.txt" } else { "odd names/-é \"x\".txt" };
+        f.write(odd, "😀 foo = 5 and foo = 6\n");
         f.write("empty.txt", "");
         f.write("late.bin", [b"foo = 7\n".as_slice(), &vec![b'a'; 200_000], b"\0foo = 8\n"].concat());
         f.write("early.bin", b"\0foo = 7\n");
@@ -433,16 +442,21 @@ mod tests {
         f.write(".ignore", "ignored\n");
         f.write("run.sh", "foo = 1\n");
         f.write("fixed.txt", "foo = 1\n");
+        #[cfg(unix)]
         let mode = |name: &str, mode: Option<u32>| {
+            use std::os::unix::fs::PermissionsExt;
             let p = f.0.join(name);
             if let Some(m) = mode {
                 fs::set_permissions(&p, fs::Permissions::from_mode(m)).unwrap();
             }
             fs::metadata(&p).unwrap().permissions().mode() & 0o7777
         };
+        #[cfg(unix)]
         mode("run.sh", Some(0o4751));
-        mode("fixed.txt", Some(0o444));
-        let names = ["crlf.txt", "bom.txt", "latin.txt", "odd names/-é \"x\".txt", "late.bin", "early.bin", "wide.txt", "ignored/x.txt", "run.sh", "fixed.txt"];
+        let mut fixed = fs::metadata(f.0.join("fixed.txt")).unwrap().permissions();
+        fixed.set_readonly(true);
+        fs::set_permissions(f.0.join("fixed.txt"), fixed).unwrap();
+        let names = ["crlf.txt", "bom.txt", "latin.txt", odd, "late.bin", "early.bin", "wide.txt", "ignored/x.txt", "run.sh", "fixed.txt"];
         let before: Vec<_> = names.iter().map(|n| f.read(n)).collect();
 
         let p = f.preview(r"(foo) = (\d)", "$2 = $1!", "r", vec![]);
@@ -461,7 +475,9 @@ mod tests {
         // The first line isn't UTF-8, so the search can't show it.
         assert_eq!(f.read("latin.txt"), b"caf\xe9 foo = 3\n4 = foo!\n");
         assert_eq!(f.text(names[3]), "😀 5 = foo! and 6 = foo!\n");
-        assert_eq!((mode("run.sh", None), f.text("run.sh").as_str()), (0o4751, "1 = foo!\n"));
+        #[cfg(unix)]
+        assert_eq!(mode("run.sh", None), 0o4751);
+        assert_eq!(f.text("run.sh"), "1 = foo!\n");
 
         let back = undo();
         assert_eq!((back.get("count").as_i64(), skipped(&back).len()), (Some(8), 0));
@@ -476,6 +492,9 @@ mod tests {
 
     #[test]
     fn matches_are_the_ones_shown_whatever_the_pattern() {
+        if no_ripgrep() {
+            return;
+        }
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let f = Folder::new("patterns");
         let text = "Foo foo_bar\r\n\r\n  foo  \r\naaa $1 \\1\r\n";
@@ -521,7 +540,7 @@ mod tests {
         }
         let outside = Folder::new("outside");
         outside.write("f", "one one\none\n");
-        symlink(outside.0.join("f"), f.0.join("link")).unwrap();
+        link(outside.0.join("f"), f.0.join("link"));
         let p = f.preview("one", "three", "", vec![]);
         assert_eq!(p.get("files").as_arr().unwrap().len(), 7);
         std::thread::sleep(std::time::Duration::from_millis(15));
@@ -529,9 +548,9 @@ mod tests {
         f.write("c", "one two\none\n");
         fs::remove_file(f.0.join("d")).unwrap();
         fs::remove_file(f.0.join("e")).unwrap();
-        symlink(outside.0.join("f"), f.0.join("e")).unwrap();
+        link(outside.0.join("f"), f.0.join("e"));
         fs::rename(f.0.join("sub"), f.0.join("old")).unwrap();
-        symlink(&outside.0, f.0.join("sub")).unwrap();
+        link(&outside.0, f.0.join("sub"));
         let done = f.apply(&p, |path, n| path == "a" && n == 1);
         assert_eq!(skipped(&done), [
             "b: it changed after the search", "c: it changed after the search", "d: it is gone",
@@ -554,6 +573,9 @@ mod tests {
 
     #[test]
     fn many_and_long() {
+        if no_ripgrep() {
+            return;
+        }
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let f = Folder::new("many");
         for n in 0..300 {

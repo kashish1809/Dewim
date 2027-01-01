@@ -105,7 +105,7 @@ fn setting(key: &str, default: &str) -> String {
 fn folder(root: &Path, key: &str, default: &str) -> PathBuf {
     let name = setting(key, default);
     let rel = Path::new(&name);
-    if rel.is_absolute() || rel.components().any(|c| matches!(c, Component::ParentDir)) {
+    if rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
         return root.join(default);
     }
     normalize(&root.join(rel))
@@ -138,10 +138,12 @@ fn normalize(p: &Path) -> PathBuf {
 }
 
 fn inside_root(root: &Path, path: PathBuf) -> Result<PathBuf, String> {
-    if path.starts_with(root) && path != root {
-        Ok(path)
-    } else {
-        Err(format!("{} is not in the folder.", path.display()))
+    if !path.starts_with(root) || path == root {
+        return Err(format!("{} is not in the folder.", os::path_text(&path)));
+    }
+    match files::path_problem(&path) {
+        Some(why) => Err(why),
+        None => Ok(path),
     }
 }
 
@@ -155,7 +157,10 @@ fn stem_of(path: &Path) -> String {
 
 /// Makes a folder of the vault, unless a link on the way would lead out of it.
 fn make_folder(root: &Path, dir: &Path) -> Result<(), String> {
-    let fail = |e: io::Error| format!("Could not create {}: {e}", dir.display());
+    if let Some(why) = files::path_problem(dir) {
+        return Err(why);
+    }
+    let fail = |e: io::Error| format!("Could not create {}: {e}", os::path_text(dir));
     let real = os::canonicalize(root).map_err(fail)?;
     let there = dir.ancestors().find(|d| fs::symlink_metadata(d).is_ok()).unwrap_or(root);
     if !os::canonicalize(there).map_err(fail)?.starts_with(real) {
@@ -168,7 +173,7 @@ fn make_folder(root: &Path, dir: &Path) -> Result<(), String> {
 fn create(path: &Path, data: &[u8]) -> Result<bool, String> {
     match fs::File::options().write(true).create_new(true).open(path) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(format!("Could not save {}: {e}", path.display())),
+        Err(e) => return Err(format!("Could not save {}: {e}", os::path_text(path))),
         Ok(_) => {}
     }
     files::write_atomic(path, data).map(|()| true).map_err(|e| {
@@ -176,16 +181,16 @@ fn create(path: &Path, data: &[u8]) -> Result<bool, String> {
         if fs::metadata(path).is_ok_and(|m| m.len() == 0) {
             let _ = fs::remove_file(path);
         }
-        format!("Could not save {}: {e}", path.display())
+        format!("Could not save {}: {e}", os::path_text(path))
     })
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    let m = fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let m = fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", os::path_text(path)))?;
     if !m.is_file() || m.len() > MAX_SIZE {
-        return Err(format!("{} is not a note Dewim can read.", path.display()));
+        return Err(format!("{} is not a note Dewim can read.", os::path_text(path)));
     }
-    fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
+    fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", os::path_text(path)))
 }
 
 // ---------- Parsing ----------
@@ -1058,7 +1063,7 @@ impl Note {
     }
 
     fn path_str(&self) -> String {
-        self.path.to_string_lossy().into_owned()
+        os::path_text(&self.path)
     }
 
     fn summary(&self) -> Json {
@@ -1128,7 +1133,8 @@ fn walk(dir: &Path, ending: &str, out: &mut Vec<(PathBuf, i64, u64)>) {
                 walk(&path, ending, out);
             }
         } else if name.to_ascii_lowercase().ends_with(ending) {
-            let Ok(m) = fs::metadata(&path) else { continue };
+            // Windows gives these with the folder, which is much faster than looking at each file.
+            let Ok(m) = (if cfg!(windows) && ft.is_file() { e.metadata() } else { fs::metadata(&path) }) else { continue };
             if m.is_file() && m.len() <= MAX_SIZE {
                 let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64);
                 out.push((path, mtime, m.len()));
@@ -1170,7 +1176,9 @@ impl Vault {
     }
 
     fn find(&self, path: &Path) -> Option<usize> {
-        self.by_path.get(path).copied()
+        // Windows finds a file in any letters, so a path may have others than the disk.
+        let any = || self.by_rel.get(&rel_of(&self.root, path).to_lowercase())?.first().copied();
+        self.by_path.get(path).copied().or_else(|| if cfg!(windows) { any() } else { None })
     }
 
     /// The note a link target names, seen from the note at `from`.
@@ -1249,14 +1257,14 @@ impl Vault {
         match self.link_target(l, from) {
             Some(i) => Some(self.notes[i].path_str()),
             None if l.markdown => None,
-            None => self.file_target(&l.target, Some(from)).map(|p| p.to_string_lossy().into_owned()),
+            None => self.file_target(&l.target, Some(from)).map(|p| os::path_text(&p)),
         }
     }
 
     fn resolve_link(&self, link: &str, from: Option<&Path>) -> Json {
         let l = parse_inner(link.trim().trim_start_matches('!').trim_start_matches("[[").trim_end_matches("]]"));
         let Some(i) = self.resolve(&l.target, false, from) else {
-            let file = self.file_target(&l.target, from).map(|p| p.to_string_lossy().into_owned());
+            let file = self.file_target(&l.target, from).map(|p| os::path_text(&p));
             return obj! { "path" => file, "line" => Json::Null };
         };
         let n = &self.notes[i];
@@ -1422,7 +1430,7 @@ impl Vault {
         let mut nodes = vec![];
         for (i, n) in self.notes.iter().enumerate().filter(|(i, _)| kept(*i)) {
             let _ = i;
-            let folder = Path::new(&n.rel).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let folder = Path::new(&n.rel).parent().map(os::path_text).unwrap_or_default();
             nodes.push(obj! { "id" => n.path_str(), "title" => n.stem.as_str(), "tags" => n.tags.clone(), "folder" => folder, "exists" => true });
         }
         let mut missing = BTreeSet::new();
@@ -1757,20 +1765,6 @@ fn linkable(target: &str) -> bool {
     !target.is_empty() && target.trim() == target && !target.contains(['#', '|', '[', ']', '\\', '`']) && !target.contains(char::is_control)
 }
 
-/// Whether something else is at `to`. On a disk that ignores case, a note's own name in other letters is not.
-fn taken(from: &Path, to: &Path) -> bool {
-    if fs::symlink_metadata(to).is_err() {
-        return false;
-    }
-    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-    let own = from != to && from.parent() == to.parent() && lower(from) == lower(to);
-    let listed = || match to.parent().map(fs::read_dir) {
-        Some(Ok(dir)) => dir.flatten().any(|e| Some(e.file_name().as_os_str()) == to.file_name()),
-        _ => true,
-    };
-    !own || listed()
-}
-
 /// Whether a note may move to `to`. The page puts the reasons for a refusal in a sentence of its own.
 fn may_move(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     let inside = |p: &Path| p.starts_with(root) && p != root;
@@ -1785,7 +1779,12 @@ fn may_move(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     if from.file_name() != to.file_name() && (!linkable(&stem) || stem.contains('^')) {
         return Err("a name with any of # ^ | [ ] ` \\ or a space at its ends can't be written in a link".into());
     }
-    if to.file_name().is_some_and(|n| n.len() > 255) {
+    // Windows counts in UTF-16, others in bytes.
+    let length = |n: &std::ffi::OsStr| if cfg!(windows) { utf16(&n.to_string_lossy()) } else { n.len() };
+    if let Some(why) = files::path_problem(Path::new(&rel)) {
+        return Err(why.trim_end_matches('.').to_owned());
+    }
+    if to.file_name().is_some_and(|n| length(n) > 255) {
         return Err("the name is too long".into());
     }
     let mut parts: Vec<&str> = rel.split('/').collect();
@@ -1799,7 +1798,7 @@ fn may_move(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     if !from.is_file() {
         return Err(format!("{} is not there any more", rel_of(root, from)));
     }
-    if taken(from, to) {
+    if files::taken(from, to) {
         return Err(format!("{rel} is already there"));
     }
     if from.parent() != to.parent() && fs::read_link(from).is_ok_and(|l| l.is_relative()) {
@@ -1810,7 +1809,7 @@ fn may_move(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
     while fs::symlink_metadata(dir).is_err() {
         dir = dir.parent().ok_or("bad path")?;
     }
-    let real = |p: &Path| os::canonicalize(p).map_err(|e| format!("{} can't be opened: {e}", p.display()));
+    let real = |p: &Path| os::canonicalize(p).map_err(|e| format!("{} can't be opened: {e}", os::path_text(p)));
     if real(dir)? != real(root)?.join(dir.strip_prefix(root).unwrap_or(Path::new(""))) {
         return Err(format!("{} is a link to another folder", rel_of(root, dir)));
     }
@@ -1818,7 +1817,18 @@ fn may_move(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
 }
 
 fn rename(root: &Path, from: &Path, to: &Path) -> Res {
-    move_note(root, from, to, &files::write_atomic)
+    let to = if cfg!(windows) { as_on_disk(root, to).unwrap_or_else(|| to.to_owned()) } else { to.to_owned() };
+    move_note(root, from, &to, &files::write_atomic)
+}
+
+/// A new path with its folders spelled as they are on the disk, as links give them. Windows finds
+/// them in any letters. None when one of them is a link, which leads elsewhere.
+fn as_on_disk(root: &Path, path: &Path) -> Option<PathBuf> {
+    let dir = path.ancestors().skip(1).find(|d| fs::symlink_metadata(d).is_ok())?;
+    let real = os::canonicalize(dir).ok()?;
+    let spelled = root.join(real.strip_prefix(os::canonicalize(root).ok()?).ok()?);
+    let same = rel_of(root, &spelled).to_lowercase() == rel_of(root, dir).to_lowercase();
+    same.then(|| spelled.join(path.strip_prefix(dir).unwrap_or(path)))
 }
 
 /// Moves a note and changes the links that would lead elsewhere without it. All new texts are made
@@ -1850,10 +1860,10 @@ fn move_note(root: &Path, from: &Path, to: &Path, write: Write) -> Res {
         }
         // The note itself moves last: should the power fail before, renaming it again does the rest.
         may_move(root, from, to)?;
-        fs::rename(from, to).map_err(|e| format!("it can't be moved: {e}"))
+        files::patient(|| fs::rename(from, to)).map_err(|e| format!("it can't be moved: {e}"))
     };
     let Err(why) = run() else {
-        let place = |p: &Path| (if p == from { to } else { p }).to_string_lossy().into_owned();
+        let place = |p: &Path| os::path_text(if p == from { to } else { p });
         let changed: Vec<String> = plan.changes.iter().map(|c| place(&c.path)).collect();
         let skipped: Vec<Json> = plan.skipped.iter().map(|(path, why)| obj! { "path" => place(path), "why" => why }).collect();
         return Ok(obj! { "changed" => changed, "skipped" => skipped });
@@ -2022,7 +2032,8 @@ impl Vault {
             // An image may have a query, as in `a.png?raw=true`, or just an odd name.
             for file in [file, file.split('?').next().unwrap_or(file)] {
                 let path = path_in(file);
-                if path.is_empty() || path.starts_with('/') || has_scheme(file) {
+                // Windows has more ways to start elsewhere, and looking for a file on another computer signs in there.
+                if !Path::new(&path).components().next().is_some_and(|c| !matches!(c, Component::RootDir | Component::Prefix(_))) || has_scheme(file) {
                     break;
                 }
                 let goal = normalize(&old.join(&path));
@@ -2148,11 +2159,29 @@ fn now() -> When {
     When { y: t.year as i64 + 1900, m: t.mon as i64 + 1, d: t.mday as i64, hour: t.hour as i64, min: t.min as i64 }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn now() -> When {
-    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    let (y, m, d) = civil(days / 86400);
-    When { y, m, d, hour: days % 86400 / 3600, min: days % 3600 / 60 }
+    /// SYSTEMTIME
+    #[repr(C)]
+    #[derive(Default)]
+    struct Time {
+        year: u16,
+        month: u16,
+        weekday: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(out: *mut Time);
+    }
+    let mut t = Time::default();
+    // SAFETY: Time has the layout of SYSTEMTIME, and lives through the call, which only fills it in.
+    unsafe { GetLocalTime(&mut t) };
+    When { y: t.year.into(), m: t.month.into(), d: t.day.into(), hour: t.hour.into(), min: t.minute.into() }
 }
 
 fn days(y: i64, m: i64, d: i64) -> i64 {
@@ -2263,7 +2292,9 @@ fn daily(root: &Path, date: Option<&str>, offset: i64) -> Res {
         return Err("The daily note format makes no usable file name.".into());
     }
     let path = folder(root, "notesDailyFolder", "Daily").join(format!("{name}.md"));
-    let answer = |created: bool| Ok(obj! { "path" => path.to_string_lossy().into_owned(), "created" => created });
+    // On Windows a colon, as in HH:mm, would put the note in a hidden part of another file.
+    let path = inside_root(root, path).map_err(|e| format!("The daily note format makes no usable file name. {e}"))?;
+    let answer = |created: bool| Ok(obj! { "path" => os::path_text(&path), "created" => created });
     // Not exists(): that misses a broken link.
     if fs::symlink_metadata(&path).is_ok() {
         return answer(false);
@@ -2290,7 +2321,7 @@ fn templates(root: &Path) -> Vec<Json> {
     paths.sort();
     paths
         .into_iter()
-        .map(|p| obj! { "name" => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), "path" => p.to_string_lossy().into_owned() })
+        .map(|p| obj! { "name" => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), "path" => os::path_text(&p) })
         .collect()
 }
 
@@ -2323,13 +2354,17 @@ fn safe_name(name: &str) -> (String, String) {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = base.chars().map(|c| if c.is_control() || "[]|#^<>:\"?*".contains(c) { '-' } else { c }).collect();
     let clean = clean.trim_end().trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    let clean = if cfg!(windows) { clean.trim_end_matches(['.', ' ']) } else { clean };
     let (stem, end) = match clean.rsplit_once('.') {
         Some((stem, end)) if !stem.is_empty() && !end.is_empty() && end.len() <= 10 => (stem, format!(".{end}")),
         _ => (clean, String::new()),
     };
     // A name has room for 255 bytes, with its ending and a number.
     let stem = stem[..stem.floor_char_boundary(200)].trim_end();
-    (if stem.is_empty() { "attachment" } else { stem }.to_owned(), end)
+    let stem = if stem.is_empty() { "attachment" } else { stem };
+    // Such as con.png, which is a device on Windows
+    let mark = if files::name_problem(&format!("{stem}{end}")).is_some() { "_" } else { "" };
+    (format!("{mark}{stem}"), end)
 }
 
 fn attachment(root: &Path, from: Option<&Path>, name: &str, data: &str) -> Res {
@@ -2345,7 +2380,7 @@ fn attachment(root: &Path, from: Option<&Path>, name: &str, data: &str) -> Res {
         }
         let path = dir.join(&file);
         if create(&path, &bytes)? {
-            return Ok(obj! { "path" => path.to_string_lossy().into_owned(), "link" => format!("![[{file}]]") });
+            return Ok(obj! { "path" => os::path_text(&path), "link" => format!("![[{file}]]") });
         }
     }
     Err("Can't find a free name for the attachment.".into())

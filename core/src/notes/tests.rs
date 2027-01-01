@@ -1,4 +1,5 @@
 use super::*;
+use crate::files::{link, remove};
 use std::env;
 
 /// A folder of notes for one test, removed when the test ends.
@@ -19,7 +20,7 @@ impl AsRef<Path> for Vault {
 
 impl Drop for Vault {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        remove(&self.0);
     }
 }
 
@@ -40,7 +41,7 @@ fn call(cmd: &str, a: Json) -> Json {
 }
 
 fn s(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    os::path_text(p)
 }
 
 fn text(root: &Path, note: &str) -> String {
@@ -278,7 +279,6 @@ fn indexes_many_notes_quickly() {
     let again = started.elapsed();
     eprintln!("first {first:?}, again {again:?}");
     assert!(again < std::time::Duration::from_secs(2));
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -291,12 +291,14 @@ fn a_rename_changes_only_the_targets_of_links() {
         )
     };
     let root = vault("bytes", &[("Old.md", "# Part\r\n"), ("sub/a.md", &note("Old", "../Old.md", "../Old.md"))]);
-    let (changed, skipped) = rename_in(&root, "Old.md", "50% (new)?.md").unwrap();
+    // Windows has no names with a question mark.
+    let (mark, written) = if cfg!(windows) { ("!", "!") } else { ("?", "%3F") };
+    let (changed, skipped) = rename_in(&root, "Old.md", &format!("50% (new){mark}.md")).unwrap();
     assert_eq!((changed, skipped), (vec!["sub/a.md".to_owned()], vec![]));
-    let new = note("50% (new)?", "../50%25%20%28new%29%3F.md", "../50%25 (new)%3F.md");
+    let new = note(&format!("50% (new){mark}"), &format!("../50%25%20%28new%29{written}.md"), &format!("../50%25 (new){written}.md"));
     assert_eq!(text(&root, "sub/a.md"), new);
     // The new links are found again, and what they say can be taken back.
-    rename_in(&root, "50% (new)?.md", "Old.md").unwrap();
+    rename_in(&root, &format!("50% (new){mark}.md"), "Old.md").unwrap();
     assert_eq!(text(&root, "sub/a.md"), note("Old", "../Old.md", "../Old.md"));
 }
 
@@ -409,9 +411,9 @@ fn a_rename_leaves_notes_it_may_not_write_and_says_so() {
     let inner = root.join("in");
     fs::write(inner.join("latin.md"), b"caf\xe9 [[Old]]\n").unwrap();
     fs::write(inner.join("binary.md"), b"\0\xe9 [[Old]]\n").unwrap();
-    std::os::unix::fs::symlink(root.join("out.md"), inner.join("link.md")).unwrap();
+    link(root.join("out.md"), inner.join("link.md"));
     // The same note under another name is changed once, under its own.
-    std::os::unix::fs::symlink("ok.md", inner.join("twin.md")).unwrap();
+    link("ok.md", inner.join("twin.md"));
     let mut mode = fs::metadata(inner.join("locked.md")).unwrap().permissions();
     mode.set_readonly(true);
     fs::set_permissions(inner.join("locked.md"), mode).unwrap();
@@ -431,12 +433,14 @@ fn a_rename_leaves_notes_it_may_not_write_and_says_so() {
 fn a_rename_refuses_places_where_links_would_break() {
     let root = vault("refuses", &[("in/Old.md", "[[Old]]"), ("in/a.md", "[[Old]]"), ("in/b c.md", ""), ("in/x.txt", ""), ("in/C#/n.md", ""), ("other/x.md", "")]);
     let inner = root.join("in");
-    std::os::unix::fs::symlink(root.join("other"), inner.join("up")).unwrap();
-    std::os::unix::fs::symlink("nowhere", inner.join("broken.md")).unwrap();
-    for to in [
-        "New#1.md", "a^b.md", "a|b.md", "[x].md", "x].md", " x.md", "x .md", "a\\b.md", "a`b.md", "new\nline.md", ".hidden.md", ".md", ".trash/New.md", "dist/New.md",
+    link(root.join("other"), inner.join("up"));
+    link("nowhere", inner.join("broken.md"));
+    // On Windows a backslash is a slash, and there are more names that lead elsewhere.
+    let more = if cfg!(windows) { ["a:b.md", "a.md:b.md", "x?.md", "NUL.md", "con.x.md", "sub./x.md", "C:x.md", "\\x.md", "..\\New.md", "//a/b/c.md"].as_slice() } else { &["a\\b.md"] };
+    for to in more.iter().copied().chain([
+        "New#1.md", "a^b.md", "a|b.md", "[x].md", "x].md", " x.md", "x .md", "a`b.md", "new\nline.md", ".hidden.md", ".md", ".trash/New.md", "dist/New.md",
         "New.txt", "New", "../New.md", "up/New.md", "up/deep/New.md", "a.md", "Old.md", "broken.md", "a.md/New.md", "", "C#/Plan",
-    ] {
+    ]) {
         assert!(rename_in(&inner, "Old.md", to).is_err(), "{to:?}");
     }
     for from in ["x.txt", "gone.md", "C#", "", "../other/x.md", "broken.md", "up/x.md"] {
@@ -459,10 +463,25 @@ fn a_rename_refuses_places_where_links_would_break() {
 
 #[test]
 fn a_rename_can_change_only_the_case() {
-    let root = vault("case", &[("old.md", ""), ("a.md", "[[old]] [[OLD|o]] [x](old.md)"), ("b.md", ""), ("B.md", "[[b]] [[B]]")]);
+    let root = vault("case", &[("old.md", ""), ("a.md", "[[old]] [[OLD|o]] [x](old.md)"), ("Sub/c.md", "")]);
     rename_in(&root, "old.md", "Old.md").unwrap();
     assert_eq!(text(&root, "a.md"), "[[Old]] [[Old|o]] [x](Old.md)");
+    let names = |dir: &Path| fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<BTreeSet<_>>();
+    assert!(names(&root).contains("Old.md") && !names(&root).contains("old.md"));
+    if cfg!(windows) {
+        // Names in any letters lead to the same file, and links get the ones on the disk.
+        let found = call("backlinks", obj! { "root" => s(&root), "path" => s(&root.join("OLD.MD")) });
+        assert_eq!(found.as_arr().unwrap().len(), 3);
+        fs::write(root.join("Sub/Old.md"), "").unwrap();
+        fs::write(root.join("a.md"), "[x](OLD.md) [[/old]]").unwrap();
+        assert!(rename_in(&root, "Old.md", "sub/old.md").is_err());
+        rename_in(&root, "Old.md", "sub/new.md").unwrap();
+        assert_eq!(text(&root, "a.md"), "[x](Sub/new.md) [[/Sub/new]]");
+        return;
+    }
     // Two notes whose names differ only in case are two notes.
+    fs::write(root.join("b.md"), "").unwrap();
+    fs::write(root.join("B.md"), "[[b]] [[B]]").unwrap();
     assert!(rename_in(&root, "b.md", "B.md").is_err());
     rename_in(&root, "b.md", "c.md").unwrap();
     assert_eq!(text(&root, "B.md"), "[[c]] [[B]]");
@@ -566,7 +585,7 @@ fn a_new_note_or_attachment_never_replaces_a_file_or_leaves_the_folder() {
     let path = PathBuf::from(daily("2026-01-05", 0).unwrap().get("path").as_str().unwrap());
     // A broken link has the name of tomorrow's note.
     let broken = path.with_file_name(path.file_name().unwrap().to_string_lossy().replace("05", "06"));
-    std::os::unix::fs::symlink("nowhere", &broken).unwrap();
+    link("nowhere", &broken);
     assert_eq!(daily("2026-01-05", 1).unwrap().get("created").as_bool(), Some(false));
     assert!(fs::symlink_metadata(&broken).unwrap().is_symlink());
     for (date, offset) in [("2026-01-05", i64::MAX), ("2026-01-05", i64::MIN), ("9999999999999999-01-01", 0)] {
@@ -580,11 +599,16 @@ fn a_new_note_or_attachment_never_replaces_a_file_or_leaves_the_folder() {
     let long = name(save(&("日本".repeat(90) + ".png")).unwrap());
     assert!(long.len() <= 255 && long.ends_with(".png"));
     assert_eq!((name(save(". .x").unwrap()), name(save("..").unwrap())), ("x".to_owned(), "attachment".to_owned()));
+    for (given, windows) in [("con.png", "_con.png"), ("a. .", "a"), ("NUL", "_NUL")] {
+        let wanted = if cfg!(windows) { windows } else { given };
+        assert_eq!(name(save(given).unwrap()), wanted);
+        assert!(inner.join("attachments").join(wanted).is_file() || setting("notesAttachments", "attachments") != "attachments");
+    }
     // The folders for both may be links that lead out of the folder.
     let folder = |path: &Path| path.parent().unwrap().to_path_buf();
     for dir in [folder(&path), folder(Path::new(saved.get("path").as_str().unwrap()))] {
         fs::remove_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink(root.join("out"), &dir).unwrap();
+        link(root.join("out"), &dir);
     }
     assert!(daily("2026-01-05", 0).is_err() && save("pic.png").is_err());
     assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 1);
@@ -624,13 +648,14 @@ fn renaming_a_note_changes_its_cards_in_canvases_and_nothing_else() {
         ("a/Old one.md", "one"), ("Old one.md", "another"), ("Board.canvas", board),
         ("Broken.canvas", "{\"file\":\"a/Old one.md\""), ("Other.canvas", "{\"nodes\":[]}"),
     ]);
-    let answer = call("rename", obj! { "root" => s(&v), "from" => "a/Old one.md", "to" => "b/New \"q\" é.md" });
+    let new = if cfg!(windows) { "b/New 'q' é.md" } else { "b/New \"q\" é.md" };
+    let answer = call("rename", obj! { "root" => s(&v), "from" => "a/Old one.md", "to" => new });
     assert_eq!(answer.get("changed").as_arr().unwrap().len(), 1, "{answer}");
     // Only the one card has another file: spaces, numbers, order and the text of the last card are as before.
-    let wanted = board.replacen("\"a/Old one.md\"", "\"b/New \\\"q\\\" é.md\"", 1);
+    let wanted = board.replacen("\"a/Old one.md\"", &Json::from(new).to_string(), 1);
     assert_eq!(fs::read_to_string(v.join("Board.canvas")).unwrap(), wanted);
     assert_eq!(fs::read_to_string(v.join("Broken.canvas")).unwrap(), "{\"file\":\"a/Old one.md\"");
-    assert!(v.join("b/New \"q\" é.md").exists());
+    assert!(v.join(new).exists());
 }
 
 #[test]
@@ -643,4 +668,32 @@ fn a_rename_that_fails_puts_canvases_back_too() {
     assert_eq!(fs::read_to_string(v.join("A.canvas")).unwrap(), board);
     assert_eq!(fs::read_to_string(v.join("a.md")).unwrap(), "[[Old]]");
     assert!(v.join("Old.md").exists() && !v.join("New.md").exists());
+}
+
+#[test]
+fn now_is_the_local_time() {
+    let n = now();
+    assert!((2026..2200).contains(&n.y) && (1..=12).contains(&n.m) && (1..=31).contains(&n.d) && n.hour < 24 && n.min < 60, "{n:?}");
+    // Nowhere is the clock more than 14 hours away from UTC.
+    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 / 60;
+    let here = (days(n.y, n.m, n.d) * 24 + n.hour) * 60 + n.min;
+    assert!((here - utc).abs() <= 14 * 60 + 1, "{n:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn only_paths_in_the_folder_are_read() {
+    let root = vault("windows paths", &[("in/a.md", "# A"), ("out.md", "")]);
+    let inner = root.join("in");
+    fs::write(inner.join("a.md:b.md"), "hidden").unwrap();
+    for path in ["a.md:b.md", "..\\out.md", "C:a.md", "\\a.md", "NUL.md", "//localhost/C$/a.md"] {
+        assert!(handle("note", &obj! { "root" => s(&inner), "path" => path }).is_err(), "{path}");
+    }
+    for path in ["a.md", "A.md", ".\\a.md", &s(&inner.join("a.md")), &s(&inner.join("a.md")).replace('/', "\\")] {
+        assert_eq!(call("note", obj! { "root" => s(&inner), "path" => path }).get("title").as_str(), Some("a"), "{path}");
+    }
+    // All paths in answers have slashes.
+    let graph = call("graph", obj! { "root" => s(&root) });
+    let node = graph.get("nodes").as_arr().unwrap().iter().find(|n| n.get("title").as_str() == Some("a")).unwrap().clone();
+    assert_eq!((node.get("id").as_str(), node.get("folder").as_str()), (Some(&*format!("{}/in/a.md", s(&root))), Some("in")));
 }

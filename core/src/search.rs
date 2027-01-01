@@ -45,7 +45,7 @@ pub fn handle(cmd: &str, a: &Json) -> Res {
             }
             match with_rg(root, &q, id, &mut found) {
                 Err(e) if e.kind() == ErrorKind::NotFound && q.regex => {
-                    return Err("Regular expressions need ripgrep. Install it with: sudo pacman -S ripgrep".into());
+                    return Err(format!("Regular expressions need ripgrep. Install it with: {}", os::install("ripgrep", "BurntSushi.ripgrep.MSVC")));
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => plain(root, &q, id, &mut found),
                 Err(e) => return Err(format!("Could not start ripgrep: {e}")),
@@ -295,7 +295,8 @@ fn add_event(found: &mut Found, q: &Query, line: &str, name: Option<&str>) -> bo
     let Ok(e) = Json::parse(line) else { return true };
     let d = e.get("data");
     let Some(path) = name.or(d.get("path").get("text").as_str()) else { return true };
-    let path = path.strip_prefix("./").unwrap_or(path);
+    let path = os::path_text(Path::new(path)); // ripgrep writes \ on Windows
+    let path = path.strip_prefix("./").unwrap_or(&path);
     if ssh::climbs(path) {
         return true; // another computer's ripgrep may say anything
     }
@@ -316,16 +317,16 @@ fn add_event(found: &mut Found, q: &Query, line: &str, name: Option<&str>) -> bo
 
 /// Search files with unsaved changes as they are in the editor. `open` has their full paths and texts.
 fn search_open(root: &Path, q: &Query, open: &[Json], found: &mut Found) -> Result<(), String> {
-    let inside: Vec<(&str, &str)> = open
+    let inside: Vec<(String, &str)> = open
         .iter()
-        .filter_map(|f| Some((Path::new(f.get("path").as_str()?).strip_prefix(root).ok()?.to_str()?, f.get("text").as_str()?)))
+        .filter_map(|f| Some((os::path_text(Path::new(f.get("path").as_str()?).strip_prefix(root).ok()?), f.get("text").as_str()?)))
         .collect();
     if inside.is_empty() || found.cancelled {
         return Ok(());
     }
     // Only files that the search would look at: not ignored ones, and not links.
     let listed: HashSet<String> = files(root).into_iter().collect();
-    for (path, text) in inside.into_iter().filter(|(p, _)| listed.contains(*p)) {
+    for (path, text) in inside.iter().filter(|(p, _)| listed.contains(p)) {
         found.remove(path);
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut c = os::command("rg");
@@ -382,7 +383,7 @@ fn rg_files(root: &Path) -> std::io::Result<Vec<String>> {
     let mut list = Vec::new();
     if let Some(out) = child.stdout.take() {
         for name in BufReader::new(out).split(0).map_while(Result::ok).take(MAX_FILES) {
-            list.extend(String::from_utf8(name).ok().filter(|n| !ssh::climbs(n)));
+            list.extend(String::from_utf8(name).ok().map(|n| os::path_text(Path::new(&n))).filter(|n| !ssh::climbs(n)));
         }
     }
     let _ = child.kill();
@@ -390,7 +391,7 @@ fn rg_files(root: &Path) -> std::io::Result<Vec<String>> {
     Ok(list)
 }
 
-/// Visit files below `root` by relative path until `f` returns false. Links are not followed.
+/// Visit files below `root` by relative path, with / between the names, until `f` returns false. Links are not followed.
 fn walk(root: &Path, f: &mut dyn FnMut(&str) -> bool) {
     let mut dirs = vec![root.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -402,8 +403,8 @@ fn walk(root: &Path, f: &mut dyn FnMut(&str) -> bool) {
                     dirs.push(path);
                 }
             } else if kind.is_file() {
-                if let Some(rel) = path.strip_prefix(root).ok().and_then(|p| p.to_str()) {
-                    if !f(rel) {
+                if let Some(rel) = path.strip_prefix(root).ok().filter(|p| p.to_str().is_some()) {
+                    if !f(&os::path_text(rel)) {
                         return;
                     }
                 }
@@ -471,6 +472,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_text_without_ripgrep_and_in_unsaved_files() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dewim-search-plain-{}", std::process::id()));
+        fs::create_dir_all(dir.join("a b/c")).unwrap();
+        fs::write(dir.join("a b/c/x.txt"), "one\r\nhit\r\n").unwrap();
+        let q = Query { text: "hit", regex: false, case: false, word: false, limit: 9 };
+        let mut found = Found::default();
+        plain(&dir, &q, cancel(), &mut found);
+        assert_eq!(found.files.keys().collect::<Vec<_>>(), ["a b/c/x.txt"]);
+        // The path as the page has it, and the text as it is in the editor
+        let open = obj! { "path" => os::path_text(&dir.join("a b/c/x.txt")), "text" => "hit hit" };
+        let all = handle("text", &obj! { "root" => os::path_text(&dir), "query" => "hit", "open" => vec![open] }).unwrap();
+        let file = &all.get("files").as_arr().unwrap()[0];
+        assert_eq!((file.get("path").as_str(), file.get("open"), file.get("matches").as_arr().unwrap().len()), (Some("a b/c/x.txt"), &Json::Bool(true), 2));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_from_ripgrep_get_slashes() {
+        let q = Query { text: "x", regex: false, case: false, word: false, limit: 9 };
+        let mut found = Found::default();
+        for path in [r".\\a b\\c.txt", r"..\\out", r".\\a\\..\\..\\out"] {
+            let line = format!(r#"{{"type":"match","data":{{"path":{{"text":"{path}"}},"lines":{{"text":"x\n"}},"line_number":1,"absolute_offset":0,"submatches":[{{"start":0,"end":1}}]}}}}"#);
+            assert!(add_event(&mut found, &q, &line, None));
+        }
+        assert_eq!(found.files.keys().collect::<Vec<_>>(), ["a b/c.txt"]);
+    }
+
+    #[test]
     fn matches_outside_the_folder_are_not_shown() {
         let q = Query { text: "x", regex: false, case: false, word: false, limit: 9 };
         let mut found = Found::default();
@@ -483,6 +514,10 @@ mod tests {
 
     #[test]
     fn ripgrep_and_plain_search_agree() {
+        // The machine that tests Dewim on Windows may not have it.
+        if os::find("rg").is_none() && cfg!(windows) {
+            return;
+        }
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("dewim-search-{}", std::process::id()));
         fs::create_dir_all(dir.join("node_modules")).unwrap();
@@ -518,6 +553,13 @@ mod tests {
         assert_eq!((m.get("col").as_i64(), &m.get("text").as_str().unwrap()[s..e]), (Some(501), "hit"));
 
         assert_eq!(handle("files", &obj! { "root" => root }).unwrap(), vec!["a b/-x.txt", "many"].into());
+        let mut slow = vec![];
+        walk(&dir, &mut |p| {
+            slow.push(p.to_owned());
+            true
+        });
+        slow.sort();
+        assert_eq!(slow, ["a b/-x.txt", "many"]);
         fs::remove_dir_all(&dir).unwrap();
 
         // Many warnings (here for broken ignore files) must not end the search early.
