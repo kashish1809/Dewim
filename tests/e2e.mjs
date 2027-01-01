@@ -938,9 +938,7 @@ await check("Pull requests come from gh", async () => {
   if (/ (comment|review|merge|create) /.test(readFileSync(join(programs, "gh-calls"), "utf8"))) throw new Error("something was sent without being asked for");
 });
 
-// The question has several lines, and a .cmd file, as the stand-in is on Windows, can't be given those.
-if (windows) skip("Asks an agent about selected code from Monaco's menu", "the stand-in for the agent can't run here");
-else await check("Asks an agent about selected code from Monaco's menu", async () => {
+await check("Asks an agent about selected code from Monaco's menu", async () => {
   await page.locator("#rail button[title=Files]").click();
   await node("b.txt").click();
   await page.locator(".tab.active", { hasText: "b.txt" }).waitFor();
