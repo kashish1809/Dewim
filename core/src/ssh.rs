@@ -132,6 +132,9 @@ impl fmt::Display for Host {
 
 /// Where the mounts go. The desktop makes $XDG_RUNTIME_DIR for this user alone.
 fn base() -> Result<&'static Path, String> {
+    if cfg!(windows) {
+        return Err("There are no folders of other computers on Windows.".into()); // so every path is one of its own
+    }
     static BASE: OnceLock<Option<PathBuf>> = OnceLock::new();
     let dir = BASE.get_or_init(|| {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute())?;
@@ -386,6 +389,9 @@ enum Refused {
 }
 
 fn connect(host: &str) -> Res {
+    if cfg!(windows) {
+        return Err("Dewim can't open folders on another computer from Windows yet.".into()); // there is no sshfs
+    }
     let host = Host::parse(host)?;
     let base = base()?;
     if desktop_app::find(&["ssh"]).is_none() || desktop_app::find(&["sshfs"]).is_none() || fusermount().is_none() {
@@ -679,6 +685,20 @@ mod tests {
         assert!(climbs("/a/../../etc") && climbs("..") && !climbs("/a/..b/c.."));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn every_folder_is_here_on_windows() {
+        for path in ["C:/x", r"C:\x", "//host/share/x", "/run/user/1000/dewim/ssh/box/fs/home", ""] {
+            assert!(locate(path).is_none() && reachable(path) && address(Path::new(path)).is_none());
+            assert!(enter("git.status", &obj! { "root" => path }).unwrap().is_none());
+        }
+        assert_eq!(watch(Some("C:/x"), vec!["C:/x/a".into()]), [PathBuf::from("C:/x/a")]);
+        assert!(handle("connect", &obj! { "host" => "me@box" }).unwrap_err().contains("Windows"));
+        assert!(handle("disconnect", &obj! { "host" => "me@box" }).is_ok() && handle("clean", &Json::Null).is_ok());
+        shutdown();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn folders_that_are_not_mounted() {
         assert!(!mounted(Path::new("/no/such")) && mounted(Path::new("/proc")));

@@ -160,7 +160,8 @@ fn follow(conn: &Conn, stop: &AtomicBool, root: Option<&str>, mut news: News) ->
     end
 }
 
-#[cfg(test)]
+/// The script is for the other computer, so it is only tried on systems like those.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

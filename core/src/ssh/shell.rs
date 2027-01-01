@@ -33,6 +33,7 @@ mod tests {
 
     const NASTY: &[&str] = &["plain", "", " two  words ", "it's \"quoted\"", "$(touch x) `id` $HOME", "-n", "a\\b\\0101\\n", "ünï€😀", "!x %s %% #", "line\nbreak\n", "~;&|<>*?[a]{b,c}"];
 
+    #[cfg(unix)]
     #[test]
     fn words_arrive_as_they_are() {
         let script = format!("printf '%s|' {}", NASTY.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "));
