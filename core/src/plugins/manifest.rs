@@ -14,7 +14,17 @@ pub fn parse(text: &str) -> Result<Json, String> {
 /// An id is also a folder's name, so it can't lead anywhere else.
 pub fn id(id: &str) -> Result<&str, String> {
     let ok = (1..=50).contains(&id.len()) && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    if ok { Ok(id) } else { Err("an id is up to 50 small letters, digits and dashes.".into()) }
+    if ok && !(cfg!(windows) && !windows_name(id)) { Ok(id) } else { Err("an id is up to 50 small letters, digits and dashes.".into()) }
+}
+
+/// Whether Windows takes this for the name of a file in a folder, and of no other one. Some names
+/// mean a device there, also with an ending, dots and spaces at the end are left out, and what
+/// follows a colon is another part of the file.
+pub fn windows_name(name: &str) -> bool {
+    let start = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let port = ["COM", "LPT"].iter().filter_map(|d| start.strip_prefix(d)).any(|n| n.chars().count() == 1 && n.contains(|c: char| c.is_ascii_digit() || "¹²³".contains(c)));
+    let device = port || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&&*start);
+    !name.is_empty() && !device && !name.ends_with(['.', ' ']) && !name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c))
 }
 
 /// A host by its full name: no address, port, user name or pattern.
@@ -58,7 +68,7 @@ fn read(m: &Json) -> Result<Json, String> {
     };
 
     let main = if m.get("main").is_null() { "main.js".into() } else { needed(m, "main", 60)? };
-    if !main.ends_with(".js") || main.contains('/') || main.starts_with('.') {
+    if !main.ends_with(".js") || main.contains('/') || main.starts_with('.') || (cfg!(windows) && !windows_name(&main)) {
         return Err("\"main\" has to be the name of a .js file next to plugin.json.".into());
     }
     let permissions = names("permissions", &|p| PERMISSIONS.contains(&p))?;
@@ -133,10 +143,23 @@ mod tests {
         ] {
             assert!(with(bad).is_err(), "{bad}");
         }
+        for bad in [r#","main":"a\\b.js""#, r#","main":"a:b.js""#, r#","main":"con.js""#, r#","id":"nul""#, r#","id":"com1""#] {
+            assert_eq!(with(bad).is_err(), cfg!(windows), "{bad}");
+        }
         assert!(with(r#","dewim":9"#).unwrap_err().contains("newer"));
         for bad in ["localhost", "127.0.0.1", "1.2", "a.example:80", "u@a.example", "*.example.com", "A.example", "a..b", "-a.example", "a.example.", "[::1]", "a.example/x", ""] {
             assert!(!host(bad), "{bad}");
         }
         assert!(host("api.example.com") && host("xn--bcher-kva.example"));
+    }
+
+    #[test]
+    fn names_that_mean_something_else_on_windows() {
+        for bad in ["", "CON", "nul", "Nul.txt", "aux.tar.gz", "prn ", "NUL .txt", "com1", "LPT9.log", "COM¹", "conin$", "CONOUT$", "a.txt:b", "a::$DATA", ".git.", ".git ", "a.", "...", "a ", r"a\b", "a/b", "C:x", "a?", "a*", "a|b", "<a", "a>", "a\"b", "a\tb"] {
+            assert!(!windows_name(bad), "{bad:?}");
+        }
+        for good in ["a.txt", ".git", ".hidden", "console.js", "com", "com10", "lpt", "nul1", "a b.txt", "null", "ä.ü", "a;b'c", "icon.png"] {
+            assert!(windows_name(good), "{good}");
+        }
     }
 }

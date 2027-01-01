@@ -50,8 +50,11 @@ pub fn fetch(info: &Json, a: &Json, job: &str) -> Res {
     }
     let mut curl = os::command("curl");
     // -q: not the user's .curlrc, which could follow redirects or send cookies.
-    curl.args(["-q", "--silent", "--show-error", "--globoff", "--compressed", "--proto", protocol, "--connect-timeout", "10", "--max-time", "30"])
+    curl.args(["-q", "--silent", "--show-error", "--globoff", "--proto", protocol, "--connect-timeout", "10", "--max-time", "30"])
         .args(["--max-filesize", &MAX_OUTPUT.to_string(), "--user-agent", "Dewim", "--write-out", "\n%{http_code}\t%{content_type}\t%{redirect_url}", "--config", "-"]);
+    if !cfg!(windows) {
+        curl.arg("--compressed"); // the curl that comes with Windows refuses this
+    }
     if let Some(place) = place {
         curl.args(["--resolve", &place]);
     }
@@ -60,7 +63,7 @@ pub fn fetch(info: &Json, a: &Json, job: &str) -> Res {
         curl.env_remove(name);
     }
     let out = tool::output(&mut curl, config.as_bytes(), job, 35, MAX_OUTPUT + 4096).map_err(|e| {
-        if e.contains("is not installed") { "curl isn't installed. Install it with: sudo pacman -S --needed curl".into() } else { e }
+        if e.contains("is not installed") { format!("curl isn't installed. Install it with: {}", os::install("curl", "cURL.cURL")) } else { e }
     })?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
@@ -149,6 +152,11 @@ pub(super) fn clone_with(url: &str, protocol: &str) -> Result<Source, String> {
     os::new_private_dir(&dir).map_err(|e| e.to_string())?;
     let git = |args: &[&str], max| {
         let mut cmd = os::command("git");
+        if cfg!(windows) {
+            // Git's own config says there where its certificates are, and isn't read here. Windows has them too.
+            cmd.args(["-c", "http.sslBackend=schannel"]);
+        }
+        // Git itself knows /dev/null, also on Windows.
         cmd.args(["-c", "protocol.allow=never", "-c", &format!("protocol.{protocol}.allow=always"), "-c", "core.hooksPath=/dev/null", "-c", "credential.helper="])
             .args(args)
             .current_dir(&dir)
@@ -156,7 +164,7 @@ pub(super) fn clone_with(url: &str, protocol: &str) -> Result<Source, String> {
             .env("LC_ALL", "C.UTF-8")
             .env_remove("GIT_DIR").env_remove("GIT_CONFIG_PARAMETERS").env_remove("GIT_CONFIG_COUNT");
         let out = tool::output(&mut cmd, &[], "plugin install", 60, max)
-            .map_err(|e| if e.contains("is not installed") { "Git is not installed. Install it with: sudo pacman -S git".into() } else { e })?;
+            .map_err(|e| if e.contains("is not installed") { format!("Git is not installed. Install it with: {}", os::install("git", "Git.Git")) } else { e })?;
         if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
     };
     let file = |name: &str, max: u64| {

@@ -4,7 +4,7 @@
 //! on it: which plugins the user allowed, word for word, and what those may do to files,
 //! programs and the network. Each such command names the plugin and is checked again.
 
-use crate::{desktop_app, files, os, search, settings, tool, trust, Json, Res};
+use crate::{desktop_app, files, os::{self, path_text}, search, settings, tool, trust, Json, Res};
 use std::{
     fs,
     io::ErrorKind,
@@ -89,9 +89,7 @@ impl Place {
                 Ok(Json::Null)
             }
             "open_folder" => {
-                let folder = self.plugins.join(id_arg(a)?);
-                let open = desktop_app::find(&["xdg-open"]).ok_or("xdg-open isn't installed. Install it with: sudo pacman -S --needed xdg-utils")?;
-                desktop_app::launch(&open, "xdg-open", folder.to_str()).map(|_| Json::Null)
+                desktop_app::open_folder(&self.plugins.join(id_arg(a)?)).map(|_| Json::Null)
             }
             "files" => {
                 self.need(a, "files:read")?;
@@ -276,7 +274,7 @@ impl Place {
             let file = folder.join(name);
             // The folder, or a file in it, may be a link to where the user works on the plugin.
             if [&folder, &file].iter().any(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink())) {
-                return Err(format!("{} is a link, so Dewim doesn't replace it. Remove that plugin first.", folder.display()));
+                return Err(format!("{} is a link, so Dewim doesn't replace it. Remove that plugin first.", path_text(&folder)));
             }
             files::write_atomic(&file, text.as_bytes())?;
         }
@@ -305,9 +303,11 @@ impl Place {
     /// A path in the open folder: relative, not through links that lead out, and
     /// neither in .git, whose hooks and config can run programs, nor among Dewim's own files.
     fn inside(&self, a: &Json) -> Result<PathBuf, String> {
+        // On Windows some names are no file of their own: a device, or a part of another file.
+        let named = |p: &Path| !cfg!(windows) || p.iter().all(|n| n.to_str().is_some_and(manifest::windows_name));
         let given = Path::new(a.str_arg("path")?);
-        let refuse = || format!("A plugin can't use {}: only files in the open folder, outside .git.", given.display());
-        if given.as_os_str().is_empty() || a.str_arg("path")?.contains('\0') || !given.components().all(|c| matches!(c, Component::Normal(_))) {
+        let refuse = || format!("A plugin can't use {}: only files in the open folder, outside .git.", path_text(given));
+        if given.as_os_str().is_empty() || a.str_arg("path")?.contains('\0') || !given.components().all(|c| matches!(c, Component::Normal(_))) || !named(given) {
             return Err(refuse());
         }
         let root = os::canonicalize(a.str_arg("root")?).map_err(|e| e.to_string())?;
@@ -316,13 +316,14 @@ impl Place {
             Ok(_) => os::canonicalize(&path).map_err(|_| refuse())?,
             Err(_) => {
                 let parent = path.parent().and_then(|p| os::canonicalize(p).ok());
-                let parent = parent.ok_or_else(|| format!("There is no folder for {}.", given.display()))?;
+                let parent = parent.ok_or_else(|| format!("There is no folder for {}.", path_text(given)))?;
                 parent.join(path.file_name().ok_or_else(refuse)?)
             }
         };
         let git = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
         let own = self.plugins.parent().and_then(|p| os::canonicalize(p).ok()).is_some_and(|own| real.starts_with(own));
-        if !real.starts_with(&root) || real == root || git(&real) || git(given) || own {
+        // A link can lead to such a name too.
+        if !real.strip_prefix(&root).is_ok_and(named) || real == root || git(&real) || git(given) || own {
             return Err(refuse());
         }
         Ok(real)
@@ -351,7 +352,7 @@ impl Place {
         }
         match Json::parse(&text_file(&file, MAX_STORE as u64)?) {
             Ok(Json::Obj(m)) => Ok(Store(m)),
-            _ => Err(format!("{} is not valid JSON.", file.display())),
+            _ => Err(format!("{} is not valid JSON.", path_text(&file))),
         }
     }
 }
@@ -384,12 +385,8 @@ fn shown(info: Json, source: Source, before: Option<Json>) -> Json {
     obj! { "info" => info, "manifest" => source.manifest, "code" => source.code, "before" => before }
 }
 
-fn path_text(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
-}
-
 fn make_dir(dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", path_text(dir)))
 }
 
 fn text_file(path: &Path, max: u64) -> Result<String, String> {

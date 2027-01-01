@@ -2,9 +2,16 @@ use super::*;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    os::unix::fs::symlink,
     thread,
 };
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+#[cfg(windows)]
+fn symlink(to: impl AsRef<Path>, at: impl AsRef<Path>) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    if to.as_ref().is_dir() { symlink_dir(to, at) } else { symlink_file(to, at) }
+}
 
 struct Test {
     dir: PathBuf,
@@ -92,7 +99,10 @@ fn broken_plugins_say_what_is_wrong() {
     t.write("cfg/plugins/big/main.js", &"x".repeat(MAX_CODE as usize + 1));
     t.write("cfg/plugins/Bad Name/plugin.json", "{}");
     t.write("cfg/plugins/pipe/plugin.json", &manifest("pipe", "1", ""));
+    #[cfg(unix)]
     assert!(os::command("mkfifo").arg(t.p("cfg/plugins/pipe/main.js")).status().unwrap().success());
+    #[cfg(windows)]
+    fs::create_dir(t.p("cfg/plugins/pipe/main.js")).unwrap();
     for (id, why) in [("empty", "missing"), ("other", "same"), ("big", "too large"), ("Bad Name", "small letters"), ("pipe", "not a file")] {
         assert!(t.state(id).0.contains(why), "{id}: {}", t.state(id).0);
     }
@@ -178,10 +188,55 @@ fn files_stay_inside_the_folder() {
     let git = t.place.handle("read", &obj! { "id" => "a", "root" => t.p("open/.git"), "path" => "config" });
     assert!(git.is_err());
 
+    #[cfg(unix)]
     assert!(os::command("mkfifo").arg(t.p("open/pipe")).status().unwrap().success());
     assert!(ask("read", "a", "pipe").is_err());
     t.place.handle("set", &obj! { "id" => "a", "on" => false }).unwrap();
     assert!(ask("read", "a", "ä b.txt").unwrap_err().contains("off"));
+}
+
+#[cfg(windows)]
+#[test]
+fn files_stay_inside_the_folder_on_windows() {
+    let t = Test::new("inside-windows");
+    t.plugin("a", FILES);
+    t.write("secret.txt", "secret");
+    t.write("open/a.txt", "text");
+    t.write("open/.git/config", "[core]");
+    let ask = |cmd: &str, path: &str| t.place.handle(cmd, &obj! { "id" => "a", "root" => t.p("open"), "path" => path, "text" => "new" });
+    let native = t.p("open").replace('/', r"\");
+    let (drive, rest) = native.split_once(':').unwrap();
+    let share = format!(r"\\localhost\{drive}${rest}\a.txt");
+    let verbatim = format!(r"\\?\{native}\a.txt");
+    let (absolute, no_drive, drive_only) = (format!(r"{native}\a.txt"), format!(r"{rest}\a.txt"), format!("{drive}:a.txt"));
+    for bad in [
+        &*absolute, &no_drive, &drive_only, &share, &verbatim, r"\a.txt", r"..\secret.txt", r"sub\..\..\secret.txt", r"sub/..\../secret.txt", "C:", "C:.", "Z:a.txt",
+        r"\\.\CON", r"\\.\C:\Windows\win.ini", r"\\.\pipe\x", r"\??\C:\x", "CON", "NUL", "nul.txt", r"sub\aux", "sub/COM1", "LPT1.log", "NUL/x", "CONIN$",
+        "a.txt:b", "a.txt::$DATA", ".:b", "sub:b", "sub::$INDEX_ALLOCATION/x", "a.txt.", "a.txt ", "sub./x", "sub /x", "...", "a?.txt", "a*", "a|b", "a\"b", "a\nb",
+        r".git\config", r".GIT\config", ".git./config", ".git /config", ".git::$INDEX_ALLOCATION/config", "GIT~1/config", r"sub\.git",
+    ] {
+        for cmd in ["read", "write", "path"] {
+            assert!(ask(cmd, bad).is_err(), "{cmd} {bad:?}");
+        }
+    }
+    assert_eq!(fs::read_to_string(t.p("secret.txt")).unwrap(), "secret");
+    assert_eq!(fs::read_to_string(t.p("open/a.txt")).unwrap(), "text");
+    assert_eq!(fs::read_to_string(t.p("open/.git/config")).unwrap(), "[core]");
+
+    // Either slash, and the same file whatever its case.
+    ask("write", r"sub\new.txt").unwrap();
+    assert_eq!(ask("read", "SUB/NEW.TXT").unwrap().as_str(), Some("new"));
+    assert_eq!(ask("path", r"sub\new.txt").unwrap().as_str(), Some(&*t.p("open/sub/new.txt")));
+
+    // A junction needs no rights to make, and leads out like any link.
+    let made = os::command("cmd").args(["/D", "/C", "mklink", "/J", "open\\out", "cfg"]).current_dir(&t.dir).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    assert!(ask("read", "out/plugin-data/a/state.json").is_err() && ask("write", "out/x.txt").is_err() && !t.dir.join("cfg/x.txt").exists());
+
+    // The same rules for the folder of a plugin.
+    for id in ["con", "nul", "com1"] {
+        assert!(t.place.handle("create", &obj! { "id" => id, "name" => "x" }).is_err(), "{id}");
+    }
 }
 
 #[test]
@@ -213,12 +268,14 @@ fn storage_is_each_plugins_own() {
 #[test]
 fn runs_only_the_programs_that_are_listed() {
     let t = Test::new("run");
-    t.plugin("a", r#","permissions":["run"],"programs":["cat","pwd","sleep","no-such-program"]"#);
+    t.plugin("a", r#","permissions":["run"],"programs":["cat","pwd","cmd","sleep","no-such-program"]"#);
     let run = |program: &str, args: Vec<&str>, input: &str, secs: i32| t.place.run(&obj! { "id" => "a", "root" => t.p("open"), "program" => program, "args" => args, "input" => input, "seconds" => secs });
     let out = run("cat", vec!["-", "$(echo no); x"], "ä\n", 5).unwrap();
     assert_eq!((out.get("code").as_i64(), out.get("stdout").as_str()), (Some(1), Some("ä\n")));
     assert!(out.get("stderr").as_str().unwrap().contains("$(echo no); x"), "no shell reads the arguments");
-    assert_eq!(run("pwd", vec![], "", 5).unwrap().get("stdout").as_str().unwrap().trim(), t.p("open"));
+    // The one of Git on Windows writes paths its own way.
+    let here = if cfg!(windows) { run("cmd", vec!["/D", "/C", "cd"], "", 5) } else { run("pwd", vec![], "", 5) }.unwrap();
+    assert_eq!(Path::new(here.get("stdout").as_str().unwrap().trim()), Path::new(&t.p("open")));
     for bad in ["sh", "/bin/cat", "../cat", "cat ", ""] {
         assert!(run(bad, vec![], "", 5).unwrap_err().contains("programs"), "{bad}");
     }
@@ -307,16 +364,19 @@ fn installing_from_git_runs_nothing() {
     git(&["init", "-q"]);
     git(&["add", "."]);
     git(&["commit", "-qm", "one"]);
-    let url = format!("file://{}", t.p("repo"));
+    let url = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, t.p("repo"));
     let source = net::clone_with(&url, "file").unwrap();
     assert_eq!((source.code.as_str(), source.manifest), ("from git", manifest("a", "1.0", "")));
     assert!(net::clone_with(&url, "https").is_err());
 
-    // A link in the repository is only its text here.
-    fs::remove_file(t.p("repo/main.js")).unwrap();
-    symlink("/etc/passwd", t.p("repo/main.js")).unwrap();
-    git(&["commit", "-qam", "two"]);
-    assert_eq!(net::clone_with(&url, "file").unwrap().code, "/etc/passwd");
+    // A link in the repository is only its text here. Git on Windows makes none unless it is told to.
+    #[cfg(unix)]
+    {
+        fs::remove_file(t.p("repo/main.js")).unwrap();
+        symlink("/etc/passwd", t.p("repo/main.js")).unwrap();
+        git(&["commit", "-qam", "two"]);
+        assert_eq!(net::clone_with(&url, "file").unwrap().code, "/etc/passwd");
+    }
     git(&["rm", "-q", "plugin.json"]);
     git(&["commit", "-qm", "three"]);
     assert!(net::clone_with(&url, "file").is_err_and(|e| e.contains("no plugin.json")));
