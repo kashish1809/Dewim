@@ -1,6 +1,6 @@
 //! Runs language servers and carries JSON-RPC between them and the frontend.
 
-use crate::{files, os::{self, Start}, Json, Res};
+use crate::{files, os::{self, Start}, tool::Group, Json, Res};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,25 +14,28 @@ use std::{fs, thread};
 /// Name, programs to try in order (with arguments), and how to install one of them.
 /// The frontend can only pick a name from this table, never a command.
 type Server = (&'static str, &'static [&'static [&'static str]], &'static str);
+const fn install(arch: &'static str, windows: &'static str) -> &'static str {
+    if cfg!(windows) { windows } else { arch }
+}
 const SERVERS: &[Server] = &[
-    ("rust-analyzer", &[&["rust-analyzer"]], "sudo pacman -S rust-analyzer"),
+    ("rust-analyzer", &[&["rust-analyzer"]], install("sudo pacman -S rust-analyzer", "rustup component add rust-analyzer")),
     (
         "basedpyright",
         &[&["basedpyright-langserver", "--stdio"], &["pyright-langserver", "--stdio"], &["pylsp"]],
-        "sudo pacman -S pyright",
+        install("sudo pacman -S pyright", "npm install -g basedpyright"),
     ),
-    ("clangd", &[&["clangd"]], "sudo pacman -S clang"),
-    ("gopls", &[&["gopls"]], "sudo pacman -S gopls"),
+    ("clangd", &[&["clangd"]], install("sudo pacman -S clang", "winget install LLVM.clangd")),
+    ("gopls", &[&["gopls"]], install("sudo pacman -S gopls", "go install golang.org/x/tools/gopls@latest")),
     (
         "typescript-language-server",
         &[&["typescript-language-server", "--stdio"]],
-        "sudo pacman -S typescript-language-server",
+        install("sudo pacman -S typescript-language-server", "npm install -g typescript-language-server typescript"),
     ),
-    ("texlab", &[&["texlab"]], "sudo pacman -S texlab"),
-    ("bash-language-server", &[&["bash-language-server", "start"]], "sudo pacman -S bash-language-server"),
-    ("lua-language-server", &[&["lua-language-server"]], "sudo pacman -S lua-language-server"),
-    ("marksman", &[&["marksman", "server"]], "sudo pacman -S marksman"),
-    ("zls", &[&["zls"]], "sudo pacman -S zls"),
+    ("texlab", &[&["texlab"]], install("sudo pacman -S texlab", "scoop install texlab")),
+    ("bash-language-server", &[&["bash-language-server", "start"]], install("sudo pacman -S bash-language-server", "npm install -g bash-language-server")),
+    ("lua-language-server", &[&["lua-language-server"]], install("sudo pacman -S lua-language-server", "winget install LuaLS.lua-language-server")),
+    ("marksman", &[&["marksman", "server"]], install("sudo pacman -S marksman", "winget install Artempyanykh.Marksman")),
+    ("zls", &[&["zls"]], install("sudo pacman -S zls", "winget install zigtools.zls")),
 ];
 
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
@@ -48,6 +51,7 @@ struct Session {
 
 struct Process {
     child: Child,
+    group: Group,
     /// Its process group was killed. Done once, as the id may be reused later.
     group_ended: bool,
 }
@@ -193,6 +197,7 @@ fn spawn(
     // Own process group, so helpers a server starts can be stopped with it.
     cmd.own_group();
     let mut child = cmd.spawn().map_err(|e| format!("Couldn't start {server}: {e}"))?;
+    let group = Group::of(&child);
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -204,7 +209,7 @@ fn spawn(
         root: root.into(),
         server: server.into(),
         out: Mutex::new(Some(tx)),
-        process: Mutex::new(Process { child, group_ended: false }),
+        process: Mutex::new(Process { child, group, group_ended: false }),
     });
     thread::spawn(move || {
         for m in rx {
@@ -263,7 +268,7 @@ impl Session {
         let code = wait(&mut p.child, limit);
         if !p.group_ended {
             p.group_ended = true;
-            os::kill_tree(p.child.id());
+            p.group.kill();
         }
         if code.is_none() {
             let _ = p.child.kill();
@@ -312,7 +317,7 @@ fn changed(seen: &Mutex<Option<(String, Files)>>, root: &str, paths: Option<Vec<
         // Paths sort by their parts, so everything under a folder is in one row.
         let before: Files =
             all.range(place.to_path_buf()..).take_while(|(p, _)| p.starts_with(place)).map(|(p, m)| (p.clone(), *m)).collect();
-        let mut add = |p: &Path, kind: i64| out.push(obj! { "path" => p.to_string_lossy().into_owned(), "type" => kind });
+        let mut add = |p: &Path, kind: i64| out.push(obj! { "path" => os::path_text(p), "type" => kind });
         for p in before.keys().filter(|p| !now.contains_key(*p)) {
             add(p, 3);
             all.remove(p);
@@ -443,11 +448,33 @@ while True:
     w.write(b"Content-Length: %d\r\n\r\n" % len(b) + b); w.flush()
 "#;
 
+    fn python() -> PathBuf {
+        crate::jupyter::installed_python().unwrap()
+    }
+
     #[test]
     fn talks_to_a_server_and_stops_it() {
-        let (tx, rx) = channel();
-        let mut cmd = os::command("python3");
+        let mut cmd = os::command(python());
         cmd.args(["-c", FAKE]);
+        talk(cmd);
+    }
+
+    /// npm writes such a script for each program it installs.
+    #[cfg(windows)]
+    #[test]
+    fn talks_to_a_server_that_a_script_starts() {
+        let dir = std::env::temp_dir().join(format!("dewim lsp & cmd-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fake.py"), FAKE).unwrap();
+        fs::write(dir.join("fake-server.cmd"), format!("@echo off\r\n\"{}\" \"%~dp0fake.py\" %*\r\n", python().display())).unwrap();
+        let mut cmd = os::command(os::find_in("fake-server", &[dir.clone()]).unwrap());
+        cmd.arg("--stdio");
+        talk(cmd);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn talk(cmd: Command) {
+        let (tx, rx) = channel();
         let s = spawn(cmd, "/", "fake", move |e, p| drop(tx.send((e.to_string(), p)))).unwrap();
         for i in 0..20 {
             s.send(&obj! { "id" => i, "method" => "echo", "params" => "ñ😀" }).unwrap();
@@ -469,21 +496,21 @@ while True:
     #[test]
     fn notices_a_dead_wrapper() {
         let (tx, rx) = channel();
-        let mut cmd = os::command("python3");
-        cmd.args(["-c", "import subprocess; subprocess.Popen(['sleep', '60']); raise SystemExit(4)"]);
+        let mut cmd = os::command(python());
+        // What it leaves behind holds its output open.
+        cmd.args(["-c", "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); raise SystemExit(4)"]);
         spawn(cmd, "/", "fake", move |e, p| drop(tx.send((e.to_string(), p)))).unwrap();
         let (e, p) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!((e.as_str(), p.get("code").as_i64()), ("lsp-exit", Some(4)));
     }
 
-    #[cfg(unix)]
     #[test]
     fn finds_changed_files() {
         let root = std::env::temp_dir().join(format!("dewim-lsp-changed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src/deep")).unwrap();
         fs::create_dir_all(root.join("target")).unwrap();
-        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let at = |name: &str| os::path_text(&root.join(name));
         let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
         write("a.rs", "1");
         write("src/b.rs", "1");
@@ -514,12 +541,15 @@ while True:
         assert!(changed(&Mutex::new(None), &at(""), None, 2).is_err());
 
         // An open folder that is a link works too.
-        let link = at("link");
-        std::os::unix::fs::symlink(root.join("src"), &link).unwrap();
-        let seen = Mutex::new(None);
-        changed(&seen, &link, None, 100).unwrap();
-        write("src/later.rs", "1");
-        assert_eq!(changed(&seen, &link, None, 100).unwrap().as_arr().unwrap().len(), 1);
+        #[cfg(unix)]
+        {
+            let link = at("link");
+            std::os::unix::fs::symlink(root.join("src"), &link).unwrap();
+            let seen = Mutex::new(None);
+            changed(&seen, &link, None, 100).unwrap();
+            write("src/later.rs", "1");
+            assert_eq!(changed(&seen, &link, None, 100).unwrap().as_arr().unwrap().len(), 1);
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

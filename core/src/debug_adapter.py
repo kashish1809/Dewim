@@ -3,7 +3,7 @@
 Speaks the Debug Adapter Protocol on stdin and stdout (see core/src/debug.rs),
 and runs the program in this same process under bdb. The program's output
 reaches the client as output events, and its input comes from "dewimInput"
-requests. Started as: python -c BOOT <this file's text>.
+requests. Started as: python -c BOOT, with this file's text first on stdin.
 """
 
 import sys
@@ -21,12 +21,14 @@ import re
 import reprlib
 import select
 import threading
+import time
 import tokenize
 import traceback
 
 ME = "<dewim-debug>"
+WINDOWS = os.name == "nt"
 MAX_CHILDREN = 300
-RUNNERS = re.compile(r"/(_pytest|pytest|pluggy|unittest)/|^<frozen")
+RUNNERS = re.compile(r"[\\/](_pytest|pytest|pluggy|unittest)[\\/]|^<frozen")
 
 # ---------- The channel to the client ----------
 
@@ -43,7 +45,9 @@ def send(msg):
         _seq += 1
         msg["seq"] = _seq
         body = json.dumps(msg).encode()
-        _out.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        data = b"Content-Length: %d\r\n\r\n" % len(body) + body
+        while data:
+            data = data[_out.write(data):]
 
 
 def event(name, body=None):
@@ -88,7 +92,8 @@ def _pipe_to(fd):
     r, w = os.pipe()
     os.dup2(w, fd)
     os.close(w)
-    os.set_blocking(r, False)
+    if not WINDOWS:
+        os.set_blocking(r, False)
     return r
 
 
@@ -98,19 +103,68 @@ _input_r, _input_w = os.pipe()
 os.dup2(_input_r, 0)
 os.close(_input_r)
 sys.stdin = open(0, encoding="utf-8", errors="replace", closefd=False)
-sys.stdout = open(1, "w", buffering=1, encoding="utf-8", errors="backslashreplace", closefd=False)
-sys.stderr = open(2, "w", buffering=1, encoding="utf-8", errors="backslashreplace", closefd=False)
+sys.stdout = open(1, "w", buffering=1, encoding="utf-8", errors="backslashreplace", newline="\n", closefd=False)
+sys.stderr = open(2, "w", buffering=1, encoding="utf-8", errors="backslashreplace", newline="\n", closefd=False)
 _drain_lock = threading.Lock()
 
 
-def drain():
-    """Send all output so far, so that it arrives before what follows it."""
+class Follower:
+    """Sends what comes out of a pipe, on Windows, where nothing tells whether a pipe is empty. So a
+    thread waits for more, and a mark written into the pipe shows when it has read all before it."""
+
+    def __init__(self, pipe, into, category):
+        self.pipe, self.into, self.category = pipe, into, category
+        self.mark, self.seen = b"\0dewim-" + os.urandom(8).hex().encode() + b"\0", threading.Event()
+        threading.Thread(target=self.follow, daemon=True).start()
+
+    def follow(self):
+        rest = b""
+        while data := os.read(self.pipe, 65536):
+            data, rest = rest + data, b""
+            marked = self.mark in data
+            if marked:
+                data = data.replace(self.mark, b"")
+            else:
+                # Half a mark or half a line end waits for the rest of it.
+                cut = data.rfind(b"\0")
+                if 0 <= cut and len(data) - cut < len(self.mark):
+                    data, rest = data[:cut], data[cut:]
+                elif data.endswith(b"\r"):
+                    data, rest = data[:-1], b"\r"
+            text = _decoders[self.pipe].decode(data).replace("\r\n", "\n")
+            if text:
+                event("output", {"category": self.category, "output": text})
+            if marked:
+                self.seen.set()
+
+    def drain(self):
+        self.seen.clear()
+        try:
+            os.write(self.into, self.mark)
+        except OSError:  # the program has closed it
+            return
+        self.seen.wait(2)
+
+
+_followers = [Follower(pipe, into, category) for into, (pipe, category) in enumerate(_outputs.items(), 1)] if WINDOWS else []
+
+
+def flush():
     for f in (sys.stdout, sys.stderr):
         try:
             f.flush()
         except Exception:
             pass
+
+
+def drain():
+    """Send all output so far, so that it arrives before what follows it."""
+    flush()
     with _drain_lock:
+        if WINDOWS:
+            for follower in _followers:
+                follower.drain()
+            return
         for fd, category in _outputs.items():
             data = b""
             while True:
@@ -127,6 +181,9 @@ def drain():
 
 
 def pump():
+    while WINDOWS:
+        time.sleep(0.2)
+        flush()
     while True:
         try:
             select.select(list(_outputs), [], [], 0.2)
@@ -377,7 +434,8 @@ class Debugger(bdb.Bdb):
                 name = getattr(code, "co_qualname", code.co_name)
                 item = {"id": i + 1, "name": "module" if name == "<module>" else name, "line": line, "column": 1}
                 if not code.co_filename.startswith("<"):
-                    item["source"] = {"path": code.co_filename, "name": os.path.basename(code.co_filename)}
+                    path = code.co_filename.replace("\\", "/") if WINDOWS else code.co_filename
+                    item["source"] = {"path": path, "name": os.path.basename(path)}
                 else:
                     item["presentationHint"] = "subtle"
                 frames.append(item)

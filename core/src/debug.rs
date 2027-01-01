@@ -1,9 +1,10 @@
 //! Debugging: runs a debug adapter and carries Debug Adapter Protocol messages
 //! between it and the frontend (src/debug.ts). Python files use
 //! debug_adapter.py, which needs only python3. C, C++ and Rust files are built
-//! with debug information and run under GDB's own adapter (GDB 14 or newer).
+//! with debug information and run under GDB's own adapter (GDB 14 or newer). On
+//! Windows that is the GDB that comes with MinGW.
 
-use crate::{files, jupyter, lsp, os::{self, Start}, results, run, testing, Json, Res};
+use crate::{desktop_app, files, jupyter, lsp, os::{self, Start}, results, run, testing, tool::Group, Json, Res};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -17,7 +18,14 @@ const PYTHON_ADAPTER: &str = include_str!("debug_adapter.py");
 const GDB_POINTS: &str = include_str!("debug_gdb.py");
 /// Runs the adapter in a namespace of its own, so that the program can have __main__. The empty
 /// path is the program's folder, where a file such as queue.py isn't the one the adapter needs.
-const BOOT: &str = "import sys; sys.path[:] = filter(None, sys.path); exec(compile(sys.argv[1], '<dewim-debug>', 'exec'), {'__name__': '__dewim_debug__'})";
+/// The adapter comes first on the input, as many bytes as the argument says: on Windows a command
+/// line has little room.
+const BOOT: &str = "import sys
+sys.path[:] = filter(None, sys.path)
+import os
+code = b''
+while len(code) < int(sys.argv[1]): code += os.read(0, int(sys.argv[1]) - len(code)) or sys.exit(1)
+exec(compile(code, '<dewim-debug>', 'exec'), {'__name__': '__dewim_debug__'})";
 
 struct Session {
     id: i64,
@@ -28,6 +36,7 @@ struct Session {
 
 struct Process {
     child: Child,
+    group: Group,
     /// Its process group was killed. Done once, as the id may be reused later.
     group_ended: bool,
 }
@@ -76,24 +85,28 @@ fn find(id: i64) -> Option<Arc<Session>> {
 /// arguments of the launch request. `id` is null when the program doesn't
 /// compile; `log` says why. `test` picks tests of a Python file to debug instead.
 fn start(path: &Path, test: &Json) -> Res {
-    let file = path.to_string_lossy().into_owned();
-    let dir = path.parent().unwrap_or(Path::new("/")).to_string_lossy().into_owned();
+    let file = os::path_text(path);
+    let dir = os::path_text(path.parent().unwrap_or(Path::new("/")));
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let mut configure_first = false;
     let (mut cmd, adapter, launch, compiled_ms, log) = if ext == "py" {
         let mut cmd = os::command(jupyter::find_python(path));
-        cmd.args(["-c", BOOT, PYTHON_ADAPTER]).env("PYTHONIOENCODING", "utf-8").envs(results::python_path());
+        cmd.args(["-c", BOOT, &PYTHON_ADAPTER.len().to_string()]).env("PYTHONIOENCODING", "utf-8").envs(results::python_path());
         let launch = if test.is_null() { obj! { "program" => file, "cwd" => dir.clone() } } else { testing::python_launch(test)? };
         (cmd, "python", launch, Json::Null, String::new())
     } else {
+        // rust-gdb is GDB with Rust's pretty printers, for Vec, String and the like. On Windows
+        // rustup has one that never works.
+        let names: &[&str] = if ext == "rs" && !cfg!(windows) { &["rust-gdb", "gdb"] } else { &["gdb"] };
+        if cfg!(windows) {
+            can_debug(path, &ext)?; // before a build that would be of no use
+        }
         let plan = run::prepare_debug(path)?;
         let log = plan.get("log").as_str().unwrap_or("").to_owned();
         let program = plan.get("cmd").as_arr().and_then(|c| c.first()).and_then(Json::as_str).map(str::to_owned);
         let Some(program) = program else {
             return Ok(obj! { "id" => Json::Null, "compiled_ms" => plan.get("compiled_ms").clone(), "log" => log });
         };
-        // rust-gdb is GDB with Rust's pretty printers, for Vec, String and the like.
-        let names: &[&str] = if ext == "rs" { &["rust-gdb", "gdb"] } else { &["gdb"] };
         let gdb = run::program(names)?;
         configure_first = gdb_version(&gdb).is_some_and(|major| major < 16);
         let mut cmd = os::command(gdb);
@@ -108,7 +121,11 @@ fn start(path: &Path, test: &Json) -> Res {
 
     // Own process group, so that the program goes with the adapter.
     cmd.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).own_group();
-    let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the debugger: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound if adapter == "python" => jupyter::no_python(),
+        _ => format!("Couldn't start the debugger: {e}"),
+    })?;
+    let group = Group::of(&child);
     let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
         let _ = child.kill();
@@ -116,8 +133,11 @@ fn start(path: &Path, test: &Json) -> Res {
         return Err("Couldn't connect to the debugger.".into());
     };
     let (tx, rx) = channel::<Vec<u8>>();
+    if adapter == "python" {
+        let _ = tx.send(PYTHON_ADAPTER.into());
+    }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let s = Arc::new(Session { id, out: Mutex::new(Some(tx)), process: Mutex::new(Process { child, group_ended: false }) });
+    let s = Arc::new(Session { id, out: Mutex::new(Some(tx)), process: Mutex::new(Process { child, group, group_ended: false }) });
     lock(&SESSIONS).push(s.clone());
 
     thread::spawn(move || {
@@ -137,7 +157,10 @@ fn start(path: &Path, test: &Json) -> Res {
     thread::spawn(move || {
         let mut r = BufReader::new(stdout);
         while let Ok(Some(body)) = lsp::read_message(&mut r) {
-            if let Ok(message) = Json::parse(&String::from_utf8_lossy(&body)) {
+            if let Ok(mut message) = Json::parse(&String::from_utf8_lossy(&body)) {
+                if cfg!(windows) {
+                    with_slashes(&mut message);
+                }
                 crate::emit("debug-message", &obj! { "id" => id, "message" => message });
             }
         }
@@ -151,6 +174,43 @@ fn start(path: &Path, test: &Json) -> Res {
         "id" => id, "adapter" => adapter, "launch" => launch, "compiled_ms" => compiled_ms, "log" => log,
         "configure_first" => configure_first,
     })
+}
+
+/// Whether GDB can debug a file on Windows: it reads what GCC writes into a program about its
+/// code, but not the format of Microsoft's tools, which Clang and most of Rust use there.
+fn can_debug(path: &Path, ext: &str) -> Result<(), String> {
+    if ext == "rs" {
+        run::program(&["gdb"])?;
+        let rustc = os::command(run::program(&["rustc"])?).arg("-vV").current_dir(path.parent().unwrap_or(path)).stdin(Stdio::null()).output();
+        let about = rustc.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        if about.lines().any(|l| l.starts_with("host: ") && l.ends_with("-msvc")) {
+            return Err("The debugger is GDB, which can't read programs that Rust builds with Microsoft's tools. Rust has a toolchain for GNU's. \
+                Run this in the project's folder: rustup override set stable-x86_64-pc-windows-gnu".into());
+        }
+    } else if matches!(ext, "c" | "cc" | "cpp" | "cxx") {
+        run::program(&["gdb"])?;
+        let gcc = if ext == "c" { "gcc" } else { "g++" };
+        if desktop_app::find(&[gcc]).is_none() && desktop_app::find(&["clang"]).is_some() {
+            return Err(format!("The debugger is GDB, which can't read programs that Clang builds on Windows. Install GCC with: {}", os::install("gcc", "BrechtSanders.WinLibs.POSIX.UCRT")));
+        }
+    }
+    Ok(())
+}
+
+/// The files that an adapter names, as the page knows them. GDB writes them as Windows does.
+fn with_slashes(message: &mut Json) {
+    match message {
+        Json::Arr(all) => all.iter_mut().for_each(with_slashes),
+        Json::Obj(all) => for (name, value) in all {
+            match value {
+                Json::Obj(source) if name == "source" => if let Some(Json::Str(path)) = source.get_mut("path") {
+                    *path = path.replace('\\', "/");
+                },
+                value => with_slashes(value),
+            }
+        },
+        _ => {}
+    }
 }
 
 /// GDB's major version. GDB 14 and 15 run the program as soon as the launch
@@ -189,7 +249,7 @@ impl Session {
         };
         if !p.group_ended {
             p.group_ended = true;
-            os::kill_tree(p.child.id());
+            p.group.kill();
         }
         if code.is_none() {
             let _ = p.child.kill();
@@ -250,7 +310,7 @@ mod tests {
     /// Like `stop_at`, with any breakpoints. Also gives what setting them answered.
     fn stop_with(path: &Path, points: Vec<Json>, line: i64) -> (Client, Vec<(String, String)>, Json) {
         let rx = crate::test_events();
-        let started = handle("start", &obj! { "path" => path.to_string_lossy().into_owned() }).unwrap();
+        let started = handle("start", &obj! { "path" => os::path_text(&path) }).unwrap();
         let launch = started.get("launch").clone();
         drive(rx, started, launch, path, points, line)
     }
@@ -260,7 +320,7 @@ mod tests {
         let id = started.get("id").as_i64().unwrap_or_else(|| panic!("didn't build: {started:?}"));
         let mut c = Client { id, seq: 0, events: rx };
         c.request("initialize", obj! { "adapterID" => "dewim", "linesStartAt1" => true, "columnsStartAt1" => true, "pathFormat" => "path" });
-        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let source = obj! { "path" => os::path_text(&path) };
         let breakpoints = obj! { "source" => source, "breakpoints" => points };
         let mut set = Json::Null;
         if started.get("configure_first").as_bool() == Some(true) {
@@ -296,6 +356,7 @@ mod tests {
         let frames = c.request("stackTrace", obj! { "threadId" => thread });
         let top = frames.get("stackFrames").as_arr().unwrap()[0].clone();
         assert_eq!(top.get("line").as_i64(), Some(line), "{frames:?}");
+        assert_eq!(top.get("source").get("path").as_str(), Some(&*os::path_text(path)), "{frames:?}");
         let scopes = c.request("scopes", obj! { "frameId" => top.get("id").clone() });
         let mut vars = vec![];
         for scope in scopes.get("scopes").as_arr().unwrap() {
@@ -332,6 +393,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dewim-debug-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         os::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn files_are_named_as_the_page_knows_them() {
+        let source = |path: &str| obj! { "body" => obj! { "stackFrames" => vec![obj! { "name" => r"a\b", "source" => obj! { "path" => path } }] } };
+        let mut message = source(r"C:\a b\x.c");
+        with_slashes(&mut message);
+        assert_eq!(message, source("C:/a b/x.c"));
     }
 
     #[test]
@@ -379,7 +448,7 @@ mod tests {
         assert!(p[0].is_empty() && p[1].is_empty() && p[2].contains("isn't valid Python") && p[3].contains("whole number"), "{p:?}");
 
         // A condition that can't be worked out stops, once for each pass, and says why.
-        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let source = obj! { "path" => os::path_text(&path) };
         let again = vec![obj! { "line" => 3, "condition" => "i > 17", "logMessage" => "é {i} {d2['x']}" }, obj! { "line" => 6, "condition" => "nope" }];
         c.request("setBreakpoints", obj! { "source" => source.clone(), "breakpoints" => again });
         c.send("continue", obj! { "threadId" => 1 });
@@ -408,15 +477,15 @@ mod tests {
         let dir = folder("py-test");
         let path = dir.join("test_a.py");
         fs::write(&path, "import unittest\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        n = 1\n        print('a')\n\n    def test_b(self):\n        n = 2\n        print('b')\n").unwrap();
-        let file = path.to_string_lossy().into_owned();
+        let file = os::path_text(&path);
         let names = vec!["T", "test_b"].into_iter().map(Json::from).collect::<Vec<_>>();
-        let test = obj! { "dir" => dir.to_string_lossy().into_owned(), "file" => file.clone(), "names" => names };
+        let test = obj! { "dir" => os::path_text(&dir), "file" => file.clone(), "names" => names };
         assert!(handle("start", &obj! { "path" => file.clone(), "test" => test.clone() }).unwrap_err().contains("trusted"));
         // What trust allows, with the launch it leads to.
         let ask = obj! { "do" => "run", "items" => vec![Json::Arr(vec![file.into(), test.get("names").clone()])] };
         let rx = crate::test_events();
         let started = start(&path, &Json::Null).unwrap();
-        let launch = obj! { "code" => include_str!("testing/python.py"), "args" => vec![ask.to_string()], "cwd" => dir.to_string_lossy().into_owned() };
+        let launch = obj! { "code" => include_str!("testing/python.py"), "args" => vec![ask.to_string()], "cwd" => os::path_text(&dir) };
         let (c, vars, _) = drive(rx, started, launch, &path, vec![obj! { "line" => 5 }, obj! { "line" => 10 }], 10);
         assert!(has(&vars, "n", "2"), "{vars:?}");
         let output = finish(c, "b\n");
@@ -430,7 +499,7 @@ mod tests {
         let path = dir.join("prog.py");
         fs::write(&path, "import time\ndef spin():\n    n = 0\n    while n < 3000:\n        n += 1\n        time.sleep(0.01)\nn = 0\nspin()\n").unwrap();
         let (mut c, _) = stop_at(&path, 7);
-        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let source = obj! { "path" => os::path_text(&path) };
         c.request("setBreakpoints", obj! { "source" => source.clone(), "breakpoints" => Vec::<Json>::new() });
         c.request("continue", obj! { "threadId" => 1 });
         thread::sleep(Duration::from_millis(300));
@@ -454,7 +523,7 @@ mod tests {
         let p = problems(&set);
         assert!(p[0].is_empty() && p[1].is_empty() && p[2].starts_with("No symbol") && p[2].contains("nope"), "{p:?}");
         let mut c = c;
-        let source = obj! { "path" => path.to_string_lossy().into_owned() };
+        let source = obj! { "path" => os::path_text(&path) };
         let log = vec![obj! { "line" => line + 1, "condition" => "(i > 17) && $dewim_point(2, 1, 0xc3a9207b697d7b, 0x7a7a7d)" }];
         c.request("setBreakpoints", obj! { "source" => source, "breakpoints" => log });
         let output = finish(c, "é 19<No symbol");
@@ -475,7 +544,7 @@ mod tests {
 
     #[test]
     fn rust_conditions_counts_and_messages() {
-        if run::program(&["rust-gdb", "gdb"]).is_err() || run::program(&["rustc"]).is_err() {
+        if run::program(&["rust-gdb", "gdb"]).is_err() || run::program(&["rustc"]).is_err() || cfg!(windows) && can_debug(&std::env::temp_dir().join("a.rs"), "rs").is_err() {
             return eprintln!("skipped: gdb or rustc isn't installed");
         }
         let dir = folder("rs-points");
