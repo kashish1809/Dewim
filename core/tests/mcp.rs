@@ -1,12 +1,12 @@
 //! Talks to `dewim mcp <folder>` as a coding agent does: with a process of its own, over
 //! its standard input and output, one JSON-RPC message per line.
 
-use dewim_core::{cli, dispatch, obj, Json};
+use dewim_core::{cli, dispatch, obj, os, Json};
 use std::{
     env, fs,
     io::{self, BufRead, BufReader, Write},
     path::Path,
-    process::{self, Child, ChildStdin, Command, Stdio},
+    process::{self, Child, ChildStdin, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
@@ -35,7 +35,7 @@ struct Agent {
 
 impl Agent {
     fn start(folder: &Path) -> Agent {
-        let mut server = Command::new(env::current_exe().unwrap())
+        let mut server = os::command(env::current_exe().unwrap())
             .arg("mcp")
             .arg(folder)
             .arg("--exact")
@@ -110,8 +110,10 @@ fn mcp_lets_an_agent_read_notes_and_write_only_where_it_may() {
     assert_eq!(agent.tool("read_note", obj! { "path" => "Projects/Plan.md" }).unwrap(), plan);
     assert_eq!(agent.tool("read_note", obj! { "link" => "Plan" }).unwrap(), plan);
 
-    let refused = agent.tool("read_note", obj! { "path" => "../secret.md" }).unwrap_err();
-    assert!(refused.contains("outside the folder") && !refused.contains("swordfish"), "{refused}");
+    for path in ["../secret.md", &os::path_text(&dir.join("secret.md"))] {
+        let refused = agent.tool("read_note", obj! { "path" => path }).unwrap_err();
+        assert!(refused.contains("outside the folder") && !refused.contains("swordfish"), "{refused}");
+    }
 
     let new = obj! { "path" => "Projects/New.md", "content" => "# New" };
     let refused = agent.tool("create_note", new.clone()).unwrap_err();
@@ -119,7 +121,7 @@ fn mcp_lets_an_agent_read_notes_and_write_only_where_it_may() {
     assert!(!folder.join("Projects/New.md").exists());
 
     // Trusting the folder in Dewim counts at once, but only inside it.
-    dispatch("trust.set", &obj! { "root" => folder.to_string_lossy().into_owned(), "trusted" => true }).unwrap();
+    dispatch("trust.set", &obj! { "root" => os::path_text(&folder), "trusted" => true }).unwrap();
     agent.tool("create_note", new).unwrap();
     assert_eq!(fs::read_to_string(folder.join("Projects/New.md")).unwrap(), "# New\n");
     let refused = agent.tool("create_note", obj! { "path" => "../new.md", "content" => "x" }).unwrap_err();

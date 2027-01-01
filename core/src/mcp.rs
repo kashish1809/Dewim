@@ -3,8 +3,7 @@
 //! Messages are JSON-RPC 2.0, one per line, on standard input and output. Standard output
 //! carries nothing else; logs go to standard error.
 
-use crate::os;
-use crate::Json;
+use crate::{files, os, Json};
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
@@ -16,11 +15,11 @@ pub fn serve(folder: &Path) -> i32 {
     let root = match os::canonicalize(folder) {
         Ok(r) if r.is_dir() => r,
         _ => {
-            eprintln!("dewim mcp: {} is not a folder.", folder.display());
+            eprintln!("dewim mcp: {} is not a folder.", os::path_text(folder));
             return 1;
         }
     };
-    eprintln!("dewim mcp: serving the notes in {}", root.display());
+    eprintln!("dewim mcp: serving the notes in {}", os::path_text(&root));
     let server = Server { root, trust: crate::trust::require };
     match server.run(io::stdin().lock(), io::stdout().lock()) {
         Ok(()) => 0,
@@ -154,7 +153,7 @@ impl Server {
             }
             "list_backlinks" => {
                 let path = self.note_arg(a)?;
-                let hits = self.notes("backlinks", obj! { "path" => path.to_string_lossy().into_owned() })?;
+                let hits = self.notes("backlinks", obj! { "path" => os::path_text(&path) })?;
                 Ok(self.lines(&hits, "No notes link here."))
             }
             "list_tags" => {
@@ -169,7 +168,7 @@ impl Server {
             }
             "note_outline" => {
                 let path = self.note_arg(a)?;
-                let note = self.notes("note", obj! { "path" => path.to_string_lossy().into_owned() })?;
+                let note = self.notes("note", obj! { "path" => os::path_text(&path) })?;
                 let mut rows = vec![self.rel(&path)];
                 for h in arr(note.get("headings")) {
                     let level = h.get("level").as_i64().unwrap_or(1).clamp(1, 6) as usize;
@@ -213,11 +212,10 @@ impl Server {
             }
             "related_notes" => {
                 let path = self.note_arg(a)?;
-                let graph = self.notes("graph", obj! { "path" => path.to_string_lossy().into_owned(), "depth" => 1 })?;
-                let own = path.to_string_lossy();
+                let graph = self.notes("graph", obj! { "path" => os::path_text(&path), "depth" => 1 })?;
                 let rows: Vec<String> = arr(graph.get("nodes")).iter().filter_map(|n| {
                     let id = n.get("id").as_str()?;
-                    if id == own {
+                    if Path::new(id) == path {
                         return None;
                     }
                     Some(match id.strip_prefix("missing:") {
@@ -241,7 +239,7 @@ impl Server {
                         return Err(format!("{} is outside the folder.", a.str_arg("path")?));
                     }
                 }
-                crate::files::write_atomic(&path, text.as_bytes())?;
+                files::write_atomic(&path, text.as_bytes())?;
                 Ok(format!("Created {}.", self.rel(&path)))
             }
             "append_to_note" => {
@@ -253,7 +251,7 @@ impl Server {
                     text.push('\n');
                 }
                 text.push_str(&ended(add));
-                crate::files::write_atomic(&path, text.as_bytes())?;
+                files::write_atomic(&path, text.as_bytes())?;
                 Ok(format!("Added to {}.", self.rel(&path)))
             }
             "replace_section" => {
@@ -262,7 +260,7 @@ impl Server {
                 let text = read_note(&path).map_err(|e| e.to_string())?;
                 let new = replace_section(&text, a.str_arg("heading")?, a.str_arg("content")?)
                     .ok_or_else(|| format!("{} has no heading \"{}\".", self.rel(&path), a.get("heading").as_str().unwrap_or("")))?;
-                crate::files::write_atomic(&path, new.as_bytes())?;
+                files::write_atomic(&path, new.as_bytes())?;
                 Ok(format!("Replaced the section in {}.", self.rel(&path)))
             }
             _ => Err(format!("Unknown tool: {name}")),
@@ -270,7 +268,7 @@ impl Server {
     }
 
     fn root_str(&self) -> String {
-        self.root.to_string_lossy().into_owned()
+        os::path_text(&self.root)
     }
 
     fn trusted(&self) -> Result<(), String> {
@@ -298,8 +296,20 @@ impl Server {
         self.inside(path, false)
     }
 
+    /// The whole path of one from an agent, which starts in the folder unless it is absolute. None when
+    /// it starts somewhere else. This doesn't look at the disk: only asking for a path on another computer
+    /// would make Windows sign the user in there.
+    fn whole(&self, p: &Path) -> Option<PathBuf> {
+        if p.is_absolute() {
+            // The same drive or share, written the same way: `\\?\C:` and `\\.\C:` are others.
+            return (p.components().next() == self.root.components().next()).then(|| p.to_path_buf());
+        }
+        // On Windows `\x` and `C:x` are not absolute, but don't start in the folder either.
+        p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)).then(|| self.root.join(p))
+    }
+
     /// A Markdown note inside the folder. Refuses paths that leave it, by `..`, by an
-    /// absolute path elsewhere or through a link, and hidden folders when making a note.
+    /// absolute path elsewhere or through a link, and hidden folders.
     fn inside(&self, path: &str, new: bool) -> Result<PathBuf, String> {
         let outside = || format!("{path} is outside the folder.");
         let p = Path::new(path);
@@ -309,7 +319,11 @@ impl Server {
         if p.components().any(|c| c == Component::ParentDir) {
             return Err(outside());
         }
-        let full = if p.is_absolute() { p.to_path_buf() } else { self.root.join(p) };
+        let full = self.whole(p).ok_or_else(outside)?;
+        // On Windows a name can mean a device (NUL.md) or a hidden part of another file (a.md:b.md).
+        if let Some(why) = files::path_problem(p) {
+            return Err(format!("{path} can't be a note. {why}"));
+        }
         if !new {
             let real = os::canonicalize(&full).map_err(|_| format!("There is no note at {path}."))?;
             if !real.starts_with(&self.root) {
@@ -346,14 +360,19 @@ impl Server {
 
     /// A path as the agent should see it: relative to the folder.
     fn rel(&self, path: &Path) -> String {
-        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned()
+        os::path_text(path.strip_prefix(&self.root).unwrap_or(path))
     }
 
-    /// Hits of `{path, line, text}` as `path:line: text` lines.
+    /// Hits of `{path, line, text}` as `path:line: text` lines. Not those in a note that is a link
+    /// to a file outside the folder: `read_note` refuses it, so no part of it may show here.
     fn lines(&self, hits: &Json, none: &str) -> String {
-        let rows: Vec<String> = arr(hits).iter().map(|h| {
-            let path = self.rel(Path::new(h.get("path").as_str().unwrap_or("")));
-            format!("{path}:{}: {}", h.get("line").as_i64().unwrap_or(0), h.get("text").as_str().unwrap_or(""))
+        let mut may_show: std::collections::HashMap<&str, bool> = Default::default();
+        let rows: Vec<String> = arr(hits).iter().filter_map(|h| {
+            let path = h.get("path").as_str().unwrap_or("");
+            if !*may_show.entry(path).or_insert_with(|| self.inside(path, false).is_ok()) {
+                return None;
+            }
+            Some(format!("{}:{}: {}", self.rel(Path::new(path)), h.get("line").as_i64().unwrap_or(0), h.get("text").as_str().unwrap_or("")))
         }).collect();
         if rows.is_empty() { none.into() } else { rows.join("\n") }
     }
@@ -503,6 +522,20 @@ mod tests {
         Server { root: dir.join("vault"), trust: if trusted { yes } else { no } }
     }
 
+    #[test]
+    #[cfg(unix)]
+    fn search_shows_nothing_of_a_file_outside_the_folder() {
+        let dir = folder("outside");
+        fs::write(dir.join("secret.md"), "The word is swordfish, see [[Mine]].\n").unwrap();
+        fs::write(dir.join("vault/Mine.md"), "No swordfish here.\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("secret.md"), dir.join("vault/Linked.md")).unwrap();
+        let s = server(&dir, false);
+        let found = s.tool("search_notes", &obj! { "query" => "swordfish" }).unwrap();
+        assert_eq!(found, "Mine.md:1: No swordfish here.");
+        assert_eq!(s.tool("list_backlinks", &obj! { "path" => "Mine.md" }).unwrap(), "No notes link here.");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn ask(s: &Server, line: &str) -> Json {
         s.reply(line).expect("a reply")
     }
@@ -580,12 +613,9 @@ mod tests {
         fs::write(dir.join("secret.md"), "secret").unwrap();
         fs::write(dir.join("vault/plain.txt"), "text").unwrap();
         fs::write(dir.join("vault/ok.md"), "# Ok\n").unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(dir.join("secret.md"), dir.join("vault/link.md")).unwrap();
-            std::os::unix::fs::symlink(&dir, dir.join("vault/up")).unwrap();
-        }
-        let outside = dir.join("secret.md").to_string_lossy().into_owned();
+        files::link(dir.join("secret.md"), dir.join("vault/link.md"));
+        files::link(&dir, dir.join("vault/up"));
+        let outside = os::path_text(&dir.join("secret.md"));
         for path in ["../secret.md", outside.as_str(), "link.md", "up/secret.md", "plain.txt"] {
             let (failed, text) = call(&s, "read_note", obj! { "path" => path });
             assert!(failed, "read {path}: {text}");
@@ -603,6 +633,82 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("secret.md")).unwrap(), "secret");
         let (failed, text) = call(&s, "read_note", obj! { "path" => "ok.md" });
         assert!(!failed && text.ends_with("# Ok\n"), "{text}");
+    }
+
+    /// Windows has many more ways to write a path. Each of these leads, or would lead, to something
+    /// that isn't a note of the folder.
+    #[cfg(windows)]
+    #[test]
+    fn mcp_refuses_every_windows_way_out_of_the_folder() {
+        let dir = folder("windows");
+        let vault = dir.join("vault");
+        let s = server(&dir, true);
+        fs::write(dir.join("secret.md"), "swordfish").unwrap();
+        fs::write(vault.join("ok.md"), "# Ok\n").unwrap();
+        fs::write(vault.join("ok.md:part.md"), "swordfish").unwrap();
+        for hidden in [".git", "sub"] {
+            fs::create_dir(vault.join(hidden)).unwrap();
+            fs::write(vault.join(hidden).join("in.md"), "swordfish").unwrap();
+        }
+        let junction = os::path_text(&vault.join("junction")).replace('/', "\\");
+        let goal = os::path_text(&dir).replace('/', "\\");
+        assert!(os::command("cmd").args(["/C", "mklink", "/J", &junction, &goal]).status().unwrap().success());
+        assert_eq!(fs::read_to_string(vault.join("junction/secret.md")).unwrap(), "swordfish");
+
+        // C:/… without its drive, and with a dollar for the share of that drive.
+        let secret = os::path_text(&dir.join("secret.md"));
+        let (drive, rest) = secret.split_at(2);
+        let back = rest.replace('/', "\\");
+        let share = format!("localhost\\{}${back}", &drive[..1]);
+        let ways_out = [
+            format!("{drive}{rest}"), format!("{drive}{back}"), rest.to_owned(), back.clone(), format!("{drive}secret.md"), format!("{drive}..\\secret.md"),
+            format!("\\\\?\\{drive}{back}"), format!("\\\\.\\{drive}{back}"), format!("//?/{drive}{rest}"), format!("//./{drive}{rest}"), format!("\\??\\{drive}{back}"),
+            format!("\\\\{share}"), format!("//{}", share.replace('\\', "/")), format!("\\\\?\\UNC\\{share}"),
+            "..\\secret.md".into(), "sub\\..\\..\\secret.md".into(), "sub/../../secret.md".into(), ".. /secret.md".into(), "..\\.\\secret.md".into(),
+            "junction/secret.md".into(), "junction\\secret.md".into(), "JUNCTI~1/secret.md".into(),
+            "ok.md:part.md".into(), "ok.md:part.md:$DATA".into(), "ok.md::$INDEX_ALLOCATION/x.md".into(),
+            ".git/in.md".into(), ".git\\in.md".into(), ".GIT/in.md".into(), "GIT~1/in.md".into(), "sub./in.md".into(), "sub /in.md".into(), ".../in.md".into(),
+            "NUL.md".into(), "nul .md".into(), "CON.md".into(), "sub/AUX.md".into(), "COM1.md".into(), "LPT1.x.md".into(), "CONIN$.md".into(),
+            "\\\\.\\pipe\\x.md".into(), "\\\\.\\NUL\\x.md".into(), "ok.md.".into(), "a?.md".into(), "*.md".into(),
+        ];
+        let listing = || {
+            let mut all: Vec<_> = fs::read_dir(&dir).unwrap().chain(fs::read_dir(&vault).unwrap()).chain(fs::read_dir(vault.join("sub")).unwrap()).map(|e| e.unwrap().path()).collect();
+            all.sort();
+            all
+        };
+        let before = listing();
+        for path in &ways_out {
+            for args in [obj! { "path" => path.as_str() }, obj! { "link" => path.as_str() }] {
+                let (failed, text) = call(&s, "read_note", args);
+                // As a link, a name with something after it may lead to the note itself.
+                assert!(!text.contains("swordfish") && (failed || text.ends_with("# Ok\n")), "read {path}: {text}");
+            }
+            // Not every drive has short names. Without them, these are names like any other.
+            if !path.contains('~') || vault.join(path).exists() {
+                for new in [path.clone(), path.replace("secret.md", "new.md").replace("in.md", "new.md").replace("part.md", "new.md")] {
+                    let (failed, text) = call(&s, "create_note", obj! { "path" => new.as_str(), "content" => "x" });
+                    assert!(failed, "create {new}: {text}");
+                }
+            }
+            for tool in ["append_to_note", "replace_section"] {
+                let (failed, text) = call(&s, tool, obj! { "path" => path.as_str(), "text" => "x", "heading" => "Ok", "content" => "x" });
+                assert!(failed, "{tool} {path}: {text}");
+            }
+        }
+        assert_eq!(listing(), before);
+        assert!(fs::metadata(vault.join("ok.md:new.md")).is_err());
+        assert_eq!((fs::read_to_string(dir.join("secret.md")).unwrap(), fs::read_to_string(vault.join("ok.md")).unwrap()), ("swordfish".into(), "# Ok\n".into()));
+
+        // The same note, in all the ways that do lead into the folder
+        let whole = os::path_text(&vault.join("sub/in.md"));
+        for path in ["sub/in.md", "sub\\in.md", "SUB/IN.MD", "./sub/in.md", &whole, &whole.to_lowercase(), &whole.to_uppercase(), &whole.replace('/', "\\")] {
+            let (failed, text) = call(&s, "read_note", obj! { "path" => path });
+            assert!(!failed && text.starts_with("sub/in.md\n"), "{path}: {text}");
+        }
+        let (failed, text) = call(&s, "create_note", obj! { "path" => "SUB\\deep\\new.md" });
+        assert!(!failed && text == "Created sub/deep/new.md.", "{text}");
+        fs::remove_dir(vault.join("junction")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
