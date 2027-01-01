@@ -1546,7 +1546,12 @@ mod tests {
         fs::write(format!("{}:b", dir.join("a").display()), "hidden").unwrap();
         for name in ["a:b", "NUL", "con.txt"] {
             assert_eq!(work_file(&dir.join(name)), Ok(None), "{name}");
-            assert_eq!(handle("diff_texts", &obj! { "root" => root, "path" => name }).unwrap(), obj! { "before" => "", "after" => "" });
+            let shown = handle("diff_texts", &obj! { "root" => root, "path" => name });
+            if name.contains(':') {
+                assert!(shown.unwrap_err().contains("outside"), "{name}"); // it could be on a drive
+            } else {
+                assert_eq!(shown.unwrap(), obj! { "before" => "", "after" => "" });
+            }
         }
         // The whole path of a file works however it is written, as with the short name of the temporary folder.
         fs::write(dir.join("f"), "1\n").unwrap();
